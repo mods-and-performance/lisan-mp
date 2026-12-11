@@ -13,6 +13,9 @@ sleep 1
 [ -z "$ROSA_LATER" ] && $D/src/target/release/vimp-bot.exe --server 127.0.0.1:7788 --names Rosa --count 1 --tour --lag 120 --loss 3 > $D/bot-ingame.log 2>&1 &
 # TOUR_FG_OFF=1: no frame generation (its start at the world entry took the card down twice in a row, 2026-12-11).
 if [ -n "$TOUR_FG_OFF" ]; then export LAUNCH_ENV="LARP_FRAME_GENERATION=off"; else unset LAUNCH_ENV; fi
+# TOUR_DRED=1: the card's crash recorder on (LARP_D3D12_DRED=1, options.ini gpu_debug): 0 of 15 world-entry hangs
+# with it on 12-10, about 5 fps less.
+if [ -n "$TOUR_DRED" ]; then export LAUNCH_ENV="${LAUNCH_ENV:+$LAUNCH_ENV;}LARP_D3D12_DRED=1"; fi
 powershell -NoProfile -ExecutionPolicy Bypass -File "$B/launch.ps1" > /dev/null 2>&1 &
 # Freezes and crashes leave a snapshot (larp-watch/snapshots).
 # Detached: a background job of this script was killed with it, before it noted the game's end.
