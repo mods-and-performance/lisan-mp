@@ -100,8 +100,8 @@ struct Settings {
     bool record = false;                     // record=1: our state at 20 Hz into vimp-rec-<name>.csv
     int jumpMode = 5;                        // jump_mode=5 (follow the sender's height: 3 of 3 in game), test, or 0..5
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
-    int noJack = 2;                          // no_jack: 0 the game's own way (a friend driving is pulled out); 1 doors
-                                             // locked + put beside; 2 the game's own ped flags (GTA V's numbering)
+    int noJack = 3;                          // no_jack: 0 off; 1 doors locked + put beside; 2 GTA V ped flags; 3 block
+                                             // Triangle/F near a friend's car and seat beside them (+ slide/seat guards)
     int aimWay = 0;                          // aim_way: 0-3 (see guardedAimAt; none raised the gun, 3 walked off 9 m); test (-1): 2 and 3
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
     bool shotFx = true;                      // shot_fx=0: another player's shots are not shown
@@ -324,7 +324,7 @@ void loadSettings() {
     g_cfg.taskCheck = std::atoi(iniString("task_check", "0").c_str());
     g_cfg.aimFace = iniString("aim_face", "1") != "0";
     {
-        g_cfg.noJack = std::clamp(std::atoi(iniString("no_jack", "2").c_str()), 0, 2);
+        g_cfg.noJack = std::clamp(std::atoi(iniString("no_jack", "3").c_str()), 0, 3);
         std::string aw = iniString("aim_way", "0");
         g_cfg.aimWay = aw == "test" ? -1 : std::atoi(aw.c_str()) % 4;
     }
@@ -518,6 +518,7 @@ struct Remote {
     uint64_t carSince = 0, carPrevT = 0;
     float carPrevZ = 0;
     bool carPlaced = false;
+    bool exclDriver = false;
 };
 
 // Our own vehicles: one we drive (or drove) gets a network id from the server and we send its pose.
@@ -1333,6 +1334,19 @@ bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
 
 // A remote vehicle: placed on its timeline every frame (position, pitch, roll, heading), with its
 // velocity so it moves between placings.
+// Mark a friend driving a remote car as our ally and its exclusive driver so the game does not auto-shuffle us
+// across from the passenger seat into seat -1 ("getting in at seat -3, jacking", 2026-12-11).
+bool guardedFriendDriver(Vehicle v, Entity drv, Ped me) {
+    __try {
+        if (drv.valid() && me.valid())
+            PED::SET_PED_RELATIONSHIP_GROUP_HASH(drv, PED::GET_PED_RELATIONSHIP_GROUP_HASH(me));
+        VEHICLE::SET_VEHICLE_EXCLUSIVE_DRIVER(v, drv, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     if (!ENTITY::DOES_ENTITY_EXIST(rm.ped)) {
         logf("vehicle %u: the game removed our copy; creating it again", id);
@@ -1416,6 +1430,19 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         // no_jack=2: the driver copy told the game not to be dragged out and to let a friend in beside it. GTA V's
         // numbers (citizenfx natives, SetPedConfigFlag.md): 26 DontDragMeOutCar, 255 AIDriverAllowFriendlyPassenger-
         // SeatEntry, 398 PlayersDontDragMeOutOfCar. Read back once each, to see they took.
+        if (g_cfg.noJack == 3) {
+            if (friendDrives) {
+                bool ok = guardedFriendDriver(rm.ped, drv, meNow);
+                if (!rm.exclDriver) {
+                    rm.exclDriver = true;
+                    logf("no jack: exclusive driver + ally group on car %u (%s)", id, ok ? "ok" : "faulted");
+                }
+            } else if (rm.exclDriver) {
+                rm.exclDriver = false;
+                guardedFriendDriver(rm.ped, Entity{}, Ped{});
+                logf("no jack: exclusive driver cleared on car %u", id);
+            }
+        }
         if (g_cfg.noJack == 2 && friendDrives) {
             static int told = 0;
             for (int f : {26, 255, 398}) {
@@ -3012,6 +3039,62 @@ void rideStep(Ped me) {
 // "if he's on my team I don't want to rob him", 2026-12-11) turns into getting in beside them. Every player is a
 // friend for now. no_jack=0: off.
 uint64_t g_noJackAt = 0;
+bool g_enterPadHeld = false;
+bool g_enterKeyHeld = false;
+bool g_enterPressed = false;
+bool g_enterWasPad = false;
+void onNoJackKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
+    if (key == VK_GAMEPAD_Y) {
+        g_enterPadHeld = !isUp;
+        if (!isUp && !wasDown) { g_enterPressed = true; g_enterWasPad = true; }
+    } else if (key == 'F') {
+        if (isUp) {
+            g_enterKeyHeld = false;
+        } else if (!ui::g_typing && !ui::g_menuOpen) {
+            g_enterKeyHeld = true;
+            if (!wasDown) { g_enterPressed = true; g_enterWasPad = false; }
+        }
+    }
+}
+bool findFriendCarToEnter(Ped me, float maxDist, Vehicle& outVeh, const Remote*& outDriver, float& outDist) {
+    Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    Vehicle bestVeh{};
+    const Remote* bestWho = nullptr;
+    float bestDist = maxDist;
+    for (auto& [net, car] : g_remotes) {
+        if (car.kind != ENTITY_VEHICLE || !car.spawned || net >= 0xFF00) continue;
+        Entity driver = pedInSeat(car.ped, -1);
+        const Remote* who = nullptr;
+        for (auto& [pn, rm] : g_remotes) {
+            if (rm.kind != ENTITY_PLAYER || !rm.spawned) continue;
+            if ((driver.valid() && rm.ped == driver) || (rm.vehNet == net && rm.seat < 0)) {
+                who = &rm;
+                break;
+            }
+        }
+        if (!who) continue;
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(car.ped, FALSE);
+        float d = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
+        if (d < bestDist) { bestDist = d; bestVeh = car.ped; bestWho = who; }
+    }
+    if (!bestWho) return false;
+    for (auto& [local, mv] : g_myVehicles) {
+        if (!mv.veh.valid() || mv.veh == bestVeh || !ENTITY::DOES_ENTITY_EXIST(mv.veh)) continue;
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(mv.veh, FALSE);
+        float d = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
+        if (d < bestDist - 0.25f) return false;
+    }
+    for (auto& [net, car] : g_remotes) {
+        if (car.kind != ENTITY_VEHICLE || !car.spawned || net >= 0xFF00 || car.ped == bestVeh) continue;
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(car.ped, FALSE);
+        float d = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
+        if (d < bestDist - 0.25f) return false;
+    }
+    outVeh = bestVeh;
+    outDriver = bestWho;
+    outDist = bestDist;
+    return true;
+}
 bool guardedEnterSeat(Ped me, Vehicle v, int seat) {
     __try {
         TASK::TASK_ENTER_VEHICLE(me, v, 10000, seat, 1.0f, 1);
@@ -3023,6 +3106,146 @@ bool guardedEnterSeat(Ped me, Vehicle v, int seat) {
 int g_noJackDiag = 0;
 void noJackStep(Ped me, uint64_t now) {
     if (!g_cfg.noJack) return;
+    if (g_cfg.noJack == 3) {
+        // Intercept Triangle / F before the game sees it when on foot near a teammate's car, and seat us in a free
+        // passenger seat (same proven path as /ride). Keep Triangle blocked until released (+ 300 ms) so the game
+        // does not read the same press as "exit car". Also guard against far-away enters, in-car slides, and seat -1.
+        static bool keyReg = false;
+        if (!keyReg) { keyboardHandlerRegister(onNoJackKey); keyReg = true; }
+        static bool wasInAny = false, armed = false, blockUntilRelease = false;
+        static uint64_t leftCarAt = 0, blockUntilMs = 0;
+        static int armLogN = 0, stateLast = 200, stateLogN = 0;
+        bool inAny = PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
+        if (wasInAny && !inAny) leftCarAt = now;
+        wasInAny = inAny;
+
+        bool pressed = g_enterPressed;
+        bool wasPad = g_enterWasPad;
+        g_enterPressed = false;
+        bool enterHeld = g_enterPadHeld || g_enterKeyHeld;
+
+        if (blockUntilRelease) {
+            blockGameInput(VH_BLOCK_PAD_ENTER);
+            if (!enterHeld) {
+                blockUntilRelease = false;
+                blockUntilMs = now + 300;
+            }
+        } else if (now < blockUntilMs) {
+            blockGameInput(VH_BLOCK_PAD_ENTER);
+        }
+
+        bool entering = PED::IS_PED_GETTING_INTO_A_VEHICLE(me) || PED::IS_PED_JACKING(me);
+        int st = !entering ? 200 : PED::IS_PED_JACKING(me) ? 100 + PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me)
+                                                           : PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me);
+        if (st != stateLast && stateLogN < 40) {
+            ++stateLogN;
+            if (st == 200) logf("no jack: not getting in");
+            else logf("no jack: getting in at seat %d%s", st >= 50 ? st - 100 : st, st >= 50 ? ", jacking" : "");
+        }
+        stateLast = st;
+
+        if (!inAny) {
+            Vehicle car{};
+            const Remote* who = nullptr;
+            float dist = 0;
+            bool nearFriend = findFriendCarToEnter(me, 6.0f, car, who, dist);
+            if (nearFriend != armed) {
+                armed = nearFriend;
+                if (armLogN < 30) {
+                    ++armLogN;
+                    if (armed) logf("no jack: enter blocked near %s's car (%.1f m)", who->name.c_str(), dist);
+                    else logf("no jack: enter unblocked");
+                }
+            }
+            if (nearFriend) {
+                blockGameInput(VH_BLOCK_PAD_ENTER);
+                if (pressed && now - leftCarAt > 800 && now - g_noJackAt > 800) {
+                    g_noJackAt = now;
+                    blockUntilRelease = true;
+                    int seat = -2;
+                    for (int s = 0; s < 4 && seat == -2; ++s)
+                        if (!pedInSeat(car, s).valid()) seat = s;
+                    if (entering) TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+                    if (seat == -2) {
+                        logf("no jack: %s near %s's car (%.1f m): no free passenger seat",
+                             wasPad ? "Triangle" : "F", who->name.c_str(), dist);
+                        ui::notice("car", who->name + " drives it: no free seat", kit::kDanger);
+                    } else {
+                        guardedFriendDriver(car, who->ped, me);
+                        vh::invoke<void>(0x61E3F9C208A4F29Dull, me, car, seat);  // SET_PED_INTO_VEHICLE
+                        logf("no jack: %s near %s's car (%.1f m): seated in seat %d",
+                             wasPad ? "Triangle" : "F", who->name.c_str(), dist, seat);
+                        ui::notice("car", "beside " + who->name, kit::kAqua);
+                    }
+                    return;
+                }
+            }
+            if (entering && (st < 0 || st >= 50) && now - g_noJackAt > 1000 &&
+                findFriendCarToEnter(me, 9.0f, car, who, dist)) {
+                g_noJackAt = now;
+                int seat = -2;
+                for (int s = 0; s < 4 && seat == -2; ++s)
+                    if (!pedInSeat(car, s).valid()) seat = s;
+                TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+                if (seat >= 0) {
+                    guardedFriendDriver(car, who->ped, me);
+                    vh::invoke<void>(0x61E3F9C208A4F29Dull, me, car, seat);  // SET_PED_INTO_VEHICLE
+                    logf("no jack: stopped far enter into %s's driver seat (%.1f m): seated in seat %d",
+                         who->name.c_str(), dist, seat);
+                    ui::notice("car", "beside " + who->name, kit::kAqua);
+                } else {
+                    logf("no jack: stopped far enter into %s's car (%.1f m): no free seat", who->name.c_str(), dist);
+                    ui::notice("car", who->name + " drives it: no free seat", kit::kDanger);
+                }
+            }
+            return;
+        }
+
+        if (armed) {
+            armed = false;
+            if (armLogN < 30) { ++armLogN; logf("no jack: enter unblocked (in vehicle)"); }
+        }
+        Vehicle v = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING
+        if (!v.valid()) return;
+        uint16_t carNet = 0;
+        for (auto& [net, rm] : g_remotes)
+            if (rm.kind == ENTITY_VEHICLE && rm.spawned && rm.ped == v) { carNet = net; break; }
+        if (!carNet) return;
+        const Remote* who = nullptr;
+        Entity drv = pedInSeat(v, -1);
+        for (auto& [net, rm] : g_remotes) {
+            if (rm.kind != ENTITY_PLAYER || !rm.spawned) continue;
+            if ((drv.valid() && rm.ped == drv) || (rm.vehNet == carNet && rm.seat < 0)) { who = &rm; break; }
+        }
+        if (!who) return;
+        if (entering) {
+            int mine = -2;
+            for (int k = 0; k < 4; ++k)
+                if (pedInSeat(v, k) == me) { mine = k; break; }
+            if (mine >= 0) {
+                static int slideLogN = 0;
+                TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+                vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, mine);  // SET_PED_INTO_VEHICLE
+                if (slideLogN < 15) {
+                    ++slideLogN;
+                    logf("no jack: stopped slide to %s's driver seat (st %d): kept in seat %d", who->name.c_str(), st, mine);
+                }
+                return;
+            }
+        }
+        if (pedInSeat(v, -1) == me) {
+            for (int s = 0; s < 4; ++s) {
+                Entity in = pedInSeat(v, s);
+                if (in.valid() && in != who->ped) continue;
+                vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, s);  // SET_PED_INTO_VEHICLE
+                if (who->spawned) vh::invoke<void>(0x61E3F9C208A4F29Dull, who->ped, v, -1);
+                logf("no jack: moved from %s's driver seat to seat %d", who->name.c_str(), s);
+                ui::notice("car", "beside " + who->name, kit::kAqua);
+                return;
+            }
+        }
+        return;
+    }
     if (g_cfg.noJack == 2) {
         // Ourselves (GTA V numbers): 342 NotAllowedToJackAnyPlayers, 184 PreventAutoShuffleToDriversSeat, 159
         // PlayerPreferFrontSeatMP. Every 2 s (a respawn makes a new ped). The game picks the seat; we move no one.

@@ -42,11 +42,18 @@ bool blocked(uint32_t what) {
     return (g_block.load(std::memory_order_relaxed) & what) && GetTickCount64() - g_blockAt.load() < 500;
 }
 
-SHORT WINAPI hkKey(int vk) { return blocked(VH_BLOCK_KEYBOARD) ? 0 : g_key(vk); }
+SHORT WINAPI hkKey(int vk) {
+    if (blocked(VH_BLOCK_KEYBOARD)) return 0;
+    if (vk == 'F' && blocked(VH_BLOCK_PAD_ENTER)) return 0;
+    return g_key(vk);
+}
 
 DWORD WINAPI hkPad(DWORD slot, XINPUT_STATE* state) {
     DWORD r = g_pad(slot, state);
-    if (r == ERROR_SUCCESS && state && blocked(VH_BLOCK_PAD_NAV)) state->Gamepad.wButtons &= ~kPadNav;
+    if (r == ERROR_SUCCESS && state) {
+        if (blocked(VH_BLOCK_PAD_NAV)) state->Gamepad.wButtons &= ~kPadNav;
+        if (blocked(VH_BLOCK_PAD_ENTER)) state->Gamepad.wButtons &= ~XINPUT_GAMEPAD_Y;
+    }
     return r;
 }
 
@@ -141,7 +148,9 @@ bool __cdecl hkSdlButton(void* pad, int b) {
             s->at.store(now, std::memory_order_relaxed);
         }
     }
-    return down && sdlNav(b) && blocked(VH_BLOCK_PAD_NAV) ? false : down;
+    if (down && sdlNav(b) && blocked(VH_BLOCK_PAD_NAV)) return false;
+    if (down && b == kSdlNorth && blocked(VH_BLOCK_PAD_ENTER)) return false;
+    return down;
 }
 
 int16_t __cdecl hkSdlAxis(void* pad, int a) {
