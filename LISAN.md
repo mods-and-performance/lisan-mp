@@ -34,7 +34,7 @@ found while testing in game.
 ## Running it with lisan
 
 The game needs lisan's `mods\` loader, which leaves the `.asi` files beside `ViceHook.dll` to
-ViceHook. That lives in lisan al gaib, branch `lisan-al-gaib/mods-host`.
+ViceHook. That is in lisan al gaib's main branch since 7e02c9b (commit b06b7b4).
 
 The scripts in `lisan/` assume this PC's paths, as they are now:
 - `mp-test.sh` is a play test: local server, two bots, and your game; everything is put back when
