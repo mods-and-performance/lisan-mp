@@ -450,6 +450,7 @@ struct Remote {
     bool crewJoined = false, crewFight = false;
     Entity crewTarget;
     uint64_t crewCalmSince = 0, crewArmAt = 0, crewOrderAt = 0, crewOrderedAt = 0, crewLog = 0, crewArmFrom = 0, crewHolsterAt = 0, crewHandAt = 0;
+    bool crewLabHold = false;  // crew_lab: the lab gives its orders, crewStep only holds it
     uint64_t floatSince = 0, floorOkSince = 0, lastFloatEnd = 0;
     uint32_t floatMinMs = 4000;
     int floatCount = 0;
@@ -1981,6 +1982,7 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
     if (prefix.empty()) return false;
     if (rm.crew < 0) rm.crew = !rm.name.empty() && rm.name.rfind(prefix, 0) == 0 ? 1 : 0;
     if (rm.crew != 1) return false;
+    if (rm.crewLabHold) return true;
     Ped me = PLAYER::PLAYER_PED_ID();
     if (!me.valid()) return false;
     if (!rm.crewJoined) {
@@ -4266,6 +4268,90 @@ bool guardedAimAt(Entity& out) {
         return false;
     }
 }
+// crew_lab=1: why crew bots don't fight. Once both are armed, a neutral ped B is made 10 m away and both bots are told
+// TASK_COMBAT_PED(bot, B), the order the combat lab saw fire (A0: target B in 1 s, B 150 -> 49). bot1 has the remote
+// peds' event block off, bot2 keeps it on. Logs each second: target, shots, B's health, active tasks.
+void crewLab(Ped me, uint64_t now) {
+    static const bool on = iniString("crew_lab", "0") == "1";
+    if (!on || !me.valid()) return;
+    static int stage = 0, shots[2] = {};
+    static uint64_t t = 0, last = 0;
+    static Ped B;
+    static Remote* bot[2] = {};
+    using SpawnCells = BOOL (*)(const uint64_t*, Ped*);
+    static SpawnCells spawnCells = reinterpret_cast<SpawnCells>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "spawnPedCells"));
+    constexpr uint64_t H = 0x362C337E;
+    if (stage == 0) {
+        int n = 0;
+        for (auto& [id, rm] : g_remotes)
+            if (rm.crew == 1 && rm.spawned && n < 2 && WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(H), 0, FALSE)) bot[n++] = &rm;
+        if (n < 2) return;
+        if (!t) { t = now; return; }
+        if (now - t < 5000) return;
+        Vector3 mp = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+        int used = 0, valid = 0;
+        auto ms = poolModels(3, 1024, used, valid);
+        uint64_t mine = modelOf(me), model = g_cfg.model;
+        int best = 0;
+        for (auto& m : ms)
+            if (m.key != mine && m.count > best) best = m.count, model = m.key;
+        static const uint64_t k9 = static_cast<uint32_t>(-15793149);
+        uint64_t c[13] = {model, 0, 0, 0, 0, 0, 1, 0, 0, k9, 1, 0, 0};
+        Vector3 at = vec(mp.x, mp.y + 10.0f, mp.z + 0.3f);
+        memcpy(&c[1], &at, 16);
+        BOOL ok = spawnCells && spawnCells(c, &B);
+        if (ok) ENTITY::SET_ENTITY_AS_MISSION_ENTITY(B, TRUE, TRUE);
+        logf("crewlab: B made %d", (int)ok);
+        stage = ok ? 1 : 9, t = now;
+        if (!ok) logf("lab: done");
+        return;
+    }
+    if (stage == 1) {
+        if (now - t < 1000) return;
+        for (int k = 0; k < 2; k++) {
+            bot[k]->crewLabHold = true;
+            TASK::CLEAR_PED_TASKS(bot[k]->ped, FALSE, FALSE);
+            guardedCrewEvents(bot[k]->ped, k == 0);
+            guardedSetWeapon(bot[k]->ped, H);
+            logf("crewlab: %s (events %s) told to fight B: %s", bot[k]->name.c_str(), k == 0 ? "unblocked" : "blocked",
+                 guardedFight(bot[k]->ped, B) ? "given" : "CRASHED (guarded)");
+        }
+        stage = 2, t = now;
+        return;
+    }
+    if (stage == 2) {
+        for (int k = 0; k < 2; k++)
+            if (PED::IS_PED_SHOOTING(bot[k]->ped)) ++shots[k];
+        if (now - last >= 1000) {
+            last = now;
+            std::string line;
+            char b[200];
+            for (int k = 0; k < 2; k++) {
+                Ped p = bot[k]->ped;
+                Entity tg = PED::GET_CURRENT_TARGET_FOR_PED(p);
+                std::string tasks;
+                for (int i = 0; i < 600; ++i)
+                    if (TASK::GET_IS_TASK_ACTIVE(p, i)) tasks += " " + std::to_string(i);
+                Vector3 a = ENTITY::GET_ENTITY_COORDS(p, FALSE), bp = ENTITY::GET_ENTITY_COORDS(B, FALSE);
+                snprintf(b, sizeof b, " | %s: %.1fm target %s shots %d combat %d holds 0x%llX tasks%s", bot[k]->name.c_str(),
+                         std::hypot(a.x - bp.x, a.y - bp.y), tg == B ? "B" : (tg.valid() ? "other" : "none"), shots[k],
+                         (int)PED::IS_PED_IN_COMBAT(p, B), (unsigned long long)currentWeapon(p), tasks.c_str());
+                line += b;
+            }
+            logf("crewlab: t+%llus B hp %d dead %d%s", (unsigned long long)((now - t) / 1000), ENTITY::GET_ENTITY_HEALTH(B),
+                 (int)ENTITY::IS_ENTITY_DEAD(B), line.c_str());
+        }
+        if (now - t > 15000) {
+            for (int k = 0; k < 2; k++) {
+                bot[k]->crewLabHold = false;
+                guardedCrewEvents(bot[k]->ped, false);
+                bot[k]->follow.lastIssued = 0;
+            }
+            logf("lab: done");
+            stage = 9;
+        }
+    }
+}
 void combatLab(Ped me, uint64_t now) {
     static const std::string mode = iniString("combat_lab", "0");
     if ((mode != "1" && mode != "2") || !me.valid()) return;
@@ -4414,6 +4500,7 @@ void tickBody() {
         if (!pat.empty()) logf("trace %s: %s", pat.c_str(), !fn ? "this ViceHook has no vhTrace" : fn(pat.c_str()) ? "on" : "refused (see ViceHook.log)");
     }
     combatLab(me, now);
+    crewLab(me, now);
     scripts::tick();
     voiceFrame(me, now, gameInFront());
 
