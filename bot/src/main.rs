@@ -248,9 +248,10 @@ fn new_client(name: &str) -> Client {
     cl
 }
 
-/// GTA heading: degrees, 0 = north (+y), counter-clockwise.
+/// The game's heading: radians in this build (GET_ENTITY_HEADING; degrees spun Rosa's car round and round,
+/// 2026-12-11), 0 = north (+y), counter-clockwise.
 fn heading_of(vx: f32, vy: f32) -> f32 {
-    (-vx).atan2(vy).to_degrees().rem_euclid(360.0)
+    (-vx).atan2(vy).rem_euclid(std::f32::consts::TAU)
 }
 
 fn xorshift(s: &mut u64) -> u64 {
@@ -382,13 +383,22 @@ fn tour_step(b: &mut Bot, id: u16, ctr: [f32; 3], now: u64) -> Option<bool> {
             b.tour.jumps = k;
             b.cl.event(id, EVENT_JUMP, vec![], now);
         }
-        if (4.0..4.4).contains(&t) || (9.0..9.4).contains(&t) {
-            flags |= F_JUMP;
+        // A jump as a player's game sends it: up 0.6 m and down again in 0.8 s (the copy follows the height; a
+        // flat "jump" was a glide, 2026-12-11).
+        let mut p = p;
+        for jt in [4.0f32, 9.0] {
+            if (jt..jt + 0.8).contains(&t) {
+                flags |= F_JUMP;
+                p[2] += 0.6 * (std::f32::consts::PI * (t - jt) / 0.8).sin();
+            }
         }
         pose = Pose { pos: p, heading: heading_of(vel[0], vel[1]), vel, flags, rot: [0.0; 2] };
     } else if t < 24.0 {
         enter(b, "shoot", "pistol out, aims 12 m north, a shot every 0.6 s", now);
-        let target = [stand[0], stand[1] + 12.0, stand[2] + 0.5];
+        // The aim point again every 200 ms, as a player's game sends it (the copy lets go of an aim 1 s old); a
+        // hand's sway of 2 cm makes each a change (set_node sends only changes).
+        let sway = if (now / 200) % 2 == 0 { 0.0 } else { 0.02 };
+        let target = [stand[0] + sway, stand[1] + 12.0, stand[2] + 0.5];
         weap = weapon(PISTOL, true);
         weap.extend(shot(target));
         if t >= 13.0 && now - b.tour.last_shot >= 600 {
@@ -799,9 +809,9 @@ fn main() {
                         let vel = if far { [0.0; 3] } else { [(p[0] - cur[0]) / dt, (p[1] - cur[1]) / dt, 0.0] };
                         b.crew_pos = Some(p);
                         let heading = if vel[0].abs() + vel[1].abs() > 0.05 {
-                            (-vel[0]).atan2(vel[1]).to_degrees().rem_euclid(360.0)
+                            (-vel[0]).atan2(vel[1]).rem_euclid(std::f32::consts::TAU)
                         } else {
-                            (-fx).atan2(fy).to_degrees().rem_euclid(360.0)
+                            (-fx).atan2(fy).rem_euclid(std::f32::consts::TAU)
                         };
                         b.cl.send_move(id, Pose { pos: p, heading, vel, flags: gait(vel), rot: [0.0; 2] }, now);
                     }
@@ -825,9 +835,9 @@ fn main() {
                     let dt = 1.0 / SEND_HZ as f32;
                     let vel = b.prev.map_or([0.0; 3], |q| [(p[0] - q[0]) / dt, (p[1] - q[1]) / dt, 0.0]);
                     b.prev = Some(p);
-                    // GTA heading: degrees, 0 = north (+y), counter-clockwise.
+                    // The game's heading: radians, 0 = north (+y), counter-clockwise (heading_of).
                     let heading = if vel[0].abs() + vel[1].abs() > 0.01 {
-                        (-vel[0]).atan2(vel[1]).to_degrees().rem_euclid(360.0)
+                        (-vel[0]).atan2(vel[1]).rem_euclid(std::f32::consts::TAU)
                     } else {
                         0.0
                     };

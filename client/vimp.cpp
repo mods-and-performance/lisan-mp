@@ -101,6 +101,7 @@ struct Settings {
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
     bool shotFx = true;                      // shot_fx=0: another player's shots are not shown
+    bool aimPose = true;                     // aim_pose=0: an aiming copy keeps its gun lowered
     int shotDamage = 0;                      // shot_damage: what a shown shot does to what it hits (0: nothing)
     int taskCheck = 0;                       // task_check: 1 log the walk order's status, 2 also redo it when gone
     // TASK_GO_TO_COORD_ANY_MEANS's last float is maxRangeToShootTargets (GTA V's name, the same slot in this build's
@@ -318,6 +319,7 @@ void loadSettings() {
     g_cfg.taskCheck = std::atoi(iniString("task_check", "0").c_str());
     g_cfg.aimFace = iniString("aim_face", "1") != "0";
     g_cfg.shotFx = iniString("shot_fx", "1") != "0";
+    g_cfg.aimPose = iniString("aim_pose", "1") != "0";
     g_cfg.shotDamage = std::atoi(iniString("shot_damage", "0").c_str());
     g_cfg.placeClear = iniString("place_clear", "0") == "1";
     g_cfg.blendAsSpeed = iniString("blend_as", "gait") == "speed";
@@ -473,6 +475,10 @@ struct Remote {
     bool dead = false, haveHealth = false;
     uint64_t lastShot = 0;
     int shotsLogged = 0, shotsShown = 0;
+    bool aimTasked = false;    // aim_pose: the aim order is on
+    float aimTaskAt[3] = {};   // where it was aimed
+    uint64_t aimTaskWhen = 0;
+    int aimLogged = 0, aimSelfShots = 0;
     int jumpWay = -1;          // the way of the jump playing now
     follow::State follow;      // walk orders and standing (follow.h)
     float prevZ = 0;
@@ -1982,6 +1988,17 @@ bool guardedRegroup(Ped p, Ped me) {
         return false;
     }
 }
+// Aim, standing where it stands: the walk-while-aiming task to its own spot. Not firing (p5 0): with p5 1 the crew lab's
+// bots fired (2026-12-10).
+bool guardedAimAt(Ped p, const float at[3]) {
+    __try {
+        Vector3 here = ENTITY::GET_ENTITY_COORDS(p, FALSE);
+        TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(p, here, vec(at[0], at[1], at[2]), 1.0f, 0.5f, 0, 0, 0, Entity{});
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
 bool guardedFight(Ped p, Ped target) {
     __try {
         TASK::TASK_COMBAT_PED(p, target, 0, 16, -1, 0);
@@ -2568,6 +2585,34 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         bb(id, "stand");
         TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
         TASK::TASK_STAND_STILL(rm.ped, -1);
+    }
+    // Aiming, standing: the copy raises its gun at the aim point (it held it lowered: "her hands and gun didn't move",
+    // 2026-12-11). Again when the aim point moves 0.5 m, after a stand order (it clears tasks), or every 2 s; when the
+    // aiming ends the follow orders come back. aim_pose=0: off.
+    {
+        float sp = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
+        bool want = g_cfg.aimPose && rm.kind == ENTITY_PLAYER && rm.aiming && rm.weapon && now - rm.aimAtWhen < 1000 &&
+                    sp < 0.5f && !(p.flags & F_VEHICLE) && !rm.dead;
+        if (want) {
+            float moved = std::hypot(rm.aimAt[0] - rm.aimTaskAt[0], rm.aimAt[1] - rm.aimTaskAt[1]);
+            if (!rm.aimTasked || o.stand || moved > 0.5f || now - rm.aimTaskWhen > 2000) {
+                bool ok = guardedAimAt(rm.ped, rm.aimAt);
+                if (!rm.aimTasked && rm.aimLogged++ < 5)
+                    logf("player %u (%s): aims at %.1f %.1f %.1f (pose): %s", id, rm.name.c_str(), rm.aimAt[0], rm.aimAt[1],
+                         rm.aimAt[2], ok ? "ordered" : "CRASHED (guarded)");
+                rm.aimTasked = true;
+                std::memcpy(rm.aimTaskAt, rm.aimAt, sizeof rm.aimTaskAt);
+                rm.aimTaskWhen = now;
+            }
+            // The order must not fire by itself (the shots are the sender's, shown by shot_fx).
+            if (PED::IS_PED_SHOOTING(rm.ped) && rm.aimSelfShots++ < 5)
+                logf("player %u (%s): the aiming copy FIRES by itself", id, rm.name.c_str());
+        } else if (rm.aimTasked) {
+            rm.aimTasked = false;
+            TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+            rm.follow.lastIssued = 0;
+            if (rm.aimLogged <= 5) logf("player %u (%s): stops aiming", id, rm.name.c_str());
+        }
     }
     if (o.moveRate > 0 && !g_cfg.noRate) {
         PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, o.moveRate);
