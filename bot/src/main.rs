@@ -260,6 +260,8 @@ struct Chauffeur {
     out_since: Option<u64>,
     drive_from: u64,
     told: u8,
+    /// The model of the car the player drove (Rosa takes the same, so the two can be held side by side).
+    model: Option<u64>,
 }
 
 /// The car test, a step: see `Cfg::chauffeur`. Rosa's and the car's poses go out every step.
@@ -291,6 +293,17 @@ fn chauffeur_step(b: &mut Bot, id: u16, c: &Cfg, now: u64) {
         0 => {
             if let Some(p) = latest {
                 if p.flags & F_VEHICLE != 0 {
+                    if b.ch.model.is_none() {
+                        let m = seat
+                            .and_then(|(n, _)| b.cl.remotes.get(&n))
+                            .and_then(|r| r.nodes.get(&NODE_APPEARANCE))
+                            .and_then(|x| read_appearance(&x.1))
+                            .map(|a| a.0);
+                        if let Some(m) = m {
+                            println!("{s:7.1} chauffeur: the player's car is 0x{m:016X}");
+                            b.ch.model = Some(m);
+                        }
+                    }
                     let from = *b.ch.rec_from.get_or_insert_with(|| {
                         println!("{s:7.1} chauffeur: recording the drive");
                         now
@@ -326,7 +339,7 @@ fn chauffeur_step(b: &mut Bot, id: u16, c: &Cfg, now: u64) {
             };
             if b.ch.car_net.is_none() {
                 b.ch.car_net = Some(net);
-                b.cl.set_node(net, NODE_APPEARANCE, appearance(CAR_MODEL, 0));
+                b.cl.set_node(net, NODE_APPEARANCE, appearance(b.ch.model.unwrap_or(CAR_MODEL), 0));
                 b.cl.set_node(id, NODE_VEHICLE, vehicle(net, -1));
                 b.cl.event(id, EVENT_ENTER_VEHICLE, vehicle(net, -1), now);
                 println!("{s:7.1} chauffeur: car {net} at the start of the route; waiting for the player in it");

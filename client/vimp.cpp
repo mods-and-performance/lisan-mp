@@ -482,6 +482,7 @@ struct Remote {
     uint64_t weaponGiven = 0;  // the gun given (the pistol for one not known to give safely)
     uint64_t weaponCheckAt = 0; // a gun put in hand without a give: whether it holds it, then
     int aimWay = 0;             // the aim order's way (aim_way)
+    uint64_t engineAt = 0;      // a car: when its engine was last turned on
     uint64_t aimMeasureAt = 0;  // the last "aim measure" line
     uint64_t weaponChecked = 0; // the gun that check was for
     int16_t health = 0;
@@ -1393,6 +1394,11 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     cs.aglSum += agl;
     if (agl > cs.aglMax) cs.aglMax = agl;
     cs.poseAglSum += agl + dz;  // the pose's height above our ground here (near enough over a metre or two)
+    // A car someone drives: its engine on (moved by velocity, it stayed off: no engine sound, no radio, 11:12).
+    if (pedInSeat(rm.ped, -1).valid() && now - rm.engineAt > 2000) {
+        rm.engineAt = now;
+        VEHICLE::SET_VEHICLE_ENGINE_ON(rm.ped, TRUE, TRUE, FALSE);
+    }
     cs.speedSum += std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
     if (!rm.carSince) rm.carSince = now;
     if (now - rm.carSince >= 1000 && cs.n) {
@@ -3052,9 +3058,11 @@ void noJackStep(Ped me, uint64_t now) {
         logf("no jack: %s drives it, no free seat: stopped", who->name.c_str());
         return;
     }
-    bool ok = guardedEnterSeat(me, v, seat);
-    if (!ok) vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, seat);  // SET_PED_INTO_VEHICLE
-    logf("no jack: %s drives it: in at seat %d instead (%s)", who->name.c_str(), seat, ok ? "walks in" : "put in");
+    // Put in, not TASK_ENTER_VEHICLE: told seat 0 it pulled her out anyway and, with its resume flag, again every 3 s
+    // ("it kept respawning him in the car", 11:11): its seat numbers are not SET_PED_INTO_VEHICLE's (0 = beside the
+    // driver there: /ride works).
+    vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, seat);  // SET_PED_INTO_VEHICLE
+    logf("no jack: %s drives it: put in at seat %d instead", who->name.c_str(), seat);
     ui::notice("car", "beside " + who->name, kit::kAqua);
 }
 
@@ -3359,6 +3367,16 @@ void sendStage2(Ped me, uint64_t now) {
                 }
                 vnet = g_myVehicles[local].net;
                 mnet = mirrorVehNet(local);
+                // Our own car's height above the ground, to hold the remote copies' against (a remote car "dips into
+                // the ground": 0.30-0.36 m, 11:12). The first 40, every 2 s.
+                static uint64_t aglAt = 0;
+                static int aglN = 0;
+                if (aglN < 40 && now - aglAt > 2000) {
+                    aglAt = now;
+                    ++aglN;
+                    logf("our car: model 0x%016llX, %.2f m above the ground", (unsigned long long)g_myVehicles[local].model,
+                         ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(veh, FALSE));
+                }
             }
         }
     }
