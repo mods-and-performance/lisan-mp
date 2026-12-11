@@ -520,8 +520,9 @@ struct Remote {
     bool carPlaced = false;
     bool exclDriver = false;
     bool engineOn = false;
+    bool engineNearWoke = false;
     bool carParked = false;
-    float carPrevH = 0, carPrevFwd = 0, carSmoothFwd = 0, carYawRate = 0, carAccel = 0, carRestAgl = 0;
+    float carPrevH = 0, carPrevFwd = 0, carSmoothFwd = 0, carYawRate = 0, carAccel = 0, carRestAgl = 0, carDriveHeading = 0;
     int carDriveAct = 0, carDriveLogN = 0;
     uint64_t carDriveAt = 0, carAccelAt = 0;
 };
@@ -1340,16 +1341,20 @@ bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
     rm.carPrevT = 0;
     rm.carRestAgl = 0;
     rm.engineOn = false;
+    rm.engineNearWoke = false;
     rm.carParked = false;
     rm.carDriveAct = 0;
     rm.carDriveLogN = 0;
+    rm.carDriveHeading = 0;
     rm.spawnFails = 0;
     setState(id, rm, "made", after);
     if (fallback) logf("vehicle %u: its model 0x%016llX would not load; made 0x%016llX instead", id, (unsigned long long)rm.model,
                        (unsigned long long)model);
     ENTITY::SET_ENTITY_AS_MISSION_ENTITY(v, TRUE, TRUE);
     ENTITY::SET_ENTITY_INVINCIBLE(v, TRUE);
-    vh::invoke<void>(0x3465D18749B305EBull, v, TRUE, TRUE, FALSE);  // SET_VEHICLE_ENGINE_ON
+    // Do NOT call SET_VEHICLE_ENGINE_ON here while the car is empty / far away: in build 1.0.2.1
+    // (0x14076792E) setting bit 2 early causes later SET_VEHICLE_ENGINE_ON(..., instantly=FALSE)
+    // calls to return early without running the driver check or starting engine audio (0x140768580).
     logf("vehicle %u (owner %u): 0x%016llX created in %llu ms", id, rm.owner, (unsigned long long)model,
          (unsigned long long)(after - now));
     return true;
@@ -1372,7 +1377,9 @@ bool guardedFriendDriver(Vehicle v, Entity drv, Ped me) {
 
 bool guardedVehDriveTo(Entity drv, Vehicle v, Vector3 dest, float speed) {
     __try {
-        TASK::TASK_VEHICLE_DRIVE_TO_COORD(drv, v, dest, speed, 0, 0, 786603, 1.0f, 1.0f);
+        // 0xC0000 (786432) = ShortestPath | IgnorePathing without StopAtTrafficLights / StopBeforeVehicles / AvoidPeds,
+        // so the AI copy holds throttle matching the real driver instead of slamming brakes at intersections.
+        TASK::TASK_VEHICLE_DRIVE_TO_COORD(drv, v, dest, speed, 0, 0, 786432, 1.0f, 1.0f);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -1404,6 +1411,72 @@ bool guardedSteerBias(Vehicle v, float bias) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+// Read-only diagnostic for build 1.0.2.1 (PE 1794606036): inspects EngineComponent, TransmissionComponent,
+// VehicleControlComponent, and audVehicleAudioEntity so we can compare our own working car against remote cars.
+struct VehAudioSnap {
+    uint32_t entityId = 0, engFlags = 0, subCount = 0;
+    uint8_t subRun = 0, hb = 0, audAC = 0, aud120 = 0, aud680 = 0;
+    int32_t gear = -99, audType = -99;
+    float rpm = -1.f, minRpm = -1.f, maxRpm = -1.f, rev = -1.f, thr = -1.f, brk = -1.f, s5d8 = -1.f, s5dc = -1.f;
+};
+
+bool readVehAudioSnap(Vehicle v, VehAudioSnap& out) {
+    if (getGameVersion() != 1794606036u || !v.valid()) return false;
+    auto* base = reinterpret_cast<uint8_t*>(getGameBase());
+    if (!base) return false;
+    __try {
+        using ResolveFn = uint8_t* (*)(const Entity*);
+        using CompFn = uint8_t* (*)(uint32_t);
+        using FloatFn = float (*)(uint8_t*);
+        using ByteFn = uint8_t (*)(uint8_t*);
+        uint8_t* ent = reinterpret_cast<ResolveFn>(base + 0x007BA630)(&v);
+        if (!ent) return false;
+        uint32_t eid = *reinterpret_cast<uint32_t*>(ent + 0x9C);
+        out.entityId = eid;
+        if (uint8_t* eng = reinterpret_cast<CompFn>(base + 0x050572A0)(eid)) {
+            out.engFlags = *reinterpret_cast<uint32_t*>(eng + 0x10);
+            out.subCount = *reinterpret_cast<uint32_t*>(eng + 0xEC);
+            auto* sub = *reinterpret_cast<uint8_t**>(eng + 0xF0);
+            if (out.subCount > 0 && sub) {
+                out.rpm = *reinterpret_cast<float*>(sub + 0x34);
+                out.minRpm = *reinterpret_cast<float*>(sub + 0x70);
+                out.maxRpm = *reinterpret_cast<float*>(sub + 0x74);
+                out.subRun = *reinterpret_cast<uint8_t*>(sub + 0xEC);
+            }
+        }
+        if (uint8_t* tr = reinterpret_cast<CompFn>(base + 0x05056860)(eid)) {
+            out.gear = *reinterpret_cast<int32_t*>(tr + 0xD4);
+            out.rev = *reinterpret_cast<float*>(tr + 0x68);
+        }
+        if (uint8_t* ctrl = reinterpret_cast<CompFn>(base + 0x04EC2D10)(eid)) {
+            out.thr = reinterpret_cast<FloatFn>(base + 0x04EC2D60)(ctrl);
+            out.brk = reinterpret_cast<FloatFn>(base + 0x04EC2F00)(ctrl);
+            out.hb = reinterpret_cast<ByteFn>(base + 0x04FCF9D0)(ctrl);
+        }
+        if (uint8_t* aud = reinterpret_cast<CompFn>(base + 0x0506C3D0)(eid)) {
+            out.audType = *reinterpret_cast<int32_t*>(aud + 0x33C);
+            out.audAC = *reinterpret_cast<uint8_t*>(aud + 0xAC);
+            out.aud120 = *reinterpret_cast<uint8_t*>(aud + 0x120);
+            out.aud680 = *reinterpret_cast<uint8_t*>(aud + 0x680);
+            out.s5d8 = *reinterpret_cast<float*>(aud + 0x5D8);
+            out.s5dc = *reinterpret_cast<float*>(aud + 0x5DC);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void logVehAudioDiag(const char* tag, Vehicle v) {
+    VehAudioSnap s;
+    if (!readVehAudioSnap(v, s)) return;
+    logf("aud [%s]: id=%u eng=0x%X sub=%u run=%u rpm=%.0f (%.0f..%.0f) gear=%d rev=%.2f thr=%.2f brk=%.2f hb=%u | "
+         "type=%d ac=%u f120=0x%02X f680=0x%02X s5d8=%.1f s5dc=%.1f",
+         tag, s.entityId, s.engFlags, s.subCount, (unsigned)s.subRun, s.rpm, s.minRpm, s.maxRpm,
+         s.gear, s.rev, s.thr, s.brk, (unsigned)s.hb, s.audType, (unsigned)s.audAC,
+         (unsigned)s.aud120, (unsigned)s.aud680, s.s5d8, s.s5dc);
 }
 
 void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
@@ -1463,25 +1536,38 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     rm.carPrevH = p.heading;
     Entity drvNow = pedInSeat(rm.ped, -1);
     if (drvNow.valid()) {
+        Vector3 mp = ENTITY::GET_ENTITY_COORDS(PLAYER::PLAYER_PED_ID(), FALSE);
+        float dmx = cur.x - mp.x, dmy = cur.y - mp.y;
+        float distMe = std::sqrt(dmx * dmx + dmy * dmy);
         if (!rm.engineOn) {
             VEHICLE::SET_VEHICLE_UNDRIVEABLE(rm.ped, FALSE);
             VEHICLE::SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED(rm.ped, TRUE);
-            // instantly=FALSE so the engine actually cranks/starts its audio synth; disableAutoStart=TRUE so the game
-            // does not shut the engine back off while an AI copy sits in the driver's seat.
+            // instantly=FALSE so the engine actually cranks/starts its audio synth (0x140768580);
+            // disableAutoStart=TRUE so the game does not shut it off while an AI copy sits in seat -1.
             VEHICLE::SET_VEHICLE_ENGINE_ON(rm.ped, TRUE, FALSE, TRUE);
             bool actOk = guardedVehActive(rm.ped);
             float eh = VEHICLE::GET_VEHICLE_ENGINE_HEALTH(rm.ped);
             rm.engineOn = true;
-            logf("car %u: engine on (health %.2f, active_playback %s)", id, eh, actOk ? "ok" : "faulted");
+            rm.engineNearWoke = distMe < 45.0f;
+            logf("car %u: engine on (dist %.1f m, health %.2f, active_playback %s)", id, distMe, eh, actOk ? "ok" : "faulted");
+        } else if (!rm.engineNearWoke && distMe < 45.0f) {
+            // The car originally started far away (unloaded / out of audio range): cycle OFF->ON once now that it
+            // is near us so 0x140767660 actually runs 0x140767D60 + 0x140768580 with audio streamed in.
+            VEHICLE::SET_VEHICLE_ENGINE_ON(rm.ped, FALSE, TRUE, TRUE);
+            VEHICLE::SET_VEHICLE_ENGINE_ON(rm.ped, TRUE, FALSE, TRUE);
+            rm.engineNearWoke = true;
+            logf("car %u: engine re-cranked near us (dist %.1f m)", id, distMe);
         }
         float steer = std::fabs(rm.carSmoothFwd) > 0.5f ? std::clamp(rm.carYawRate * 0.65f, -1.0f, 1.0f) : 0.0f;
         guardedSteerBias(rm.ped, steer);
-        // Use a real AI drive task (TASK_VEHICLE_DRIVE_TO_COORD ahead along heading) instead of GTA V's temp-action
-        // enum IDs so the driver presses the gas pedal and wakes up engine RPM/audio natively.
+        // Keep the AI driver holding positive throttle: aim 120 m ahead with target speed above actual speed so the
+        // AI never thinks it is overspeeding and slams the brakes, and refresh every 1.5 s (or on a >25 deg turn)
+        // instead of tearing down the task every 400 ms.
         int wantDrive = rm.carSmoothFwd > 0.8f ? 1 : 0;
-        if (wantDrive && (rm.carDriveAct != 1 || now - rm.carDriveAt >= 400)) {
-            Vector3 ahead = vec(p.pos[0] + fx * 30.0f, p.pos[1] + fy * 30.0f, p.pos[2]);
-            float spd = std::clamp(rm.carSmoothFwd, 5.0f, 60.0f);
+        bool turned = std::fabs(wrapPi(p.heading - rm.carDriveHeading)) > 0.45f;
+        if (wantDrive && (rm.carDriveAct != 1 || now - rm.carDriveAt >= 1500 || turned)) {
+            Vector3 ahead = vec(p.pos[0] + fx * 120.0f, p.pos[1] + fy * 120.0f, p.pos[2]);
+            float spd = std::clamp(rm.carSmoothFwd + 12.0f, 15.0f, 80.0f);
             bool ok = guardedVehDriveTo(drvNow, rm.ped, ahead, spd);
             if (rm.carDriveLogN < 10) {
                 ++rm.carDriveLogN;
@@ -1490,6 +1576,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             }
             rm.carDriveAct = 1;
             rm.carDriveAt = now;
+            rm.carDriveHeading = p.heading;
         } else if (!wantDrive && rm.carDriveAct != 0) {
             TASK::CLEAR_PED_TASKS(drvNow, FALSE, FALSE);
             rm.carDriveAct = 0;
@@ -1497,6 +1584,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         }
     } else if (rm.engineOn) {
         rm.engineOn = false;
+        rm.engineNearWoke = false;
         rm.carDriveAct = 0;
     }
 
@@ -1540,13 +1628,16 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             cur.z = targetZ;
             if (rm.carPlaced) ++rm.car.snaps;
             rm.carPlaced = true;
-        } else if (floorZ > -1e8f && cur.z < floorZ - 0.01f) {
-            // Hard floor barrier: lift wheels back onto the map floor so they cannot pass beneath the road.
+        } else if (floorZ > -1e8f && cur.z < floorZ - 0.08f) {
+            // Emergency hard floor barrier only if wheels actually sink >8 cm below rest height (a 1 cm threshold
+            // fired SET_ENTITY_COORDS_NO_OFFSET 6-17 times/sec on normal suspension compression, glitching audio).
             ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(cur.x, cur.y, floorZ), FALSE, FALSE, FALSE, -1.0f);
             cur.z = floorZ;
             ++rm.car.floorClamps;
         }
-        vh::invoke<void>(0x0121BBE16337CEB2ull, rm.ped, vec(p.rot[0], p.rot[1], p.heading), 2, TRUE);  // SET_ENTITY_ROTATION
+        // p5=FALSE (non-warp): p5=TRUE enters CVehicle::SetMatrix's teleport reset (0x14506DEA7/0x14506E02F/0x14506E04C)
+        // which zeroes wheel spin/contacts and sets vehPhys+0x229|=2 every frame, locking RPM at idle (105) and gear at 1.
+        vh::invoke<void>(0x0121BBE16337CEB2ull, rm.ped, vec(p.rot[0], p.rot[1], p.heading), 2, FALSE);  // SET_ENTITY_ROTATION
         float vx = p.vel[0], vy = p.vel[1], vz = p.vel[2];
         if (!snap) {
             float pull = g_cfg.carPull, cx = dx * pull, cy = dy * pull, c = std::sqrt(cx * cx + cy * cy);
@@ -1555,12 +1646,11 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             vx += cx;
             vy += cy;
             float dzT = targetZ - cur.z;
-            // Hold wheels gently at targetZ without pushing upward when already at or above the floor.
-            vz = p.vel[2] + dzT * 6.0f;
-            if (floorZ > -1e8f && cur.z <= floorZ + 0.005f && vz < 0.0f) vz = 0.0f;
+            // Hold wheels gently at targetZ via vertical velocity without teleporting on normal road bumps.
+            vz = p.vel[2] + dzT * 8.0f;
+            if (floorZ > -1e8f && cur.z <= floorZ + 0.01f && vz < 0.0f) vz = 0.0f;
             vz = std::clamp(vz, -6.0f, 6.0f);
         }
-        if (drvNow.valid() && std::fabs(fwd) > 0.5f) guardedVehForwardSpeed(rm.ped, fwd);
         vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(vx, vy, vz));  // SET_ENTITY_VELOCITY
         rm.carPrevZ = cur.z;
         rm.carPrevT = now;
@@ -3601,6 +3691,15 @@ std::string announceLine(Ped me) {
 
 void entsStep(Ped me, uint64_t now) {
     if (!me.valid()) return;
+    static uint64_t lastAudLog = 0;
+    if (now - lastAudLog >= 2000 && PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) {
+        Vehicle myV = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);
+        if (myV.valid()) {
+            lastAudLog = now;
+            bool driving = pedInSeat(myV, -1) == me;
+            logVehAudioDiag(driving ? "my-car" : "ride-car", myV);
+        }
+    }
     Vector3 mine = ENTITY::GET_ENTITY_COORDS(me, FALSE);
     if (g_entsAsk) {
         g_entsAsk = 0;
