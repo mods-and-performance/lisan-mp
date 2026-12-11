@@ -7,6 +7,7 @@ B=$I/bin
 if tasklist | grep -qi larp.exe; then echo "close the game first"; exit 1; fi
 cp $B/larp.exe.mp $B/larp.exe && cp $B/larp.pdb.mp $B/larp.pdb || exit 1
 mkdir -p $I/mods && cp $D/stage/mods/* $I/mods/
+echo "crew=bot" >> $I/mods/vimp.ini
 $D/src/target/release/vimp-server.exe --bind 127.0.0.1:7788 > $D/server-ingame.log 2>&1 &
 sleep 1
 $D/src/target/release/vimp-bot.exe --server 127.0.0.1:7788 --count 2 --crew > $D/bot-ingame.log 2>&1 &

@@ -444,6 +444,12 @@ struct Remote {
     uint64_t lastSeatTry = 0, leaving = 0;
     int pinnedInterior = 0;    // floor guard: the interior at its pose we asked the game to keep loaded
     bool floating = false;     // floor guard: gravity off, held at the pose's height
+    // crew (crew=<name prefix>): a bot of ours. In our group (it defends us), fights who we shoot at; while it
+    // fights, it is not walked to its pose.
+    int crew = -1;             // -1 not known yet, 0 no, 1 yes
+    bool crewJoined = false, crewFight = false;
+    Entity crewTarget;
+    uint64_t crewCalmSince = 0, crewArmAt = 0;
     uint64_t floatSince = 0, floorOkSince = 0, lastFloatEnd = 0;
     uint32_t floatMinMs = 4000;
     int floatCount = 0;
@@ -1880,6 +1886,102 @@ void mirrorReport(uint64_t now) {
     m.since = now;
 }
 
+// ---- crew: bots that fight beside us (crew=<name prefix>, e.g. crew=bot) --------------------------------------
+// From combat_lab (2026-12-10): a ped in our group (SET_PED_AS_GROUP_MEMBER) picked the ped attacking us as its
+// target by itself and shot it (150 -> 45); TASK_COMBAT_PED(ped, target, 0, 16, -1, 0) makes one fight a given ped
+// (cell 6 is how long in ms: 0 ends it at once). TASK_COMBAT_HATED_TARGETS did nothing.
+bool guardedJoinCrew(Ped me, Ped p) {
+    __try {
+        PED::SET_PED_RELATIONSHIP_GROUP_HASH(p, PED::GET_PED_RELATIONSHIP_GROUP_HASH(me));
+        PED::SET_PED_AS_GROUP_MEMBER(p, PED::GET_PED_GROUP_INDEX(me));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool guardedFight(Ped p, Ped target) {
+    __try {
+        TASK::TASK_COMBAT_PED(p, target, 0, 16, -1, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool guardedMyAimTarget(Entity& out) {
+    __try {
+        Entity e;
+        if (!PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT(PLAYER::GET_PLAYER_INDEX(), reinterpret_cast<Any>(&e)) || !e.valid()) return false;
+        if (!ENTITY::IS_ENTITY_A_PED(e) || ENTITY::IS_ENTITY_DEAD(e)) return false;
+        out = e;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// Who we are shooting at this frame (none if we are not shooting), worked out once a frame.
+Entity myShotTarget(Ped me, uint64_t now) {
+    static uint64_t at = 0;
+    static Entity t;
+    if (at == now) return t;
+    at = now;
+    t = Entity{};
+    if (PED::IS_PED_SHOOTING(me)) guardedMyAimTarget(t);
+    return t;
+}
+// true while the ped fights (drive() then leaves it to the game).
+bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
+    static const std::string prefix = iniString("crew", "");
+    if (prefix.empty()) return false;
+    if (rm.crew < 0) rm.crew = !rm.name.empty() && rm.name.rfind(prefix, 0) == 0 ? 1 : 0;
+    if (rm.crew != 1) return false;
+    Ped me = PLAYER::PLAYER_PED_ID();
+    if (!me.valid()) return false;
+    if (!rm.crewJoined) {
+        rm.crewJoined = true;
+        logf("crew: %s (player %u) joins our group: %s", rm.name.c_str(), id, guardedJoinCrew(me, rm.ped) ? "done" : "CRASHED (guarded)");
+    }
+    Entity target = myShotTarget(me, now);
+    bool ours = target == me;
+    for (auto& [oid, o] : g_remotes) ours = ours || (o.spawned && o.ped == target);
+    if (target.valid() && !ours && target != rm.crewTarget) {
+        rm.crewTarget = target;
+        rm.crewFight = true;
+        rm.crewCalmSince = now;
+        logf("crew: %s fights who we shoot at: %s", rm.name.c_str(), guardedFight(rm.ped, target) ? "ordered" : "CRASHED (guarded)");
+    }
+    Entity cur = PED::GET_CURRENT_TARGET_FOR_PED(rm.ped);
+    bool fighting = cur.valid() && cur != me && !ENTITY::IS_ENTITY_DEAD(cur);
+    Vector3 a = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), b = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    float away = std::hypot(a.x - b.x, a.y - b.y);
+    if (fighting && away < 40.0f) {
+        if (!rm.crewFight) logf("crew: %s fights (defending us or our target), %.0f m from us", rm.name.c_str(), away);
+        rm.crewFight = true;
+        rm.crewCalmSince = now;
+        // Unarmed in a fight: the pistol (the one gun known to give safely), in hand once it arrives.
+        const std::vector<uint32_t>& ok = giveOkList();
+        if (!ok.empty() && !rm.crewArmAt && !WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(ok[0]), 0, FALSE)) {
+            const uint64_t c[8] = {0, 0, ok[0], 0, 100, 0, 0, 0};
+            bool gok = false;
+            guardedGive(rm.ped, c, gok);
+            rm.crewArmAt = now + 2000;
+            logf("crew: %s armed for the fight: %s", rm.name.c_str(), gok ? "asked" : "CRASHED (guarded)");
+        }
+    }
+    if (rm.crewArmAt && now >= rm.crewArmAt) {
+        rm.crewArmAt = 0;
+        const std::vector<uint32_t>& ok = giveOkList();
+        if (!ok.empty() && WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(ok[0]), 0, FALSE)) guardedSetWeapon(rm.ped, ok[0]);
+    }
+    if (rm.crewFight && (away >= 40.0f || (!fighting && now - rm.crewCalmSince > 1500))) {
+        rm.crewFight = false;
+        rm.crewTarget = Entity{};
+        if (away >= 40.0f) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        rm.follow.lastIssued = 0;
+        logf("crew: %s back to following (%s)", rm.name.c_str(), away >= 40.0f ? "too far from us" : "no one left to fight");
+    }
+    return rm.crewFight;
+}
+
 void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.kind == ENTITY_VEHICLE) {
         driveVehicle(id, rm, now);
@@ -1896,6 +1998,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (!poseAt(rm, renderTime(rm, now), p)) return;
     applyWeapon(id, rm);
     if (seatPed(id, rm, now)) return;  // in a vehicle: the vehicle carries it
+    if (crewStep(id, rm, now)) return;  // fighting beside us: the game moves it
     Vector3 cur = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
     if (now - rm.lastReport >= 5000) {
         rm.lastReport = now;
@@ -3928,6 +4031,169 @@ void weaponLab(Ped me, uint64_t now) {
     }
 }
 
+// combat_lab=1: can a ped be told to shoot another one, and what is an entity reference? Three armed peds (A) are
+// each told to fight an unarmed one (B) 8 m away, a different way each; per second: how many frames A shot, B's
+// health, IS_PED_IN_COMBAT(A, B), and whether GET_CURRENT_TARGET_FOR_PED(A) is B.
+bool guardedCombat(Ped a, Ped b, int variant) {
+    __try {
+        // Cell 6 is how long, in ms (the handler turns it into seconds, x0.001): 0 ended the fight at once (22:15).
+        // -1 and 20000 gave no fight either (22:17); now cell 5 = 16 (GTA V's usual) and a registered target.
+        // That started a walk (tasks 238 255 257) but no shot (22:19). Now p1, p2: walk on the spot while aiming at
+        // B (cells 6-12: float, float, int, int, hash, entity; which int shoots is a guess).
+        if (variant == 0) {
+            TASK::TASK_COMBAT_PED(a, b, 0, 16, -1, 0);
+        } else {
+            Vector3 ap = ENTITY::GET_ENTITY_COORDS(a, FALSE), bp = ENTITY::GET_ENTITY_COORDS(b, FALSE);
+            if (variant == 1) TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(a, ap, bp, 1.0f, 0.5f, 1, 0, 0, Entity{});
+            else TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(a, ap, bp, 1.0f, 0.5f, 1, 1, 0xC6EE6B4Cu, b);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// combat_lab=2: does a ped on our side fight someone who attacks us? B0 (armed) attacks us; A0 and A1 are put in our
+// relationship group and told TASK_COMBAT_HATED_TARGETS around us (two guesses at its ints), A2 joins our group.
+bool guardedDefend(Ped me, Ped a, int variant) {
+    __try {
+        PED::SET_PED_RELATIONSHIP_GROUP_HASH(a, PED::GET_PED_RELATIONSHIP_GROUP_HASH(me));
+        Vector3 mp = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+        if (variant == 0) TASK::TASK_COMBAT_HATED_TARGETS(a, mp, 40.0f, 0, 0, 0, 0, 0.0f);
+        if (variant == 1) TASK::TASK_COMBAT_HATED_TARGETS(a, mp, 40.0f, 0, 16, -1, 0, -1.0f);
+        if (variant == 2) PED::SET_PED_AS_GROUP_MEMBER(a, PED::GET_PED_GROUP_INDEX(me));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool guardedAimAt(Entity& out) {
+    __try {
+        return PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT(PLAYER::GET_PLAYER_INDEX(), reinterpret_cast<Any>(&out)) != FALSE;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void combatLab(Ped me, uint64_t now) {
+    static const std::string mode = iniString("combat_lab", "0");
+    if ((mode != "1" && mode != "2") || !me.valid()) return;
+    const bool defend = mode == "2";
+    constexpr uint64_t H = 0x362C337E;
+    constexpr int kP = 3;
+    static Ped A[kP], B[kP];
+    static int stage = 0, made = 0, shots[kP] = {};
+    static uint64_t start = 0, t = 0, last = 0, model = 0;
+    using SpawnCells = BOOL (*)(const uint64_t*, Ped*);
+    static SpawnCells spawnCells = reinterpret_cast<SpawnCells>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "spawnPedCells"));
+    Vector3 mp = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    if (stage == 0) {
+        if (std::fabs(mp.x) < 1 && std::fabs(mp.y) < 1) return;
+        if (!start) start = now;
+        if (now - start < 15000) return;
+        int used = 0, valid = 0;
+        auto ms = poolModels(3, 1024, used, valid);
+        uint64_t mine = modelOf(me);
+        model = g_cfg.model;
+        int best = 0;
+        for (auto& m : ms)
+            if (m.key != mine && m.count > best) best = m.count, model = m.key;
+        auto pool = poolEntries(3, 1024);
+        bool aIn = std::find(pool.begin(), pool.end(), static_cast<uintptr_t>(me.a)) != pool.end();
+        bool bIn = std::find(pool.begin(), pool.end(), static_cast<uintptr_t>(me.b)) != pool.end();
+        Entity aim;
+        bool aiming = guardedAimAt(aim);
+        logf("clab: start; me = {0x%llX, 0x%llX}, a in ped pool %d, b in ped pool %d (pool %zu, first 0x%llX); aim-at call %d",
+             (unsigned long long)me.a, (unsigned long long)me.b, (int)aIn, (int)bIn, pool.size(),
+             (unsigned long long)(pool.empty() ? 0 : pool[0]), (int)aiming);
+        stage = spawnCells ? 1 : 9;
+        t = now;
+        return;
+    }
+    if (stage == 1) {  // spawn A0 B0 A1 B1 A2 B2
+        if (made >= 2 * kP) { stage = 2, t = now; return; }
+        if (now - t < 400) return;
+        static const uint64_t k9 = static_cast<uint32_t>(-15793149);
+        uint64_t c[13] = {model, 0, 0, 0, 0, 0, 1, 0, 0, k9, 1, 0, 0};
+        int i = made / 2;
+        bool isB = made % 2;
+        Vector3 at = vec(mp.x + 3.0f + 5.0f * i, mp.y + 3.0f + (isB ? 8.0f : 0.0f), mp.z + 0.3f);
+        memcpy(&c[1], &at, 16);
+        Ped& p = isB ? B[i] : A[i];
+        BOOL ok = spawnCells(c, &p);
+        if (ok) ENTITY::SET_ENTITY_AS_MISSION_ENTITY(p, TRUE, TRUE);
+        logf("clab: %c%d spawn %d {0x%llX, 0x%llX}", isB ? 'B' : 'A', i, (int)ok, (unsigned long long)p.a, (unsigned long long)p.b);
+        ++made;
+        t = nowMs();
+        return;
+    }
+    if (stage == 2) {  // arm the A peds
+        for (int i = 0; i < kP; i++) {
+            bool ok = false;
+            const uint64_t c[8] = {0, 0, H, 0, 100, 0, 0, 0};
+            if (A[i].valid()) guardedGive(A[i], c, ok);
+            if (defend && i == 0 && B[0].valid()) guardedGive(B[0], c, ok);
+        }
+        logf("clab: A peds given the pistol");
+        stage = 3, t = now;
+        return;
+    }
+    if (stage == 3) {
+        if (now - t < 2500) return;
+        if (defend) {
+            guardedSetWeapon(B[0], H);
+            bool ok = guardedCombat(B[0], me, 0);
+            logf("clab: B0 told to attack us: %s", ok ? "given" : "CRASHED (guarded)");
+        }
+        for (int i = 0; i < kP; i++) {
+            if (A[i].valid()) guardedSetWeapon(A[i], H);
+            bool ok = A[i].valid() && B[i].valid() && (defend ? guardedDefend(me, A[i], i) : guardedCombat(A[i], B[i], i));
+            logf("clab: pair %d: has gun %d, combat order %s", i, (int)WEAPON::HAS_PED_GOT_WEAPON(A[i], static_cast<Hash>(H), 0, FALSE),
+                 ok ? "given" : "CRASHED (guarded)");
+        }
+        stage = 4, t = now;
+        return;
+    }
+    if (stage == 4) {
+        for (int i = 0; i < kP; i++)
+            if (A[i].valid() && PED::IS_PED_SHOOTING(A[i])) ++shots[i];
+        if (now - last >= 1000) {
+            last = now;
+            static std::string was[kP];
+            for (int i = 0; i < kP; i++) {
+                std::string on;
+                for (int k = 0; k < 600; ++k)
+                    if (TASK::GET_IS_TASK_ACTIVE(A[i], k)) on += " " + std::to_string(k);
+                if (on != was[i]) logf("clab: A%d tasks:%s", i, on.c_str());
+                was[i] = on;
+            }
+            std::string line;
+            char b[200];
+            for (int i = 0; i < kP; i++) {
+                Entity tg = PED::GET_CURRENT_TARGET_FOR_PED(A[i]);
+                Vector3 ap = ENTITY::GET_ENTITY_COORDS(A[i], FALSE), bp = ENTITY::GET_ENTITY_COORDS(B[i], FALSE);
+                float dAB = std::hypot(ap.x - bp.x, ap.y - bp.y);
+                snprintf(b, sizeof b, " p%d: %.1fm shot %d hpB %d dead %d combat %d target %s", i, dAB, shots[i], ENTITY::GET_ENTITY_HEALTH(B[i]),
+                         (int)ENTITY::IS_ENTITY_DEAD(B[i]), (int)PED::IS_PED_IN_COMBAT(A[i], B[i]),
+                         tg == B[i] ? "B" : (tg.valid() ? "other" : "none"));
+                line += b;
+            }
+            if (defend) {
+                Entity tb = PED::GET_CURRENT_TARGET_FOR_PED(B[0]);
+                snprintf(b, sizeof b, " | B0 hp %d targets %s; me hp %d, damaged %d, in combat with me %d", ENTITY::GET_ENTITY_HEALTH(B[0]),
+                         tb == me ? "ME" : (tb.valid() ? "other" : "none"), ENTITY::GET_ENTITY_HEALTH(me),
+                         (int)ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED(me), PED::COUNT_PEDS_IN_COMBAT_WITH_TARGET(me, 0));
+                line += b;
+                for (int i = 0; i < kP; i++) {
+                    Entity ta = PED::GET_CURRENT_TARGET_FOR_PED(A[i]);
+                    snprintf(b, sizeof b, " A%d->%s", i, ta == B[0] ? "B0" : (ta == me ? "ME" : (ta.valid() ? "other" : "none")));
+                    line += b;
+                }
+            }
+            logf("clab: t+%llus%s", (unsigned long long)((now - t) / 1000), line.c_str());
+        }
+        if (now - t > 14000) { logf("lab: done"); stage = 9; }
+    }
+}
+
 void tick() {
     uint64_t t0 = nowMs();
     g_step = "";
@@ -3945,6 +4211,7 @@ void tickBody() {
     carStep(me);
     pedLab(me, now);
     weaponLab(me, now);
+    combatLab(me, now);
     scripts::tick();
     voiceFrame(me, now, gameInFront());
 
