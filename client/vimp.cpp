@@ -77,7 +77,7 @@ struct Settings {
     uint64_t carFallback = 0xAB8A9425D879B1C4ull;  // car_fallback: the model made when a remote's own will not load (0: none)
     float carClear = 4.0f;                   // car_clear: metres of the game's own cars cleared where a remote's copy appears (0: off)
     bool carCommand = true;                  // car_command=0: no /car in the chat
-    float carSnap = 6.0f;                    // car_snap: metres off its pose (across) before a remote car is put back at once
+    float carSnap = 10.0f;                    // car_snap: metres off its pose (across) before a remote car is put back at once
     float carPull = 3.0f;                    // car_pull: how hard a remote car is steered toward its pose (1/s)
     // players_only=1 (default): no people or traffic of the game's own, so what moves is players (population.h).
     bool playersOnly = true;
@@ -284,7 +284,7 @@ void loadSettings() {
     g_cfg.carFallback = std::strtoull(iniString("car_fallback", "0xAB8A9425D879B1C4").c_str(), nullptr, 0);
     g_cfg.carClear = static_cast<float>(std::atof(iniString("car_clear", "4").c_str()));
     g_cfg.carCommand = iniString("car_command", "1") != "0";
-    g_cfg.carSnap = std::max(1.0f, static_cast<float>(std::atof(iniString("car_snap", "6").c_str())));
+    g_cfg.carSnap = std::max(1.0f, static_cast<float>(std::atof(iniString("car_snap", "10").c_str())));
     g_cfg.carPull = std::clamp(static_cast<float>(std::atof(iniString("car_pull", "3").c_str())), 0.5f, 10.0f);
     g_cfg.playersOnly = iniString("players_only", "1") != "0";
     g_cfg.autotestBump = iniString("autotest_bump", "0") == "1";
@@ -1451,6 +1451,11 @@ bool seatPed(uint16_t id, Remote& rm, uint64_t now) {
     }
     showAgain(id, rm);
     Entity in = pedInSeat(v, rm.seat);
+    // Not into the driver's seat while we get into this car (pulled out, the seat is empty for a moment and the
+    // copy put back fought us: "glitchy", 2026-12-11); noJackStep sorts the seats out once we are in.
+    Ped meNow = PLAYER::PLAYER_PED_ID();
+    bool weEnter = rm.seat < 0 && (PED::IS_PED_GETTING_INTO_A_VEHICLE(meNow) || PED::IS_PED_JACKING(meNow));
+    if (weEnter) rm.lastSeatTry = now;
     if (in != rm.ped && now - rm.lastSeatTry > 1000) {
         bool first = rm.lastSeatTry == 0;
         rm.lastSeatTry = now;
@@ -2650,7 +2655,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                     sp < 0.5f && !(p.flags & F_VEHICLE) && !rm.dead;
         if (want) {
             float moved = std::hypot(rm.aimAt[0] - rm.aimTaskAt[0], rm.aimAt[1] - rm.aimTaskAt[1]);
-            if (!rm.aimTasked || o.stand || moved > 0.5f || now - rm.aimTaskWhen > 2000) {
+            if (!rm.aimTasked || o.stand || moved > 0.5f) {  // not every 2 s: a renewal may restart the gun's raise
+                if (!rm.aimTasked) PED::SET_PED_USING_ACTION_MODE(rm.ped, TRUE, -1);  // weapon held ready
                 if (!rm.aimTasked) rm.aimWay = g_cfg.aimWay >= 0 ? g_cfg.aimWay : static_cast<int>(2 + g_aimTurn++ % 2);
                 bool ok = guardedAimAt(rm.ped, p.pos, rm.aimAt, rm.aimWay);
                 if (!rm.aimTasked && rm.aimLogged++ < 5)
@@ -2680,6 +2686,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 logf("player %u (%s): the aiming copy FIRES by itself", id, rm.name.c_str());
         } else if (rm.aimTasked) {
             rm.aimTasked = false;
+            PED::SET_PED_USING_ACTION_MODE(rm.ped, FALSE, -1);
             TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
             rm.follow.lastIssued = 0;
             if (rm.aimLogged <= 5) logf("player %u (%s): stops aiming", id, rm.name.c_str());
@@ -4880,8 +4887,17 @@ void combatLab(Ped me, uint64_t now) {
     }
 }
 
+uint64_t g_prevTick = 0;
 void tick() {
     uint64_t t0 = nowMs();
+    // Our own script stalled (the pause menu, a long load): the server's silence over that time is not its own.
+    // Without this, coming back from the pause menu (55 s, 2026-12-11 10:36) rejoined us as a new player (id 1 -> 4);
+    // the server kept us all along (the ping thread).
+    if (g_prevTick && t0 - g_prevTick > 2000 && g_lastFromServer) {
+        logf("our script stood still for %llu s: the server's silence over it is not counted", (unsigned long long)((t0 - g_prevTick) / 1000));
+        g_lastFromServer += t0 - g_prevTick;
+    }
+    g_prevTick = t0;
     g_step = "";
     tickBody();
     uint64_t took = nowMs() - t0;
