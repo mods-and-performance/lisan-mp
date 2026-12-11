@@ -3023,13 +3023,24 @@ void noJackStep(Ped me, uint64_t now) {
     if (now - g_noJackAt < 1500) return;
     bool entering = PED::IS_PED_GETTING_INTO_A_VEHICLE(me) || PED::IS_PED_JACKING(me);
     if (!entering || PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me) != -1) return;
-    Vehicle v = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING (also the one being entered)
-    if (!v.valid()) return;
-    Entity driver = pedInSeat(v, -1);
-    if (!driver.valid()) return;
+    // Which car: GET_VEHICLE_PED_IS_USING says none while getting in (no jack diag, 10:56), so the nearest car within
+    // 6 m that a friend drives.
+    Vehicle v{};
     const Remote* who = nullptr;
-    for (auto& [net, rm] : g_remotes)
-        if (rm.kind == ENTITY_PLAYER && rm.spawned && rm.ped == driver) who = &rm;
+    Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    float best = 6.0f;
+    for (auto& [net, car] : g_remotes) {
+        if (car.kind != ENTITY_VEHICLE || !car.spawned) continue;
+        Entity driver = pedInSeat(car.ped, -1);
+        if (!driver.valid()) continue;
+        const Remote* d = nullptr;
+        for (auto& [pn, rm] : g_remotes)
+            if (rm.kind == ENTITY_PLAYER && rm.spawned && rm.ped == driver) d = &rm;
+        if (!d) continue;
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(car.ped, FALSE);
+        float dist = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
+        if (dist < best) { best = dist; v = car.ped; who = d; }
+    }
     if (!who) return;
     g_noJackAt = now;
     int seat = -2;
