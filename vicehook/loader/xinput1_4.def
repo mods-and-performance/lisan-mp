@@ -1,0 +1,16 @@
+; The system xinput1_4.dll's exports, with its ordinals, handed on by loader/xinput1_4.cpp.
+LIBRARY xinput1_4
+EXPORTS
+    XInputEnable                  = vhXInputEnable                  @2
+    XInputGetAudioDeviceIds       = vhXInputGetAudioDeviceIds       @3
+    XInputGetBatteryInformation   = vhXInputGetBatteryInformation   @4
+    XInputGetCapabilities         = vhXInputGetCapabilities         @5
+    XInputGetKeystroke            = vhXInputGetKeystroke            @6
+    XInputGetState                = vhXInputGetState                @7
+    XInputSetState                = vhXInputSetState                @8
+    XInputGetStateEx              = vhXInputGetStateEx              @100 NONAME
+    XInputWaitForGuideButton      = vhXInputWaitForGuideButton      @101 NONAME
+    XInputCancelGuideButtonWait   = vhXInputCancelGuideButtonWait   @102 NONAME
+    XInputPowerOffController      = vhXInputPowerOffController      @103 NONAME
+    XInputGetBaseBusInformation   = vhXInputGetBaseBusInformation   @104 NONAME
+    XInputGetCapabilitiesEx       = vhXInputGetCapabilitiesEx       @108 NONAME

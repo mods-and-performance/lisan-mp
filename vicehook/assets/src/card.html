@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- ViceHook's social preview and README banner. Rendered by assets/src/render.py. Original art: no game imagery. -->
+<style>
+  html, body { margin: 0; }
+  body { width: 1280px; height: 640px; background: #0e1118; font-family: "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+  .sun { position: absolute; left: 0; top: 0; width: 1280px; height: 640px;
+         background: linear-gradient(180deg, #1a1030 0%, #3b1846 64%, #ff3e9a 64.2%, #ff3e9a 65%, #0e1118 65.2%); }
+  .grid { position: absolute; left: 0; top: 417px; width: 1280px; height: 223px;
+          background-image: linear-gradient(#2ee6d633 1px, transparent 1px), linear-gradient(90deg, #2ee6d633 1px, transparent 1px);
+          background-size: 64px 34px; }
+  .text { position: absolute; left: 80px; top: 92px; }
+  h1 { margin: 0; font-size: 132px; font-weight: 800; letter-spacing: -4px; color: #f2f2f7; line-height: 1; }
+  h1 span { color: #ff3e9a; }
+  p { margin: 22px 0 0; font-size: 34px; color: #c9cde0; font-weight: 600; max-width: 640px; line-height: 1.25; }
+  .tags { position: absolute; left: 80px; bottom: 64px; font-size: 24px; color: #2ee6d6; font-weight: 600; letter-spacing: 1px; }
+  .menu { position: absolute; right: 80px; top: 70px; width: 330px; background: #0e1118ee; box-shadow: 0 20px 60px #000a; }
+  .menu .head { background: #1a1030; padding: 16px 0 12px; text-align: center; color: #ff3e9a; font-weight: 800; font-size: 30px;
+                border-bottom: 5px solid #ff3e9a; letter-spacing: 1px; }
+  .menu .sub { background: #07080c; display: flex; justify-content: space-between; padding: 9px 14px; font-size: 18px; color: #2ee6d6; font-weight: 600; }
+  .menu .sub b { color: #9aa0b4; font-weight: 600; }
+  .row { display: flex; justify-content: space-between; padding: 9px 14px; font-size: 19px; color: #f2f2f7; font-weight: 600; }
+  .row i { font-style: normal; color: #9aa0b4; }
+  .row.on i { color: #2ee6d6; }
+  .row.sel { background: #ff3e9a; color: #0e1118; }
+  .row.sel i { color: #0e1118; }
+</style>
+</head>
+<body>
+  <div class="sun"></div>
+  <div class="grid"></div>
+  <div class="text">
+    <h1>Vice<span>Hook</span></h1>
+    <p>Script hook and .asi loader for GTA VI story mode under VIctory, with a full cheat menu</p>
+  </div>
+  <div class="tags">OPEN SOURCE &nbsp;·&nbsp; C++ SDK &nbsp;·&nbsp; 6,820 NATIVES &nbsp;·&nbsp; F4 IN GAME</div>
+  <div class="menu">
+    <div class="head">VICEMENU</div>
+    <div class="sub">Player <b>1 / 17</b></div>
+    <div class="row sel">God mode <i>ON</i></div>
+    <div class="row">Heal and restore vitals <i></i></div>
+    <div class="row on">Never wanted <i>ON</i></div>
+    <div class="row">Clear wanted level <i></i></div>
+    <div class="row">Wanted level to set <i>&lt; 0 &gt;</i></div>
+    <div class="row">Set wanted level <i></i></div>
+    <div class="row on">Police ignore you <i>ON</i></div>
+    <div class="row">Everyone ignores you <i>OFF</i></div>
+    <div class="row">No ragdoll <i>OFF</i></div>
+    <div class="row">Invisible <i>OFF</i></div>
+  </div>
+</body>
+</html>
