@@ -4036,45 +4036,54 @@ using ReleaseTaskFn = BOOL (*)(uint32_t);
 // 22:41 and 22:46, seconds after a give, "even doing nothing". give_type (hex) is the give task's type hash, as
 // ViceTrace.log shows it for the game's own call ("task type 0x..."); ViceHook's taskToken turns it into this
 // program's token. Without it, no gives at all.
+// The token is looked up again for every give, in the frame of the give: the program the task builder reads
+// (TLS -> +0x1478 -> fn[4]) changes from frame to frame under our tick. A token taken once at start (44743, 23:01:
+// 31552 was another type by then) was right for that frame only, and a later give with it built a wrong-type task:
+// the 22:56 crash came on the third give, 90 s after the first two had worked.
+uint64_t giveTypeHash() {
+    static const uint64_t hash = strtoull(iniString("give_type", "").c_str(), nullptr, 16);
+    return hash;
+}
+bool g_givesBroken = false;  // a give built a task of another type: no more gives this session
 uint32_t giveToken() {
-    static uint32_t token = [] {
-        // give_token: the token the game's own give used (ViceTrace.log's last cell), checked to be give_type here.
-        // Not the first token taskToken finds: the type is listed under 31552 and 44743, and 44743's tasks landed in
-        // another region (0x1A834C00xx, where the game's are 0xD3...) and the game crashed walking it (22:56).
-        using TypeOfFn = uint64_t (*)(uint32_t);
-        using TokensFn = int (*)(uint64_t, uint32_t*, int);
-        HMODULE vh = GetModuleHandleA("ViceHook.dll");
-        auto typeOf = reinterpret_cast<TypeOfFn>(GetProcAddress(vh, "taskTypeOfToken"));
-        auto tokens = reinterpret_cast<TokensFn>(GetProcAddress(vh, "taskTokens"));
-        uint64_t hash = strtoull(iniString("give_type", "").c_str(), nullptr, 16);
-        uint32_t want = static_cast<uint32_t>(strtoul(iniString("give_token", "0").c_str(), nullptr, 10));
-        if (tokens && hash) {
-            uint32_t all[8] = {};
-            int n = tokens(hash, all, 8);
-            std::string list;
-            for (int i = 0; i < n && i < 8; i++) list += (i ? ", " : "") + std::to_string(all[i]);
-            logf("gives: type 0x%016llX is listed under %d token(s): %s", (unsigned long long)hash, n, list.c_str());
-        }
-        uint64_t got = (typeOf && want) ? typeOf(want) : 0;
-        uint32_t t = (hash && want && got == hash) ? want : 0;
-        if (t) logf("gives: on, token %u (type 0x%016llX)", t, (unsigned long long)hash);
-        else logf("gives: off (%s)", !hash || !want ? "no give_type or give_token" : !typeOf ? "this ViceHook has no taskTypeOfToken"
-                                                                                  : "give_token is another type here");
-        if (!t && want && typeOf) logf("gives: token %u is type 0x%016llX here", want, (unsigned long long)got);
-        return t;
-    }();
-    return token;
+    using TaskTokenFn = uint32_t (*)(uint64_t);
+    static TaskTokenFn fn = reinterpret_cast<TaskTokenFn>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "taskToken"));
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        logf("gives: %s", !giveTypeHash() ? "off (no give_type)" : !fn ? "off (this ViceHook has no taskToken)" : "on, token looked up per give");
+    }
+    if (g_givesBroken || !fn || !giveTypeHash()) return 0;
+    return fn(giveTypeHash());
+}
+uint64_t taskTypeAt(uint64_t task) {
+    __try {
+        if (task < 0x10000) return 0;
+        uint64_t rec = *reinterpret_cast<uint64_t*>(task);
+        if (rec < 0x10000) return 0;
+        return *reinterpret_cast<uint64_t*>(rec + 0x10);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
 }
 uint64_t giveHeld(Ped ped, const uint64_t c0[8], bool& ok) {
     static HoldTaskFn hold = reinterpret_cast<HoldTaskFn>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "holdTask"));
     ok = false;
-    if (!giveToken()) return 0;
+    uint32_t token = giveToken();
+    if (!token) return 0;
     uint64_t c[8];
     memcpy(c, c0, sizeof(c));
-    c[7] = giveToken();
+    c[7] = token;
     uint64_t r = guardedGive(ped, c, ok);
+    uint64_t type = ok ? taskTypeAt(r) : 0;
     static int addrLogs = 0;
-    if (addrLogs++ < 6) logf("give: task at 0x%llX (the game's own are near 0xD30000000)", (unsigned long long)r);
+    if (addrLogs++ < 10) logf("give: token %u, task at 0x%llX, type 0x%016llX%s", token, (unsigned long long)r, (unsigned long long)type,
+                              type == giveTypeHash() ? " (right)" : "");
+    if (ok && type != giveTypeHash()) {
+        g_givesBroken = true;
+        logf("give: WRONG task type 0x%016llX (want 0x%016llX): no more gives this session", (unsigned long long)type,
+             (unsigned long long)giveTypeHash());
+    }
     uint32_t h = 0;
     if (ok && r && hold && hold(r, &h) && h) g_heldTasks.push_back({h, nowMs()});
     else if (ok) logf("give: task 0x%llX not held (%s)", (unsigned long long)r, hold ? "holdTask refused it" : "this ViceHook has no holdTask");
