@@ -504,7 +504,7 @@ struct Remote {
     // A remote car's copy, measured each second (driveVehicle): off its pose across the ground, its height above
     // the ground here and its pose's, and how many times it was put back at once.
     struct CarStats {
-        int n = 0, snaps = 0;
+        int n = 0, snaps = 0, floorClamps = 0;
         double errSum = 0, errMax = 0, aglSum = 0, aglMax = 0, poseAglSum = 0, speedSum = 0;
     } car;
     // What the debug tools say about it (ents, the F11 panel, the marks over remote cars), logged when it changes.
@@ -519,6 +519,11 @@ struct Remote {
     float carPrevZ = 0;
     bool carPlaced = false;
     bool exclDriver = false;
+    bool engineOn = false;
+    bool carParked = false;
+    float carPrevH = 0, carPrevFwd = 0, carSmoothFwd = 0, carYawRate = 0, carAccel = 0, carRestAgl = 0;
+    int carDriveAct = 0, carDriveLogN = 0;
+    uint64_t carDriveAt = 0, carAccelAt = 0;
 };
 
 // Our own vehicles: one we drive (or drove) gets a network id from the server and we send its pose.
@@ -970,9 +975,22 @@ void receiveAll(uint64_t now) {
 }
 
 // ---- interpolation ------------------------------------------------------------------------------
-float angleLerp(float a, float b, float t) {
-    float d = std::fmod(b - a + 540.0f, 360.0f) - 180.0f;
-    return std::fmod(a + d * t + 360.0f, 360.0f);
+// GTA VI's heading and entity rotation are in radians (not GTA V's degrees). The old 360-degree angleLerp added
+// +360 radians (~106.5 deg!) whenever pitch or roll dipped negative, flipping remote cars sideways/upside down and
+// spinning them backwards across north (0 / 2*pi).
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kTwoPi = 6.28318530717958647692f;
+float wrapPi(float a) {
+    a = std::fmod(a + kPi, kTwoPi);
+    if (a < 0.0f) a += kTwoPi;
+    return a - kPi;
+}
+float angleLerpRad(float a, float b, float t) {
+    float r = wrapPi(a + wrapPi(b - a) * t);
+    return r < 0.0f ? r + kTwoPi : r;
+}
+float angleLerpSignedRad(float a, float b, float t) {
+    return wrapPi(a + wrapPi(b - a) * t);
 }
 
 // Where the remote is drawn now on its timeline: `delay_ms` behind the shared clock
@@ -1009,9 +1027,9 @@ bool poseAt(const Remote& rm, uint32_t t, Pose& out) {
                 out.pos[k] = a.second.pos[k] + (b.second.pos[k] - a.second.pos[k]) * f;
                 out.vel[k] = a.second.vel[k] + (b.second.vel[k] - a.second.vel[k]) * f;
             }
-            out.heading = angleLerp(a.second.heading, b.second.heading, f);
-            out.rot[0] = angleLerp(a.second.rot[0], b.second.rot[0], f);
-            out.rot[1] = angleLerp(a.second.rot[1], b.second.rot[1], f);
+            out.heading = angleLerpRad(a.second.heading, b.second.heading, f);
+            out.rot[0] = angleLerpSignedRad(a.second.rot[0], b.second.rot[0], f);
+            out.rot[1] = angleLerpSignedRad(a.second.rot[1], b.second.rot[1], f);
             out.flags = f < 0.5f ? a.second.flags : b.second.flags;
             return true;
         }
@@ -1320,6 +1338,11 @@ bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
     rm.spawnedModel = model;
     rm.carPlaced = false;  // put at its pose at once on the first frame (driveVehicle)
     rm.carPrevT = 0;
+    rm.carRestAgl = 0;
+    rm.engineOn = false;
+    rm.carParked = false;
+    rm.carDriveAct = 0;
+    rm.carDriveLogN = 0;
     rm.spawnFails = 0;
     setState(id, rm, "made", after);
     if (fallback) logf("vehicle %u: its model 0x%016llX would not load; made 0x%016llX instead", id, (unsigned long long)rm.model,
@@ -1341,6 +1364,42 @@ bool guardedFriendDriver(Vehicle v, Entity drv, Ped me) {
         if (drv.valid() && me.valid())
             PED::SET_PED_RELATIONSHIP_GROUP_HASH(drv, PED::GET_PED_RELATIONSHIP_GROUP_HASH(me));
         VEHICLE::SET_VEHICLE_EXCLUSIVE_DRIVER(v, drv, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool guardedVehDriveTo(Entity drv, Vehicle v, Vector3 dest, float speed) {
+    __try {
+        TASK::TASK_VEHICLE_DRIVE_TO_COORD(drv, v, dest, speed, 0, 0, 786603, 1.0f, 1.0f);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool guardedVehForwardSpeed(Vehicle v, float speed) {
+    __try {
+        VEHICLE::SET_VEHICLE_FORWARD_SPEED(v, speed, FALSE);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool guardedVehActive(Vehicle v) {
+    __try {
+        VEHICLE::SET_VEHICLE_ACTIVE_DURING_PLAYBACK(v, TRUE);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool guardedSteerBias(Vehicle v, float bias) {
+    __try {
+        VEHICLE::SET_VEHICLE_STEER_BIAS(v, bias);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -1378,34 +1437,137 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     // jumping. Now: put at its pose once (and again only when far off), with SET_ENTITY_COORDS_NO_OFFSET, then
     // steered there by its velocity, the pose's plus a pull toward where it should be; up and down left to its
     // own physics (gravity, its wheels on our ground) unless far off. Pitch, roll and heading follow the pose.
-    bool snap = !rm.carPlaced || errH > g_cfg.carSnap || std::fabs(dz) > 3.0f;
-    if (snap) {
-        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
-        if (rm.carPlaced) ++rm.car.snaps;
-        rm.carPlaced = true;
+    // Drive throttle, brake/reverse lights, steering wheel and engine audio from the pose's forward speed and yaw rate
+    // before applying exact pose rotation/velocity (moving by velocity alone left throttle at 0 -> silent engine and
+    // stiff wheels/driver).
+    float fx = -std::sin(p.heading), fy = std::cos(p.heading);
+    float fwd = p.vel[0] * fx + p.vel[1] * fy;
+    if (rm.carPrevT && now > rm.carPrevT && now - rm.carPrevT < 500) {
+        float dt = static_cast<float>(now - rm.carPrevT) / 1000.0f;
+        float dh = wrapPi(p.heading - rm.carPrevH);
+        rm.carYawRate = rm.carYawRate * 0.8f + (dh / dt) * 0.2f;
+        rm.carSmoothFwd = rm.carSmoothFwd * 0.85f + fwd * 0.15f;
+        if (now - rm.carAccelAt >= 250) {
+            float adt = rm.carAccelAt ? static_cast<float>(now - rm.carAccelAt) / 1000.0f : 0.25f;
+            rm.carAccel = (rm.carSmoothFwd - rm.carPrevFwd) / (adt > 0.05f ? adt : 0.25f);
+            rm.carPrevFwd = rm.carSmoothFwd;
+            rm.carAccelAt = now;
+        }
+    } else {
+        rm.carYawRate = 0;
+        rm.carSmoothFwd = fwd;
+        rm.carPrevFwd = fwd;
+        rm.carAccel = 0;
+        rm.carAccelAt = now;
     }
-    vh::invoke<void>(0x0121BBE16337CEB2ull, rm.ped, vec(p.rot[0], p.rot[1], p.heading), 2, TRUE);  // SET_ENTITY_ROTATION
-    float vx = p.vel[0], vy = p.vel[1], vz = p.vel[2];
-    if (!snap) {
-        float pull = g_cfg.carPull, cx = dx * pull, cy = dy * pull, c = std::sqrt(cx * cx + cy * cy);
-        if (c > 12.f) { cx *= 12.f / c; cy *= 12.f / c; }
-        vx += cx;
-        vy += cy;
-        // Its own fall or climb, from its height last frame (this build has no GET_ENTITY_VELOCITY in our table).
-        float own = rm.carPrevT && now > rm.carPrevT ? (cur.z - rm.carPrevZ) * 1000.f / static_cast<float>(now - rm.carPrevT) : 0.f;
-        // Near: its own vertical speed, the game's gravity and wheels do the rest (a gravity step of our own on top
-        // held it pressed into its springs: "the car is in the ground a tad", 2026-12-11).
-        // Near: the pose's height too, pulled to like across. Left to its own physics it sat 0.15 m low (0.30-0.36 m
-        // above the ground against 0.47 for the same model driven here, 11:15), "dipping into the ground".
-        vz = std::fabs(dz) > 1.0f ? p.vel[2] + dz * pull : std::clamp(p.vel[2] + dz * pull, -3.0f, 3.0f);
-        (void)own;
+    rm.carPrevH = p.heading;
+    Entity drvNow = pedInSeat(rm.ped, -1);
+    if (drvNow.valid()) {
+        if (!rm.engineOn) {
+            VEHICLE::SET_VEHICLE_UNDRIVEABLE(rm.ped, FALSE);
+            VEHICLE::SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED(rm.ped, TRUE);
+            // instantly=FALSE so the engine actually cranks/starts its audio synth; disableAutoStart=TRUE so the game
+            // does not shut the engine back off while an AI copy sits in the driver's seat.
+            VEHICLE::SET_VEHICLE_ENGINE_ON(rm.ped, TRUE, FALSE, TRUE);
+            bool actOk = guardedVehActive(rm.ped);
+            float eh = VEHICLE::GET_VEHICLE_ENGINE_HEALTH(rm.ped);
+            rm.engineOn = true;
+            logf("car %u: engine on (health %.2f, active_playback %s)", id, eh, actOk ? "ok" : "faulted");
+        }
+        float steer = std::fabs(rm.carSmoothFwd) > 0.5f ? std::clamp(rm.carYawRate * 0.65f, -1.0f, 1.0f) : 0.0f;
+        guardedSteerBias(rm.ped, steer);
+        // Use a real AI drive task (TASK_VEHICLE_DRIVE_TO_COORD ahead along heading) instead of GTA V's temp-action
+        // enum IDs so the driver presses the gas pedal and wakes up engine RPM/audio natively.
+        int wantDrive = rm.carSmoothFwd > 0.8f ? 1 : 0;
+        if (wantDrive && (rm.carDriveAct != 1 || now - rm.carDriveAt >= 400)) {
+            Vector3 ahead = vec(p.pos[0] + fx * 30.0f, p.pos[1] + fy * 30.0f, p.pos[2]);
+            float spd = std::clamp(rm.carSmoothFwd, 5.0f, 60.0f);
+            bool ok = guardedVehDriveTo(drvNow, rm.ped, ahead, spd);
+            if (rm.carDriveLogN < 10) {
+                ++rm.carDriveLogN;
+                logf("car %u: drive_to_coord (spd %.1f m/s, steer %.2f, eng_spd %.1f): %s",
+                     id, spd, steer, ENTITY::GET_ENTITY_SPEED(rm.ped), ok ? "ok" : "faulted");
+            }
+            rm.carDriveAct = 1;
+            rm.carDriveAt = now;
+        } else if (!wantDrive && rm.carDriveAct != 0) {
+            TASK::CLEAR_PED_TASKS(drvNow, FALSE, FALSE);
+            rm.carDriveAct = 0;
+            rm.carDriveAt = now;
+        }
+    } else if (rm.engineOn) {
+        rm.engineOn = false;
+        rm.carDriveAct = 0;
     }
-    vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(vx, vy, vz));  // SET_ENTITY_VELOCITY
-    rm.carPrevZ = cur.z;
-    rm.carPrevT = now;
-    rm.lastErr = err;
-    // The measure, once a second per car: "car N: off its pose ... above the ground ...".
+
+    // Measure ground clearance so the car's wheels cannot sink into the map floor.
     float agl = ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(rm.ped, FALSE);
+    bool haveGround = agl > -5.0f && agl < 5.0f;
+    if (haveGround && std::fabs(p.vel[2]) < 0.5f) {
+        float poseAgl = agl + dz;
+        if (poseAgl >= 0.25f && poseAgl <= 2.0f) {
+            if (rm.carRestAgl <= 0.0f) rm.carRestAgl = poseAgl;
+            else rm.carRestAgl = rm.carRestAgl * 0.95f + poseAgl * 0.05f;
+        }
+    }
+    float floorZ = (haveGround && rm.carRestAgl > 0.0f) ? (cur.z - agl + rm.carRestAgl) : -1e9f;
+    float targetZ = std::max(p.pos[2], floorZ);
+
+    float poseSpeed = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
+    bool parked = rm.carPlaced && poseSpeed < 0.2f && errH < 1.5f && std::fabs(targetZ - cur.z) < 1.5f;
+    if (parked) {
+        // Parked: do not overwrite rotation/velocity every frame (that made the wheels/suspension twitch upward
+        // while stationary). Let the car rest naturally on its 4 wheels with handbrake on.
+        if (!rm.carParked) {
+            rm.carParked = true;
+            vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(0.f, 0.f, 0.f));  // SET_ENTITY_VELOCITY
+            VEHICLE::SET_VEHICLE_HANDBRAKE(rm.ped, TRUE);
+        }
+        rm.carPrevZ = cur.z;
+        rm.carPrevT = now;
+        rm.lastErr = err;
+        agl = ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(rm.ped, FALSE);
+    } else {
+        if (rm.carParked) {
+            rm.carParked = false;
+            VEHICLE::SET_VEHICLE_HANDBRAKE(rm.ped, FALSE);
+        }
+        bool snap = !rm.carPlaced || errH > g_cfg.carSnap || std::fabs(targetZ - cur.z) > 3.0f;
+        if (snap) {
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], targetZ), FALSE, FALSE, FALSE, -1.0f);
+            cur.x = p.pos[0];
+            cur.y = p.pos[1];
+            cur.z = targetZ;
+            if (rm.carPlaced) ++rm.car.snaps;
+            rm.carPlaced = true;
+        } else if (floorZ > -1e8f && cur.z < floorZ - 0.01f) {
+            // Hard floor barrier: lift wheels back onto the map floor so they cannot pass beneath the road.
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(cur.x, cur.y, floorZ), FALSE, FALSE, FALSE, -1.0f);
+            cur.z = floorZ;
+            ++rm.car.floorClamps;
+        }
+        vh::invoke<void>(0x0121BBE16337CEB2ull, rm.ped, vec(p.rot[0], p.rot[1], p.heading), 2, TRUE);  // SET_ENTITY_ROTATION
+        float vx = p.vel[0], vy = p.vel[1], vz = p.vel[2];
+        if (!snap) {
+            float pull = g_cfg.carPull, cx = dx * pull, cy = dy * pull, c = std::sqrt(cx * cx + cy * cy);
+            float maxPull = std::max(12.f, std::fabs(rm.carSmoothFwd) * 0.6f);
+            if (c > maxPull) { cx *= maxPull / c; cy *= maxPull / c; }
+            vx += cx;
+            vy += cy;
+            float dzT = targetZ - cur.z;
+            // Hold wheels gently at targetZ without pushing upward when already at or above the floor.
+            vz = p.vel[2] + dzT * 6.0f;
+            if (floorZ > -1e8f && cur.z <= floorZ + 0.005f && vz < 0.0f) vz = 0.0f;
+            vz = std::clamp(vz, -6.0f, 6.0f);
+        }
+        if (drvNow.valid() && std::fabs(fwd) > 0.5f) guardedVehForwardSpeed(rm.ped, fwd);
+        vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(vx, vy, vz));  // SET_ENTITY_VELOCITY
+        rm.carPrevZ = cur.z;
+        rm.carPrevT = now;
+        rm.lastErr = err;
+        // The measure, once a second per car: "car N: off its pose ... above the ground ...".
+        agl = ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(rm.ped, FALSE);
+    }
     auto& cs = rm.car;
     ++cs.n;
     cs.errSum += errH;
@@ -1413,11 +1575,10 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     cs.aglSum += agl;
     if (agl > cs.aglMax) cs.aglMax = agl;
     cs.poseAglSum += agl + dz;  // the pose's height above our ground here (near enough over a metre or two)
-    // A car someone drives: its engine on (moved by velocity, it stayed off: no engine sound, no radio, 11:12).
+    // A car someone drives: friend-driver flags and door locks refreshed every 2 s. Engine is turned on once above.
     if (now - rm.engineAt > 2000) {
         rm.engineAt = now;
         Entity drv = pedInSeat(rm.ped, -1);
-        if (drv.valid()) VEHICLE::SET_VEHICLE_ENGINE_ON(rm.ped, TRUE, TRUE, FALSE);
         // Doors locked while a friend drives it and we are not in it: the enter button then pulls no one out (taking
         // the seat back after the game's pull-out still showed it: "still jacked", 11:16); noJackStep puts us beside
         // them when we try the locked door.
@@ -1463,9 +1624,10 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     if (now - rm.carSince >= 1000 && cs.n) {
         double speed = cs.speedSum / cs.n;
         if (speed > 0.5 || cs.snaps || cs.errMax > 0.5 || g_cfg.observe)
-            logf("car %u: off its pose %.2f m (max %.2f) across, %.2f m above our ground (max %.2f), its pose %.2f m; "
-                 "%d put back at once; %.1f m/s",
-                 id, cs.errSum / cs.n, cs.errMax, cs.aglSum / cs.n, cs.aglMax, cs.poseAglSum / cs.n, cs.snaps, speed);
+            logf("car %u: off its pose %.2f m (max %.2f) across, %.2f m above our ground (max %.2f), its pose %.2f m (rest %.2f); "
+                 "%d put back, %d floor-clamped; %.1f m/s",
+                 id, cs.errSum / cs.n, cs.errMax, cs.aglSum / cs.n, cs.aglMax, cs.poseAglSum / cs.n, rm.carRestAgl,
+                 cs.snaps, cs.floorClamps, speed);
         cs = {};
         rm.carSince = now;
     }
@@ -3095,9 +3257,10 @@ bool findFriendCarToEnter(Ped me, float maxDist, Vehicle& outVeh, const Remote*&
     outDist = bestDist;
     return true;
 }
-bool guardedEnterSeat(Ped me, Vehicle v, int seat) {
+bool guardedEnterSeat(Ped me, Vehicle v, int seat, float speed = 1.0f) {
     __try {
-        TASK::TASK_ENTER_VEHICLE(me, v, 10000, seat, 1.0f, 1);
+        // flag 0: normal walk/open-door/enter animation without auto-resuming if cancelled.
+        TASK::TASK_ENTER_VEHICLE(me, v, 10000, seat, speed, 0);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -3113,7 +3276,9 @@ void noJackStep(Ped me, uint64_t now) {
         static bool keyReg = false;
         if (!keyReg) { keyboardHandlerRegister(onNoJackKey); keyReg = true; }
         static bool wasInAny = false, armed = false, blockUntilRelease = false;
-        static uint64_t leftCarAt = 0, blockUntilMs = 0;
+        static uint64_t leftCarAt = 0, blockUntilMs = 0, ourEnterUntil = 0;
+        static Vehicle ourEnterCar{};
+        static int ourEnterSeat = -2;
         static int armLogN = 0, stateLast = 200, stateLogN = 0;
         bool inAny = PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
         if (wasInAny && !inAny) leftCarAt = now;
@@ -3172,15 +3337,31 @@ void noJackStep(Ped me, uint64_t now) {
                         ui::notice("car", who->name + " drives it: no free seat", kit::kDanger);
                     } else {
                         guardedFriendDriver(car, who->ped, me);
-                        vh::invoke<void>(0x61E3F9C208A4F29Dull, me, car, seat);  // SET_PED_INTO_VEHICLE
-                        logf("no jack: %s near %s's car (%.1f m): seated in seat %d",
-                             wasPad ? "Triangle" : "F", who->name.c_str(), dist, seat);
+                        if (guardedEnterSeat(me, car, seat, 1.0f)) {
+                            ourEnterUntil = now + 5000;
+                            ourEnterCar = car;
+                            ourEnterSeat = seat;
+                            logf("no jack: %s near %s's car (%.1f m): entering seat %d (animated)",
+                                 wasPad ? "Triangle" : "F", who->name.c_str(), dist, seat);
+                        } else {
+                            vh::invoke<void>(0x61E3F9C208A4F29Dull, me, car, seat);  // SET_PED_INTO_VEHICLE
+                            logf("no jack: %s near %s's car (%.1f m): seated in seat %d (fallback)",
+                                 wasPad ? "Triangle" : "F", who->name.c_str(), dist, seat);
+                        }
                         ui::notice("car", "beside " + who->name, kit::kAqua);
                     }
                     return;
                 }
             }
-            if (entering && (st < 0 || st >= 50) && now - g_noJackAt > 1000 &&
+            // If our animated TASK_ENTER_VEHICLE ever starts jacking the driver, cancel immediately and seat directly.
+            if (now < ourEnterUntil && PED::IS_PED_JACKING(me) && ourEnterCar.valid() && ourEnterSeat >= 0) {
+                ourEnterUntil = 0;
+                TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+                vh::invoke<void>(0x61E3F9C208A4F29Dull, me, ourEnterCar, ourEnterSeat);  // SET_PED_INTO_VEHICLE
+                logf("no jack: animated enter tried to jack: seated directly in seat %d", ourEnterSeat);
+                return;
+            }
+            if (now >= ourEnterUntil && entering && (st < 0 || st >= 50) && now - g_noJackAt > 1000 &&
                 findFriendCarToEnter(me, 9.0f, car, who, dist)) {
                 g_noJackAt = now;
                 int seat = -2;
@@ -3200,6 +3381,7 @@ void noJackStep(Ped me, uint64_t now) {
             }
             return;
         }
+        ourEnterUntil = 0;
 
         if (armed) {
             armed = false;
@@ -3218,7 +3400,7 @@ void noJackStep(Ped me, uint64_t now) {
             if ((drv.valid() && rm.ped == drv) || (rm.vehNet == carNet && rm.seat < 0)) { who = &rm; break; }
         }
         if (!who) return;
-        if (entering) {
+        if (entering && (st < 0 || st >= 50)) {
             int mine = -2;
             for (int k = 0; k < 4; ++k)
                 if (pedInSeat(v, k) == me) { mine = k; break; }
@@ -3682,8 +3864,10 @@ void sendStage2(Ped me, uint64_t now) {
                 if (aglN < 40 && now - aglAt > 2000) {
                     aglAt = now;
                     ++aglN;
-                    logf("our car: model 0x%016llX, %.2f m above the ground", (unsigned long long)g_myVehicles[local].model,
-                         ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(veh, FALSE));
+                    logf("our car: model 0x%016llX, %.2f m above the ground, engine health %.2f",
+                         (unsigned long long)g_myVehicles[local].model,
+                         ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(veh, FALSE),
+                         VEHICLE::GET_VEHICLE_ENGINE_HEALTH(veh));
                 }
             }
         }
@@ -3742,6 +3926,13 @@ void sendStage2(Ped me, uint64_t now) {
         Vector3 r = vh::invoke<Vector3>(0x3CD34B701F635079ull, mv.veh, 2);  // GET_ENTITY_ROTATION
         vp.rot[0] = r.x;
         vp.rot[1] = r.y;
+        static int rotLogN = 0;
+        static uint64_t rotLogAt = 0;
+        if (rotLogN < 5 && now - rotLogAt > 1500) {
+            rotLogAt = now;
+            ++rotLogN;
+            logf("our car rot: rx=%.3f ry=%.3f rz=%.3f, heading=%.3f", r.x, r.y, r.z, vp.heading);
+        }
         if (mv.prevT && now > mv.prevT) {
             float dt = static_cast<float>(now - mv.prevT) / 1000.0f;
             for (int k = 0; k < 3; ++k) vp.vel[k] = (vp.pos[k] - mv.prev[k]) / dt;
