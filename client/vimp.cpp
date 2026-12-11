@@ -449,7 +449,7 @@ struct Remote {
     int crew = -1;             // -1 not known yet, 0 no, 1 yes
     bool crewJoined = false, crewFight = false;
     Entity crewTarget;
-    uint64_t crewCalmSince = 0, crewArmAt = 0, crewOrderAt = 0, crewOrderedAt = 0, crewLog = 0;
+    uint64_t crewCalmSince = 0, crewArmAt = 0, crewOrderAt = 0, crewOrderedAt = 0, crewLog = 0, crewArmFrom = 0, crewHolsterAt = 0;
     uint64_t floatSince = 0, floorOkSince = 0, lastFloatEnd = 0;
     uint32_t floatMinMs = 4000;
     int floatCount = 0;
@@ -1952,7 +1952,24 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
     if (!me.valid()) return false;
     if (!rm.crewJoined) {
         rm.crewJoined = true;
+        rm.crewArmFrom = now + 10000;
         logf("crew: %s (player %u) joins our group: %s", rm.name.c_str(), id, guardedJoinCrew(me, rm.ped) ? "done" : "CRASHED (guarded)");
+    }
+    // Armed once, 10 s after it joins, in a calm moment, then the gun put away: drawing later is only a put in hand.
+    if (rm.crewArmFrom && now >= rm.crewArmFrom) {
+        rm.crewArmFrom = 0;
+        const std::vector<uint32_t>& ok = giveOkList();
+        if (!ok.empty() && !WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(ok[0]), 0, FALSE)) {
+            const uint64_t c[8] = {0, 0, ok[0], 0, 100, 0, 0, 0};
+            bool gok = false;
+            giveHeld(rm.ped, c, gok);
+            rm.crewHolsterAt = now + 2500;
+            logf("crew: %s given its pistol ahead of time: %s", rm.name.c_str(), gok ? "asked" : "CRASHED (guarded)");
+        }
+    }
+    if (rm.crewHolsterAt && now >= rm.crewHolsterAt) {
+        rm.crewHolsterAt = 0;
+        if (!rm.weapon && !rm.crewFight) guardedSetWeapon(rm.ped, guardedUnarmed(rm.ped));
     }
     Vector3 a = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), b = ENTITY::GET_ENTITY_COORDS(me, FALSE);
     float away = std::hypot(a.x - b.x, a.y - b.y);
@@ -4006,13 +4023,15 @@ uint64_t giveHeld(Ped ped, const uint64_t c[8], bool& ok) {
 void taskSweep(uint64_t now) {
     static TaskStatusFn status = reinterpret_cast<TaskStatusFn>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "taskStatus"));
     static ReleaseTaskFn release = reinterpret_cast<ReleaseTaskFn>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "releaseTask"));
-    if (!status || !release) return;
+    if (!status) return;
+    (void)release;
     for (auto it = g_heldTasks.begin(); it != g_heldTasks.end();) {
         int st = status(it->handle);
         if (st == 5) {
-            release(it->handle);
+            // Kept held for good (a small leak, one per gun given): letting the done task go crashed the game 50 ms
+            // later (22:41, a read of 0x10000 in a game thread). Each bot is given its gun once a session.
             static int logged = 0;
-            if (logged++ < 20) logf("give: task done after %llu ms, let go", (unsigned long long)(now - it->since));
+            if (logged++ < 20) logf("give: task done after %llu ms, kept held", (unsigned long long)(now - it->since));
             it = g_heldTasks.erase(it);
         } else {
             // Still running (or unreadable): kept held; letting a running task go corrupts the heap.
