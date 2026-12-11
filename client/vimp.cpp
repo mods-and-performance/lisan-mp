@@ -1614,10 +1614,13 @@ void bb(uint16_t id, const char* what, const float* at = nullptr, float extra = 
 
 uint64_t guardedGive(Ped ped, const uint64_t c[8], bool& ok);
 uint64_t giveHeld(Ped ped, const uint64_t c[8], bool& ok);
+uint32_t giveToken();
     // Only guns a give is known to work for (give_ok, hex, comma separated; the pistol by default). Another gun's
     // give took the game down half a second later (0x5DD5E66D, 21:50; 0x6B992EEE, 21:19): a ped with another gun
     // gets the pistol instead, so it still draws one.
 const std::vector<uint32_t>& giveOkList() {
+    static const std::vector<uint32_t> none;
+    if (!giveToken()) return none;  // gives off: no task type token (see giveToken)
     static const std::vector<uint32_t> giveOk = [] {
         std::vector<uint32_t> v;
         std::string list = iniString("give_ok", "362C337E");
@@ -1663,6 +1666,10 @@ void applyWeapon(uint16_t id, Remote& rm) {
         logf("player %u (%s): gun 0x%016llX not known to give safely: the 0x%08X instead", id, rm.name.c_str(),
              (unsigned long long)rm.weapon, giveOk[0]);
         hand = giveOk[0];
+    }
+    if (rm.weapon && gun && !giveToken() && !WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(hand), 0, FALSE)) {
+        logf("player %u (%s): gun 0x%016llX not given: gives are off until give_type is known", id, rm.name.c_str(), (unsigned long long)rm.weapon);
+        return;
     }
     if (rm.weapon && gun && !WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(hand), 0, FALSE)) {
         const uint64_t c[8] = {0, 0, hand & 0xFFFFFFFFull, 0, 100, 0, 0, 0};
@@ -4011,8 +4018,31 @@ std::vector<HeldTask> g_heldTasks;
 using HoldTaskFn = BOOL (*)(uint64_t, uint32_t*);
 using TaskStatusFn = int (*)(uint32_t);
 using ReleaseTaskFn = BOOL (*)(uint32_t);
-uint64_t giveHeld(Ped ped, const uint64_t c[8], bool& ok) {
+// Cell 9 of a give is the task TYPE token of the calling script program: the game's task builder (0x192D3C0)
+// allocates the task by that token's type record with no check. VI:MP sent 0 (another type), so the give's result
+// was written into a wrong-sized object and corrupted the script heap: the crashes at 21:19, 21:37, 21:50, 22:35,
+// 22:41 and 22:46, seconds after a give, "even doing nothing". give_type (hex) is the give task's type hash, as
+// ViceTrace.log shows it for the game's own call ("task type 0x..."); ViceHook's taskToken turns it into this
+// program's token. Without it, no gives at all.
+uint32_t giveToken() {
+    static uint32_t token = [] {
+        using TaskTokenFn = uint32_t (*)(uint64_t);
+        auto fn = reinterpret_cast<TaskTokenFn>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "taskToken"));
+        uint64_t hash = strtoull(iniString("give_type", "").c_str(), nullptr, 16);
+        uint32_t t = (fn && hash) ? fn(hash) : 0;
+        logf("gives: %s", !hash ? "off (no give_type)" : !fn ? "off (this ViceHook has no taskToken)" : t ? "on" : "off (give_type not in this program)");
+        if (t) logf("gives: type 0x%016llX = token %u", (unsigned long long)hash, t);
+        return t;
+    }();
+    return token;
+}
+uint64_t giveHeld(Ped ped, const uint64_t c0[8], bool& ok) {
     static HoldTaskFn hold = reinterpret_cast<HoldTaskFn>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "holdTask"));
+    ok = false;
+    if (!giveToken()) return 0;
+    uint64_t c[8];
+    memcpy(c, c0, sizeof(c));
+    c[7] = giveToken();
     uint64_t r = guardedGive(ped, c, ok);
     uint32_t h = 0;
     if (ok && r && hold && hold(r, &h) && h) g_heldTasks.push_back({h, nowMs()});
@@ -4307,6 +4337,14 @@ void tickBody() {
     pedLab(me, now);
     weaponLab(me, now);
     taskSweep(now);
+    static bool traceAsked = false;  // trace=PATTERN: ViceHook's call tracer into ViceTrace.log (finds give_type)
+    if (!traceAsked) {
+        traceAsked = true;
+        std::string pat = iniString("trace", "");
+        using TraceFn = BOOL (*)(const char*);
+        auto fn = reinterpret_cast<TraceFn>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "vhTrace"));
+        if (!pat.empty()) logf("trace %s: %s", pat.c_str(), !fn ? "this ViceHook has no vhTrace" : fn(pat.c_str()) ? "on" : "refused (see ViceHook.log)");
+    }
     combatLab(me, now);
     scripts::tick();
     voiceFrame(me, now, gameInFront());

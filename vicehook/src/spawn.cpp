@@ -291,3 +291,17 @@ VH_API BOOL releaseTask(uint32_t handle) {
     g_held.erase(f);
     return TRUE;
 }
+
+// This program's token for a task type hash (0 when the program has no such type): what an async native's last cell
+// must be. VI_GIVE_ITEM_TO_PED_ASYNC passes its cell 9 to the task builder (0x192D3C0) as this token, which
+// allocates the task by the token's type record without any check: the 0 VI:MP sent built a wrong-sized task, and
+// the give's result written into it corrupted the script heap (crashes seconds later, anywhere).
+VH_API uint32_t taskToken(uint64_t typeHash) { return typeHash ? tokenFor(typeHash) : 0; }
+
+// Starts the native call tracer from a plugin (the console's `trace PATTERN`); the reply goes to ViceHook.log.
+VH_API BOOL vhTrace(const char* pattern) {
+    if (!pattern || !*pattern) return FALSE;
+    std::string r = traceNatives(pattern);
+    vhLog("trace %s (asked by a plugin): %s", pattern, r.c_str());
+    return r.rfind("tracing", 0) == 0;
+}

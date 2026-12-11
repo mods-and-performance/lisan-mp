@@ -35,6 +35,10 @@ VH_API BOOL nativeExists(uint64_t id);
 VH_API BOOL holdTask(uint64_t task, uint32_t* handle);
 VH_API int taskStatus(uint32_t handle);
 VH_API BOOL releaseTask(uint32_t handle);
+// This script program's token for a task type hash: an async native's task type cell. 0 when unknown.
+VH_API uint32_t taskToken(uint64_t typeHash);
+// Starts the native call tracer (the console's `trace PATTERN`) into ViceTrace.log.
+VH_API BOOL vhTrace(const char* pattern);
 
 // ---- Keyboard and pad -----------------------------------------------------
 // Called on the script thread for each key transition while the game window
