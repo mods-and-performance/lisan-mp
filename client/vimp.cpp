@@ -454,6 +454,7 @@ struct Remote {
     uint64_t aimAtWhen = 0;
     uint64_t weaponTried = 0;  // the weapon last put in the ped's hand
     uint64_t weaponHandAt = 0; // a weapon given: put it in hand again then (the give is async)
+    uint64_t weaponGiven = 0;  // the gun given (the pistol for one not known to give safely)
     int16_t health = 0;
     bool dead = false, haveHealth = false;
     uint64_t lastShot = 0;
@@ -1606,6 +1607,30 @@ void bb(uint16_t id, const char* what, const float* at = nullptr, float extra = 
 }
 
 uint64_t guardedGive(Ped ped, const uint64_t c[8], bool& ok);
+    // Only guns a give is known to work for (give_ok, hex, comma separated; the pistol by default). Another gun's
+    // give took the game down half a second later (0x5DD5E66D, 21:50; 0x6B992EEE, 21:19): a ped with another gun
+    // gets the pistol instead, so it still draws one.
+const std::vector<uint32_t>& giveOkList() {
+    static const std::vector<uint32_t> giveOk = [] {
+        std::vector<uint32_t> v;
+        std::string list = iniString("give_ok", "362C337E");
+        for (size_t i = 0; i < list.size();) {
+            size_t j = list.find(',', i);
+            if (j == std::string::npos) j = list.size();
+            uint32_t h = static_cast<uint32_t>(std::strtoul(list.substr(i, j - i).c_str(), nullptr, 16));
+            if (h) v.push_back(h);
+            i = j + 1;
+        }
+        return v;
+    }();
+    return giveOk;
+}
+bool guardedIsGun(uint64_t w) {
+    __try { return WEAPON::IS_WEAPON_A_GUN(static_cast<Hash>(w)) != FALSE; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+uint64_t guardedUnarmed(Ped p) {
+    __try { return WEAPON::_GET_DEFAULT_UNARMED_WEAPON_HASH(p); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
 // A weapon the ped does not have is given first with VI_GIVE_ITEM_TO_PED_ASYNC (cells found by weapon_lab,
 // 2026-12-10: item hash in cell 4, 100 in cell 6; 5 of 5 lab peds had it and were armed a second later), then put
 // in hand again a second later. Unarmed: the ped's default unarmed weapon in hand.
@@ -1613,25 +1638,39 @@ void applyWeapon(uint16_t id, Remote& rm) {
     uint64_t now = nowMs();
     if (rm.weaponHandAt && now >= rm.weaponHandAt) {
         rm.weaponHandAt = 0;
-        if (rm.weapon) guardedSetWeapon(rm.ped, rm.weapon);
+        bool has = rm.weapon && rm.weaponGiven && WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(rm.weaponGiven), 0, FALSE);
+        if (has) guardedSetWeapon(rm.ped, rm.weaponGiven);
+        logf("player %u (%s): weapon 0x%016llX %s", id, rm.name.c_str(), (unsigned long long)rm.weapon,
+             has ? "arrived: put in hand" : "never arrived");
     }
     if (rm.weapon == rm.weaponTried) return;
     rm.weaponTried = rm.weapon;
     uint64_t hand = rm.weapon;
+    const std::vector<uint32_t>& giveOk = giveOkList();
+    auto known = [&](uint64_t w) { return std::find(giveOk.begin(), giveOk.end(), static_cast<uint32_t>(w)) != giveOk.end(); };
     // Guns only: a give of something else (0x6B992EEE, 21:19) took the game down a moment later.
     bool gun = false;
-    if (rm.weapon) __try { gun = WEAPON::IS_WEAPON_A_GUN(static_cast<Hash>(rm.weapon)); } __except (EXCEPTION_EXECUTE_HANDLER) { gun = false; }
+    if (rm.weapon) gun = guardedIsGun(rm.weapon);
     if (rm.weapon && !gun) logf("player %u (%s): weapon 0x%016llX is not a gun: not given", id, rm.name.c_str(), (unsigned long long)rm.weapon);
-    if (rm.weapon && gun && !WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(rm.weapon), 0, FALSE)) {
-        const uint64_t c[8] = {0, 0, rm.weapon & 0xFFFFFFFFull, 0, 100, 0, 0, 0};
+    if (gun && !known(rm.weapon) && !giveOk.empty()) {
+        logf("player %u (%s): gun 0x%016llX not known to give safely: the 0x%08X instead", id, rm.name.c_str(),
+             (unsigned long long)rm.weapon, giveOk[0]);
+        hand = giveOk[0];
+    }
+    if (rm.weapon && gun && !WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(hand), 0, FALSE)) {
+        const uint64_t c[8] = {0, 0, hand & 0xFFFFFFFFull, 0, 100, 0, 0, 0};
         bool gok = false;
         uint64_t r = guardedGive(rm.ped, c, gok);
-        rm.weaponHandAt = now + 1000;
+        // In hand only once it has arrived, 2 s on (as weapon_lab did): put in hand in the same frame as the
+        // give, the game went down a moment later twice (21:19, 21:37).
+        rm.weaponHandAt = now + 2000;
+        rm.weaponGiven = hand;
         logf("player %u (%s): weapon 0x%016llX given: %s (0x%llX)", id, rm.name.c_str(), (unsigned long long)rm.weapon,
              gok ? "asked" : "crashed (guarded)", (unsigned long long)r);
+        return;
     }
     if (!rm.weapon) {
-        __try { hand = WEAPON::_GET_DEFAULT_UNARMED_WEAPON_HASH(rm.ped); } __except (EXCEPTION_EXECUTE_HANDLER) { hand = 0; }
+        hand = guardedUnarmed(rm.ped);
     }
     bool ok = guardedSetWeapon(rm.ped, hand);
     logf("player %u (%s): weapon 0x%016llX%s, put in hand: %s", id, rm.name.c_str(), (unsigned long long)rm.weapon,
