@@ -9,7 +9,8 @@ cp $B/larp.exe.mp $B/larp.exe && cp $B/larp.pdb.mp $B/larp.pdb || exit 1
 mkdir -p $I/mods && cp $D/stage/mods/* $I/mods/
 $D/src/target/release/vimp-server.exe --bind 127.0.0.1:7788 > $D/server-ingame.log 2>&1 &
 sleep 1
-$D/src/target/release/vimp-bot.exe --server 127.0.0.1:7788 --names Rosa --count 1 --tour --lag 120 --loss 3 > $D/bot-ingame.log 2>&1 &
+# ROSA_LATER=1: no Rosa yet (start her by hand once the player stands outside: she tours where she first sees them).
+[ -z "$ROSA_LATER" ] && $D/src/target/release/vimp-bot.exe --server 127.0.0.1:7788 --names Rosa --count 1 --tour --lag 120 --loss 3 > $D/bot-ingame.log 2>&1 &
 unset LAUNCH_ENV
 powershell -NoProfile -ExecutionPolicy Bypass -File "$B/launch.ps1" > /dev/null 2>&1 &
 # Freezes and crashes leave a snapshot (larp-watch/snapshots).
