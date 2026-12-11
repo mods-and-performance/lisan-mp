@@ -567,12 +567,49 @@ impl Core {
         }
         p.said.push_back(now);
         let name = p.name.clone();
+        if let Some(rest) = command(&line, &["/tp", "/goto"]) {
+            self.teleport_to(id, &name, rest);
+            return;
+        }
         self.log.push(format!("chat: {name}: {line}"));
         let body = blob::chat(id, &name, &line);
         let to: Vec<u16> = self.players.iter().filter(|(_, p)| p.chat).map(|(&i, _)| i).collect();
         for i in to {
             self.blob_to(i, blob::KIND_CHAT, &body);
         }
+    }
+
+    /// /tp <name>: the player sent next to that one, wherever it is (the server knows everyone's pose; a client
+    /// knows only those within range). Exact name first (any case), else the one name that starts so.
+    fn teleport_to(&mut self, id: u16, name: &str, who: &str) {
+        let others: Vec<(u16, String)> =
+            self.players.iter().filter(|(&i, _)| i != id).map(|(&i, p)| (i, p.name.clone())).collect();
+        if who.is_empty() {
+            let list = others.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
+            let line = if list.is_empty() { "No one else is here yet.".to_string() } else { format!("/tp <name>: {list}") };
+            self.chat_to(id, 0, "", &line);
+            return;
+        }
+        let low = who.to_lowercase();
+        let exact: Vec<_> = others.iter().filter(|(_, n)| n.to_lowercase() == low).collect();
+        let start: Vec<_> = others.iter().filter(|(_, n)| n.to_lowercase().starts_with(&low)).collect();
+        let found = if exact.len() == 1 { Some(exact[0]) } else if start.len() == 1 { Some(start[0]) } else { None };
+        let Some((tid, tname)) = found.cloned() else {
+            let line = if start.len() > 1 { format!("More than one name starts with \"{who}\".") } else { format!("No player called \"{who}\".") };
+            self.chat_to(id, 0, "", &line);
+            return;
+        };
+        let Some((_, pose)) = self.entities.get(&tid).and_then(|e| e.pose) else {
+            self.chat_to(id, 0, "", &format!("{tname} has no position yet."));
+            return;
+        };
+        // 2 m behind them, facing the way they face (a game's heading is in radians: GET_ENTITY_HEADING in this build).
+        let h = pose.heading;
+        let at = [pose.pos[0] + h.sin() * 2.0, pose.pos[1] - h.cos() * 2.0, pose.pos[2]];
+        self.log.push(format!("tp: {name} -> {tname} at {:.1} {:.1} {:.1}", at[0], at[1], at[2]));
+        self.blob_to(id, blob::KIND_GOTO, &blob::goto(at, pose.heading, &tname));
+        self.chat_to(id, 0, "", &format!("Taking you to {tname}."));
+        self.chat_to(tid, 0, "", &format!("{name} is coming to you."));
     }
 
     /// A line from the server itself (joins, leaves, the console) to every player that shows chat.
@@ -676,4 +713,10 @@ impl Core {
             }
         }
     }
+}
+
+/// A chat command: what follows one of `names` (any case) and a space, or nothing; None if the line is no such command.
+fn command<'a>(line: &'a str, names: &[&str]) -> Option<&'a str> {
+    let (head, rest) = line.split_once(' ').unwrap_or((line, ""));
+    names.iter().any(|n| head.eq_ignore_ascii_case(n)).then(|| rest.trim())
 }

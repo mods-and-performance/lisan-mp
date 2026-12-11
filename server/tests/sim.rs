@@ -649,3 +649,42 @@ fn a_restarted_game_replaces_its_old_session_at_once() {
     let (new, idc) = (w.id(a2), w.id(c));
     assert!(w.cl[b].remotes.contains_key(&new) && w.cl[b].remotes.contains_key(&idc));
 }
+
+#[test]
+fn tp_sends_you_to_a_player_out_of_range_and_is_not_said_to_all() {
+    use vimp_proto::blob;
+    let mut w = World::new(Conditions::bad(0.10), 11);
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    for i in [a, b] {
+        w.cl[i].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    }
+    w.run(2000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(800.0)); // beyond the 300 m range: Ana's client knows nothing of Beto
+    });
+    assert!(!w.cl[a].remotes.contains_key(&w.id(b)));
+    w.cl[a].blobs.clear();
+    w.cl[b].blobs.clear();
+    w.cl[a].send_blob(blob::KIND_CHAT, b"/tp be");
+    w.run(2000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(800.0));
+    });
+    let go = w.cl[a].blobs.iter().find(|(k, _)| *k == blob::KIND_GOTO).and_then(|(_, body)| blob::read_goto(body));
+    let (pos, _, to) = go.expect("Ana was told where to go");
+    assert_eq!(to, "Beto");
+    assert!((pos[0] - 800.0).abs() < 3.0 && pos[1].abs() < 3.0, "{pos:?}");
+    let lines = |i: usize, w: &World| -> Vec<String> {
+        w.cl[i].blobs.iter().filter(|(k, _)| *k == blob::KIND_CHAT).filter_map(|(_, b)| blob::read_chat(b)).map(|(_, _, l)| l).collect()
+    };
+    assert!(lines(a, &w).iter().any(|l| l == "Taking you to Beto."), "{:?}", lines(a, &w));
+    assert!(lines(b, &w).iter().any(|l| l == "Ana is coming to you."), "{:?}", lines(b, &w));
+    assert!(!lines(b, &w).iter().any(|l| l.contains("/tp")), "the command went to everyone");
+    // No such player, and the list.
+    w.cl[a].blobs.clear();
+    w.cl[a].send_blob(blob::KIND_CHAT, b"/tp zed");
+    w.cl[a].send_blob(blob::KIND_CHAT, b"/TP");
+    w.run(2000, |w| w.walk(a, at(0.0)));
+    let l = lines(a, &w);
+    assert!(l.iter().any(|l| l == "No player called \"zed\".") && l.iter().any(|l| l == "/tp <name>: Beto"), "{l:?}");
+}

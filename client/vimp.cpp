@@ -582,6 +582,7 @@ bool logServerTime(uint32_t& ms) {
 
 bool badModel(uint64_t m);
 void deletePed(Remote& rm);
+void goTo(const std::vector<uint8_t>& b);
 
 // VEHICLE, WEAPON and HEALTH nodes (stage 2), for a remote or the mirror. false: not one of these.
 bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
@@ -708,6 +709,7 @@ void onItem(const Item& it, uint64_t now) {
             body.swap(g_blob);
             g_blobKind = 0;
             if (it.blobKind == 8) ui::onChat(body);  // KIND_CHAT
+            else if (it.blobKind == 10) goTo(body);  // KIND_GOTO: the answer to our /tp
             else scripts::onBlob(it.blobKind, body);
         }
         break;
@@ -2968,6 +2970,21 @@ void markStep(Ped me) {
     logf("MARK: %s | at %.1f %.1f %.1f | %zu remotes", g_markAsk.c_str(), at.x, at.y, at.z, g_remotes.size());
     kit::chatLine("mark", "noted in " + g_logName + ": " + g_markAsk, kit::kSun);
     g_markAsk.clear();
+}
+
+// /tp <name> (the server's chat command): the server knows where everyone is and says where to go (KIND_GOTO: f32 x, y,
+// z, heading, then the player's name). The game's own teleport, as autotest's (it waits for the place to load).
+void goTo(const std::vector<uint8_t>& b) {
+    if (b.size() < 18) return;
+    float f[4];
+    std::memcpy(f, b.data(), 16);
+    size_t n = std::min<size_t>(static_cast<size_t>(b[16] | b[17] << 8), b.size() - 18);
+    std::string to(b.begin() + 18, b.begin() + 18 + n);
+    Ped me = PLAYER::PLAYER_PED_ID();
+    if (!me.valid()) return;
+    PLAYER::START_PLAYER_TELEPORT(PLAYER::GET_PLAYER_INDEX(), vec(f[0], f[1], f[2] + 0.5f), f[3], TRUE, TRUE, TRUE, FALSE, FALSE, FALSE);
+    logf("tp: to %s at %.1f %.1f %.1f", to.c_str(), f[0], f[1], f[2]);
+    ui::notice("/tp", "to " + to, kit::kAqua);
 }
 
 // A line we typed, to the server (KIND_CHAT); it comes back to us with everyone else's copy.

@@ -27,6 +27,8 @@ pub const KIND_CONVAR: u8 = 7;
 pub const KIND_CHAT: u8 = 8;
 /// Client to server, after WELCOME: "I show chat" (body: nothing). Only such clients are sent KIND_CHAT.
 pub const KIND_HELLO_CHAT: u8 = 9;
+/// Server to client: go there (a chat command, /tp <name>). f32 x, y, z, heading (as the game gives it), string to whom.
+pub const KIND_GOTO: u8 = 10;
 
 /// The longest chat line, in characters; longer ones are cut.
 pub const MAX_CHAT_CHARS: usize = 150;
@@ -188,6 +190,19 @@ pub fn read_chat(b: &[u8]) -> Option<(u16, String, String)> {
     let from = u16::from_le_bytes([b[0], b[1]]);
     let mut rest = &b[2..];
     Some((from, take_str(&mut rest)?.to_string(), take_str(&mut rest)?.to_string()))
+}
+
+pub fn goto(pos: [f32; 3], heading: f32, to: &str) -> Vec<u8> {
+    let mut v: Vec<u8> = pos.iter().chain(std::iter::once(&heading)).flat_map(|f| f.to_le_bytes()).collect();
+    put_str(&mut v, to);
+    v
+}
+
+pub fn read_goto(b: &[u8]) -> Option<([f32; 3], f32, String)> {
+    let f = |i: usize| -> Option<f32> { Some(f32::from_le_bytes(b.get(i * 4..i * 4 + 4)?.try_into().ok()?)) };
+    let (pos, heading) = ([f(0)?, f(1)?, f(2)?], f(3)?);
+    let mut rest = b.get(16..)?;
+    Some((pos, heading, take_str(&mut rest)?.to_string()))
 }
 
 /// What a player typed, made fit to show: invalid UTF-8 replaced, control characters (new lines,
