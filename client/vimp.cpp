@@ -100,6 +100,8 @@ struct Settings {
     int jumpMode = 5;                        // jump_mode=5 (follow the sender's height: 3 of 3 in game), test, or 0..5
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
+    bool shotFx = true;                      // shot_fx=0: another player's shots are not shown
+    int shotDamage = 0;                      // shot_damage: what a shown shot does to what it hits (0: nothing)
     int taskCheck = 0;                       // task_check: 1 log the walk order's status, 2 also redo it when gone
     // TASK_GO_TO_COORD_ANY_MEANS's last float is maxRangeToShootTargets (GTA V's name, the same slot in this build's
     // _EXTRA_PARAMS form), not an arrival radius. Over 0 the task looks for targets every so often, and that check
@@ -315,6 +317,8 @@ void loadSettings() {
     g_cfg.anyMeansRange = static_cast<float>(std::atof(iniString("anymeans_range", "0").c_str()));
     g_cfg.taskCheck = std::atoi(iniString("task_check", "0").c_str());
     g_cfg.aimFace = iniString("aim_face", "1") != "0";
+    g_cfg.shotFx = iniString("shot_fx", "1") != "0";
+    g_cfg.shotDamage = std::atoi(iniString("shot_damage", "0").c_str());
     g_cfg.placeClear = iniString("place_clear", "0") == "1";
     g_cfg.blendAsSpeed = iniString("blend_as", "gait") == "speed";
     g_cfg.maxRate = static_cast<float>(std::atof(iniString("max_rate", "1.4").c_str()));
@@ -453,6 +457,7 @@ struct Remote {
     bool crewLabHold = false;
     Ped crewDefend;
     uint64_t crewDefendAt = 0;  // crew_lab: the lab gives its orders, crewStep only holds it
+    uint64_t crewRegroupAt = 0;  // when a fighting bot that strayed was called back to us (0: not now)
     uint64_t floatSince = 0, floorOkSince = 0, lastFloatEnd = 0;
     uint32_t floatMinMs = 4000;
     int floatCount = 0;
@@ -467,7 +472,7 @@ struct Remote {
     int16_t health = 0;
     bool dead = false, haveHealth = false;
     uint64_t lastShot = 0;
-    int shotsLogged = 0;
+    int shotsLogged = 0, shotsShown = 0;
     int jumpWay = -1;          // the way of the jump playing now
     follow::State follow;      // walk orders and standing (follow.h)
     float prevZ = 0;
@@ -1912,6 +1917,13 @@ bool guardedJoinCrew(Ped me, Ped p) {
         PED::SET_PED_COMBAT_ATTRIBUTES(p, 46, TRUE);
         PED::SET_PED_COMBAT_ATTRIBUTES(p, 5, TRUE);
         PED::SET_PED_COMBAT_ABILITY(p, 2);
+        // And stay near us in a fight: they shot back, then ran off (6 m -> 18 m from us in 10 s, 23:34). Defensive
+        // movement (1) inside a sphere around us, never flee (17 CA_ALWAYS_FLEE off, 58 CA_DISABLE_FLEE_FROM_COMBAT
+        // on; GTA V's numbers, as 46 and 5 above).
+        PED::SET_PED_COMBAT_ATTRIBUTES(p, 17, FALSE);
+        PED::SET_PED_COMBAT_ATTRIBUTES(p, 58, TRUE);
+        PED::SET_PED_COMBAT_MOVEMENT(p, 1);
+        PED::_SET_PED_DEFENSIVE_SPHERE_ATTACHED_TO_ENTITY(p, me, Vector3{}, 8.0f, FALSE, FALSE);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -1931,6 +1943,38 @@ bool guardedShootAt(Ped p, Ped target) {
     __try {
         Vector3 at = ENTITY::GET_ENTITY_COORDS(p, FALSE), aim = ENTITY::GET_ENTITY_COORDS(target, FALSE);
         TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(p, at, aim, 1.0f, 0.5f, 1, 0, 0, Entity{});
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// Another player's shot, shown: a bullet from the copy's chest to where the shot went (the SHOOT event's point),
+// with its sound. VI's form (natives_fivem.inc, "vvibhebfb"): from, to, damage, p3, weapon, owner, audible, speed
+// (-1: the weapon's own), invisible. Before this the shots were only logged: nothing was seen or heard of them.
+bool guardedShotFx(Ped from, const float to[3], uint32_t weapon, int damage) {
+    __try {
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(from, FALSE);
+        float dx = to[0] - c.x, dy = to[1] - c.y;
+        float d = std::sqrt(dx * dx + dy * dy);
+        if (d < 1.0f) return false;
+        Vector3 a, b;
+        a.x = c.x + dx / d * 0.8f;  // out of the copy's own body
+        a.y = c.y + dy / d * 0.8f;
+        a.z = c.z + 0.5f;
+        b.x = to[0];
+        b.y = to[1];
+        b.z = to[2];
+        MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS(a, b, damage, TRUE, static_cast<Hash>(weapon), from, TRUE, -1.0f, FALSE);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// A fighting bot that strayed: run back to us (stop 4 m off), the fight ordered again once it is back.
+bool guardedRegroup(Ped p, Ped me) {
+    __try {
+        TASK::CLEAR_PED_TASKS(p, FALSE, FALSE);
+        TASK::TASK_GO_TO_ENTITY(p, me, -1, 4.0f, 3.0f);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -2076,6 +2120,19 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
     }
     Vector3 a = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), b = ENTITY::GET_ENTITY_COORDS(me, FALSE);
     float away = std::hypot(a.x - b.x, a.y - b.y);
+    // In a fight, 15 m from us is the end of the leash: back to us, then the fight again (from 7 m, or after 5 s).
+    if (rm.crewFight && !rm.crewRegroupAt && away > 15.0f && away < 40.0f) {
+        rm.crewRegroupAt = now;
+        logf("crew: %s strayed %.0f m in the fight: back to us: %s", rm.name.c_str(), away,
+             guardedRegroup(rm.ped, me) ? "ordered" : "CRASHED (guarded)");
+    }
+    if (rm.crewRegroupAt) {
+        if (rm.crewFight && away > 7.0f && now - rm.crewRegroupAt < 5000) return true;  // still running back
+        logf("crew: %s back with us (%.0f m), fights again", rm.name.c_str(), away);
+        rm.crewRegroupAt = 0;
+        rm.crewOrderAt = 0;      // the target's order again now
+        rm.crewDefend = Ped{};   // and the attacker's
+    }
     // Who we shoot at: fight that one.
     Entity target = myShotTarget(me, now);
     bool ours = target == me;
@@ -2316,6 +2373,16 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 float at[3];
                 std::memcpy(at, ev.data.data(), 12);
                 logf("player %u (%s) shoots at %.1f %.1f %.1f", id, rm.name.c_str(), at[0], at[1], at[2]);
+            }
+            if (g_cfg.shotFx && rm.spawned && ev.data.size() >= 12) {
+                float at[3];
+                std::memcpy(at, ev.data.data(), 12);
+                const std::vector<uint32_t>& gok = giveOkList();
+                uint32_t w = rm.weaponGiven ? static_cast<uint32_t>(rm.weaponGiven) : (gok.empty() ? 0x362C337Eu : gok[0]);
+                bool ok = guardedShotFx(rm.ped, at, w, g_cfg.shotDamage);
+                if (rm.shotsShown++ < 5)
+                    logf("player %u (%s): shot shown (weapon 0x%08X, damage %d): %s", id, rm.name.c_str(), w, g_cfg.shotDamage,
+                         ok ? "asked" : "CRASHED (guarded)");
             }
         }
         if (ev.kind == EVENT_ENTER_VEHICLE || ev.kind == EVENT_LEAVE_VEHICLE)
@@ -4698,6 +4765,14 @@ void tickBody() {
         bool stale = it->first != kMirrorId && rm.lastSeen && now - rm.lastSeen > 5000;
         if (rm.left || stale) {
             if (stale && !rm.left) logf("player %u (%s): no news for 5 s, removed", it->first, rm.name.c_str());
+            // A car whose owner left while we sit in it stays: deleting it under us would drop us on the road at
+            // speed. It is a car of ours from here (sendStage2 claims it on the next tick).
+            if (rm.kind == ENTITY_VEHICLE && rm.spawned && me.valid() && ENTITY::DOES_ENTITY_EXIST(rm.ped) &&
+                vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE) == rm.ped) {  // GET_VEHICLE_PED_IS_USING
+                logf("car %u: gone while we sit in it: it stays, ours now", it->first);
+                rm.spawned = false;
+                rm.ped = Ped{};
+            }
             deletePed(rm);
             it = g_remotes.erase(it);
         } else {
