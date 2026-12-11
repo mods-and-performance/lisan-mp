@@ -12,6 +12,8 @@ sleep 1
 $D/src/target/release/vimp-bot.exe --server 127.0.0.1:7788 --names Rosa --count 1 --tour --lag 120 --loss 3 > $D/bot-ingame.log 2>&1 &
 unset LAUNCH_ENV
 powershell -NoProfile -ExecutionPolicy Bypass -File "$B/launch.ps1" > /dev/null 2>&1 &
+# Freezes and crashes leave a snapshot (larp-watch/snapshots).
+powershell -NoProfile -ExecutionPolicy Bypass -File /c/Users/jorda/Documents/Codex/2026-12-03/im/larp-watch/larp-watch.ps1 > /dev/null 2>&1 &
 until tasklist | grep -qi larp.exe; do sleep 2; done
 echo "game running"
 while tasklist | grep -qi larp.exe; do sleep 5; done
