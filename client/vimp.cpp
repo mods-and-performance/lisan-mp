@@ -450,7 +450,9 @@ struct Remote {
     bool crewJoined = false, crewFight = false;
     Entity crewTarget;
     uint64_t crewCalmSince = 0, crewArmAt = 0, crewOrderAt = 0, crewOrderedAt = 0, crewLog = 0, crewArmFrom = 0, crewHolsterAt = 0, crewHandAt = 0;
-    bool crewLabHold = false;  // crew_lab: the lab gives its orders, crewStep only holds it
+    bool crewLabHold = false;
+    Ped crewDefend;
+    uint64_t crewDefendAt = 0;  // crew_lab: the lab gives its orders, crewStep only holds it
     uint64_t floatSince = 0, floorOkSince = 0, lastFloatEnd = 0;
     uint32_t floatMinMs = 4000;
     int floatCount = 0;
@@ -1942,6 +1944,70 @@ bool guardedFight(Ped p, Ped target) {
         return false;
     }
 }
+// crew_lab (23:22): TASK_COMBAT_PED does make crew bots fight (B 150 -> 48 in 4 s; the bot with events blocked shot
+// 7 times, the other once), at a ped we made, i.e. a mission entity. The ambient ped we shot at gave "target none",
+// so our target is made a mission entity first.
+bool guardedFightMission(Ped p, Ped target) {
+    __try {
+        if (!ENTITY::IS_ENTITY_A_MISSION_ENTITY(target)) ENTITY::SET_ENTITY_AS_MISSION_ENTITY(target, TRUE, TRUE);
+        TASK::TASK_COMBAT_PED(p, target, 0, 16, -1, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// GET_PED_NEARBY_PEDS writes a managed array object to its out cell (handler 0x4BCB640 -> 0x4BEAD50: the array is
+// allocated, its pointer stored at the out pointer, then peds appended). Its layout isn't known, but every entity
+// reference of a session starts with the same u64 (our own ped's .a), so the 16-byte references are picked out of
+// the array's first 0x800 bytes by that. Read in the same frame, guarded.
+int guardedNearbyPeds(Ped me, Ped* out, int max) {
+    uint64_t arr = 0;
+    int n = 0;
+    __try {
+        vh::invoke<void>(0x8173B594DC070A03ull, me, reinterpret_cast<Any>(&arr), -1);
+        if (arr < 0x10000) return 0;
+        const uint64_t* q = reinterpret_cast<const uint64_t*>(arr);
+        for (int i = 0; i + 1 < 0x800 / 8 && n < max; i++)
+            if (q[i] == me.a && q[i + 1] && q[i + 1] != me.b) {
+                out[n].a = q[i], out[n].b = q[i + 1];
+                ++n, ++i;
+            }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return n;
+}
+// Who is fighting us: the nearest ped (not ours) around us whose target is us or that is in combat with us; 0 if none.
+Ped g_attacker;
+uint64_t g_attackerAt = 0;
+Ped findAttacker(Ped me, uint64_t now) {
+    if (now - g_attackerAt < 1000) return g_attacker;
+    g_attackerAt = now;
+    g_attacker = Ped{};
+    Ped around[48];
+    int n = guardedNearbyPeds(me, around, 48);
+    Vector3 mp = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    float best = 1e9f;
+    int fighting = 0;
+    for (int i = 0; i < n; i++) {
+        Ped p = around[i];
+        if (!ENTITY::DOES_ENTITY_EXIST(p) || ENTITY::IS_ENTITY_DEAD(p)) continue;
+        bool ours = false;
+        for (auto& [oid, o] : g_remotes) ours = ours || (o.spawned && o.ped == p);
+        if (ours) continue;
+        if (PED::GET_CURRENT_TARGET_FOR_PED(p) != me && !PED::IS_PED_IN_COMBAT(p, me)) continue;
+        ++fighting;
+        Vector3 pp = ENTITY::GET_ENTITY_COORDS(p, FALSE);
+        float d = std::hypot(pp.x - mp.x, pp.y - mp.y);
+        if (d < best) best = d, g_attacker = p;
+    }
+    static int logs = 0;
+    if (logs < 30) {
+        ++logs;
+        logf("crew: nearby peds %d, fighting us %d, nearest %.0f m", n, fighting, g_attacker.valid() ? best : -1.0f);
+    }
+    return g_attacker;
+}
 bool guardedMyAimTarget(Entity& out) {
     __try {
         Entity e;
@@ -2019,9 +2085,8 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
         rm.crewOrderAt = now;
         rm.crewOrderedAt = now;
         if (!rm.crewFight) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
-        if (!rm.crewFight) guardedCrewEvents(rm.ped, true);
         rm.crewFight = true;
-        logf("crew: %s shoots at who we shoot at: %s", rm.name.c_str(), guardedShootAt(rm.ped, target) ? "ordered" : "CRASHED (guarded)");
+        logf("crew: %s fights who we shoot at: %s", rm.name.c_str(), guardedFightMission(rm.ped, target) ? "ordered" : "CRASHED (guarded)");
     }
     bool targetUp = rm.crewTarget.valid() && ENTITY::DOES_ENTITY_EXIST(rm.crewTarget) && !ENTITY::IS_ENTITY_DEAD(rm.crewTarget) &&
                     now - rm.crewOrderedAt < 30000;
@@ -2029,20 +2094,29 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
         logf("crew: %s: our target is %s", rm.name.c_str(), now - rm.crewOrderedAt >= 30000 ? "still up after 30 s: let go" : "down");
         rm.crewTarget = Entity{};
     }
-    if (targetUp && now - rm.crewOrderAt >= 500) {  // the aim follows the target
+    if (targetUp && now - rm.crewOrderAt >= 3000) {
         rm.crewOrderAt = now;
-        guardedShootAt(rm.ped, rm.crewTarget);
+        if (PED::GET_CURRENT_TARGET_FOR_PED(rm.ped) != rm.crewTarget) guardedFightMission(rm.ped, rm.crewTarget);
     }
     // Anyone fighting us: stop walking it and let the group defend us.
     int threats = fightingUs(me, now);
     if (threats > 0 && away < 40.0f) {
         if (!rm.crewFight) {
             TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
-            guardedCrewEvents(rm.ped, true);
             logf("crew: %s defends us (%d fighting us), %.0f m from us", rm.name.c_str(), threats, away);
         }
         rm.crewFight = true;
         rm.crewCalmSince = now;
+        // The group's own defending never picked a target (23:11: "2 fighting us, target none"): the nearest attacker
+        // is ordered, again every 3 s while the bot has another target.
+        Ped att = targetUp ? Ped{} : findAttacker(me, now);
+        if (att.valid() && (att != rm.crewDefend || (now - rm.crewDefendAt >= 3000 && PED::GET_CURRENT_TARGET_FOR_PED(rm.ped) != att))) {
+            bool first = att != rm.crewDefend;
+            rm.crewDefend = att;
+            rm.crewDefendAt = now;
+            bool ok = guardedFightMission(rm.ped, att);
+            if (first) logf("crew: %s fights who attacks us: %s", rm.name.c_str(), ok ? "ordered" : "CRASHED (guarded)");
+        }
     }
     Entity cur = PED::GET_CURRENT_TARGET_FOR_PED(rm.ped);
     bool busy = cur.valid() && cur != me && !ENTITY::IS_ENTITY_DEAD(cur);
@@ -2081,7 +2155,6 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.crewFight && (away >= 40.0f || (!targetUp && threats == 0 && now - rm.crewCalmSince > 3000))) {
         rm.crewFight = false;
         rm.crewTarget = Entity{};
-        guardedCrewEvents(rm.ped, false);
         if (away >= 40.0f) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
         rm.follow.lastIssued = 0;
         logf("crew: %s back to following (%s)", rm.name.c_str(), away >= 40.0f ? "too far from us" : "no one left to fight");
@@ -4272,7 +4345,10 @@ bool guardedAimAt(Entity& out) {
 // TASK_COMBAT_PED(bot, B), the order the combat lab saw fire (A0: target B in 1 s, B 150 -> 49). bot1 has the remote
 // peds' event block off, bot2 keeps it on. Logs each second: target, shots, B's health, active tasks.
 void crewLab(Ped me, uint64_t now) {
-    static const bool on = iniString("crew_lab", "0") == "1";
+    // crew_lab=2: B (armed) attacks us instead, and the bots are left to crewStep: do they find it (findAttacker) and
+    // fight it? We are invincible meanwhile.
+    static const std::string mode = iniString("crew_lab", "0");
+    const bool on = mode == "1" || mode == "2", attack = mode == "2";
     if (!on || !me.valid()) return;
     static int stage = 0, shots[2] = {};
     static uint64_t t = 0, last = 0;
@@ -4304,6 +4380,20 @@ void crewLab(Ped me, uint64_t now) {
         logf("crewlab: B made %d", (int)ok);
         stage = ok ? 1 : 9, t = now;
         if (!ok) logf("lab: done");
+        if (ok && attack) {
+            const uint64_t c2[8] = {0, 0, H, 0, 100, 0, 0, 0};
+            bool gok = false;
+            giveHeld(B, c2, gok);
+            logf("crewlab: B given a pistol: %d", (int)gok);
+        }
+        return;
+    }
+    if (stage == 1 && attack) {
+        if (now - t < 2500) return;
+        ENTITY::SET_ENTITY_INVINCIBLE(me, TRUE);
+        guardedSetWeapon(B, H);
+        logf("crewlab: B told to attack us: %s", guardedFight(B, me) ? "given" : "CRASHED (guarded)");
+        stage = 2, t = now;
         return;
     }
     if (stage == 1) {
@@ -4338,10 +4428,12 @@ void crewLab(Ped me, uint64_t now) {
                          (int)PED::IS_PED_IN_COMBAT(p, B), (unsigned long long)currentWeapon(p), tasks.c_str());
                 line += b;
             }
-            logf("crewlab: t+%llus B hp %d dead %d%s", (unsigned long long)((now - t) / 1000), ENTITY::GET_ENTITY_HEALTH(B),
-                 (int)ENTITY::IS_ENTITY_DEAD(B), line.c_str());
+            logf("crewlab: t+%llus B hp %d dead %d, B targets us %d, fighting us %d%s", (unsigned long long)((now - t) / 1000),
+                 ENTITY::GET_ENTITY_HEALTH(B), (int)ENTITY::IS_ENTITY_DEAD(B), (int)(PED::GET_CURRENT_TARGET_FOR_PED(B) == me),
+                 PED::COUNT_PEDS_IN_COMBAT_WITH_TARGET(me, 0), line.c_str());
         }
-        if (now - t > 15000) {
+        if (now - t > (attack ? 20000u : 15000u)) {
+            if (attack) ENTITY::SET_ENTITY_INVINCIBLE(me, FALSE);
             for (int k = 0; k < 2; k++) {
                 bot[k]->crewLabHold = false;
                 guardedCrewEvents(bot[k]->ped, false);
