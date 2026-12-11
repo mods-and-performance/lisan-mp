@@ -1,0 +1,21 @@
+#!/bin/bash
+# In-game tour test: local server + Rosa (vimp-bot --tour: walks, shoots, dies, drives, leaves, drops, comes back), the mods-host larp build and VI-MP's mods for one run;
+# everything put back when the game exits (bin\larp.exe = idle build, no mods folder).
+D=/c/Users/jorda/Documents/Codex/2026-12-03/im/vi-mp-study
+I=/c/Users/jorda/AppData/Local/Programs/CNF-Larp-rx7700xt-perf-test
+B=$I/bin
+if tasklist | grep -qi larp.exe; then echo "close the game first"; exit 1; fi
+cp $B/larp.exe.mp $B/larp.exe && cp $B/larp.pdb.mp $B/larp.pdb || exit 1
+mkdir -p $I/mods && cp $D/stage/mods/* $I/mods/
+$D/src/target/release/vimp-server.exe --bind 127.0.0.1:7788 > $D/server-ingame.log 2>&1 &
+sleep 1
+$D/src/target/release/vimp-bot.exe --server 127.0.0.1:7788 --names Rosa --count 1 --tour --lag 120 --loss 3 > $D/bot-ingame.log 2>&1 &
+unset LAUNCH_ENV
+powershell -NoProfile -ExecutionPolicy Bypass -File "$B/launch.ps1" > /dev/null 2>&1 &
+until tasklist | grep -qi larp.exe; do sleep 2; done
+echo "game running"
+while tasklist | grep -qi larp.exe; do sleep 5; done
+taskkill //F //IM vimp-bot.exe > /dev/null 2>&1; taskkill //F //IM vimp-server.exe > /dev/null 2>&1
+for i in 1 2 3 4 5; do cp $B/larp.exe.idle $B/larp.exe 2>/dev/null && cp $B/larp.pdb.idle $B/larp.pdb && break; sleep 3; done
+cp $I/mods/vimp.log $D/vimp-ingame.log 2>/dev/null; rm -rf $I/mods
+cmp $B/larp.exe $B/larp.exe.idle && echo "restored"

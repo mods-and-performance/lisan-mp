@@ -31,7 +31,19 @@ impl World {
     }
 
     fn add(&mut self, name: &str) -> usize {
-        self.cl.push(Client::new(name));
+        self.add_client(Client::new(name))
+    }
+
+    /// A client with an install's key (said in its HELLO).
+    fn add_keyed(&mut self, name: &str, key: &str) -> usize {
+        let mut c = Client::new(name);
+        c.key = Some(key.to_string());
+        self.add_client(c)
+    }
+
+    fn add_client(&mut self, c: Client) -> usize {
+        let name = c.name.clone();
+        self.cl.push(c);
         self.skew.push(1_000_000 * self.cl.len() as u64 + 37);
         self.dead.push(false);
         let i = self.cl.len() - 1;
@@ -601,4 +613,39 @@ fn a_speaker_learns_who_hears_them() {
         _ => None,
     }).collect();
     assert_eq!(muted, vec![vimp_proto::VA_MUTED]);
+}
+
+#[test]
+fn a_restarted_game_replaces_its_old_session_at_once() {
+    // Ana's game drops without a goodbye and comes back (a new address, the same install) well before the old
+    // session's 20 s timeout: Beto sees one Ana, the new one, at once.
+    let key = "a".repeat(64);
+    let mut w = World::new(Conditions::bad(0.10), 9);
+    let (a, b) = (w.add_keyed("Ana", &key), w.add("Beto"));
+    w.run(2000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    let old = w.id(a);
+    assert!(w.cl[b].remotes.contains_key(&old));
+    w.dead[a] = true;
+    w.run(3000, |w| w.walk(b, at(5.0)));
+    let a2 = w.add_keyed("Ana", &key);
+    w.run(3000, |w| {
+        w.walk(a2, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    let new = w.id(a2);
+    assert_ne!(old, new);
+    assert!(!w.cl[b].remotes.contains_key(&old), "the old Ana is still there");
+    assert!(w.cl[b].remotes.contains_key(&new), "the new Ana is not there");
+    // Another install with the same name is someone else: both stay.
+    let c = w.add_keyed("Ana", &"b".repeat(64));
+    w.run(3000, |w| {
+        w.walk(a2, at(0.0));
+        w.walk(b, at(5.0));
+        w.walk(c, at(2.0));
+    });
+    let (new, idc) = (w.id(a2), w.id(c));
+    assert!(w.cl[b].remotes.contains_key(&new) && w.cl[b].remotes.contains_key(&idc));
 }

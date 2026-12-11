@@ -8,13 +8,15 @@
 //! walking, stopping and turning are all seen.
 
 use vimp_proto::blob;
+use std::collections::BTreeMap;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
 use vimp_proto::client::Client;
 use vimp_proto::{
-    appearance, health, read_vehicle, read_weapon, rec, vehicle, weapon, Pose, DEFAULT_PORT, EVENT_JUMP, F_JUMP, F_VEHICLE,
-    NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY, NODE_VEHICLE, NODE_WEAPON,
+    appearance, health, read_appearance, read_health, read_shot, read_vehicle, read_weapon, rec, shot, vehicle, weapon, Pose,
+    DEFAULT_PORT, ENTITY_PLAYER, ENTITY_VEHICLE, EVENT_ENTER_VEHICLE, EVENT_JUMP, EVENT_LEAVE_VEHICLE, EVENT_SHOOT, F_JUMP,
+    F_VEHICLE, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY, NODE_VEHICLE, NODE_WEAPON,
 };
 
 /// a_m_m_aa_bigshot_beachpop_mixed_high_00 (gta6-coop's default; Jason and
@@ -49,12 +51,26 @@ struct Cfg {
     /// --crew: the bots stay with the first player who is not a bot, draw a weapon (lowered) when that player
     /// has one out, and take the passenger seats of the car that player is in.
     crew: bool,
+    /// --tour: a second player that does everything a real one does, in a loop: walks and jumps, draws a pistol,
+    /// aims and shoots, gets hurt, dies and respawns, takes a car of its own and drives it, gets out and leaves the
+    /// car, chats, then leaves (a goodbye, or every other time no word at all: a lost connection) and comes back.
+    tour: bool,
+    /// --watch: print what this bot sees of the others (who appears and goes, every node change, every event).
+    watch: bool,
+    /// --lag ms [--loss percent]: what this bot sends goes that much later (give or take a third), some of it lost.
+    lag: u64,
+    loss: u32,
 }
+
+/// The pistol (the one gun a give is known safe for) and a car seen in play (vimp-ingame.log).
+const PISTOL: u64 = 0x362C_337E;
+const CAR_MODEL: u64 = 0xFC18_BB00_1EEE_AB2F;
 
 fn usage() -> ! {
     eprintln!(
         "vimp-bot [--server 127.0.0.1:{DEFAULT_PORT}] [--count 3] [--prefix bot] [--radius 5] [--speed 1.4]\n\
          \x20        [--center x,y,z] [--model 0x32EDCFD0174003E8] [--wander] [--seconds N] [--names Ana,Mateo] [--showcase] [--crew]\n\
+         \x20        [--tour] [--watch] [--lag ms [--loss percent]]\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
 \n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)"
     );
@@ -81,9 +97,21 @@ fn cfg() -> Cfg {
         scripts: false,
         events: Vec::new(),
         crew: false,
+        tour: false,
+        watch: false,
+        lag: 0,
+        loss: 0,
     };
     let mut a = std::env::args().skip(1);
     while let Some(k) = a.next() {
+        if k == "--tour" {
+            c.tour = true;
+            continue;
+        }
+        if k == "--watch" {
+            c.watch = true;
+            continue;
+        }
         if k == "--showcase" {
             c.showcase = true;
             continue;
@@ -134,6 +162,8 @@ fn cfg() -> Cfg {
                 c.scripts = true;
             }
             "--seconds" => c.seconds = Some(v.parse().unwrap_or_else(|_| usage())),
+            "--lag" => c.lag = v.parse().unwrap_or_else(|_| usage()),
+            "--loss" => c.loss = v.parse::<u32>().unwrap_or_else(|_| usage()).min(100),
             "--model" => {
                 c.model = u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or_else(|_| usage())
             }
@@ -177,6 +207,271 @@ struct Bot {
     /// Crew mode: where this bot is, and the car (net, seat) it last said it sits in.
     crew_pos: Option<[f32; 3]>,
     crew_seat: (u16, i8),
+    tour: Tour,
+    /// --watch: what this bot has seen of each entity (its kind, node -> version), and when it last listed them.
+    seen: BTreeMap<u16, (u8, BTreeMap<u8, u16>)>,
+    watch_listed: u64,
+    /// --lag: datagrams waiting to go (when, what).
+    queue: Vec<(u64, Vec<u8>)>,
+}
+
+/// --tour: where a bot is in its round.
+#[derive(Default)]
+struct Tour {
+    start: Option<u64>,
+    /// Rounds end in a goodbye on even ones, a lost connection (no word, 25 s of nothing) on odd ones.
+    round: u64,
+    phase: &'static str,
+    prev: Option<[f32; 3]>,
+    jumps: u32,
+    last_shot: u64,
+    car_claimed: bool,
+    car_net: Option<u16>,
+    in_car: bool,
+    car_at: Option<Pose>,
+    car_released: bool,
+    said: bool,
+    /// Away until then (ms): back with a new socket and a new hello, as a restarted game would be.
+    away_until: Option<u64>,
+}
+
+fn new_sock() -> UdpSocket {
+    let sock = UdpSocket::bind("0.0.0.0:0").expect("socket");
+    sock.set_nonblocking(true).expect("nonblocking");
+    sock
+}
+
+fn new_client(name: &str) -> Client {
+    let mut cl = Client::new(name);
+    // A bot's install key is of its name: the same bot is the same `license:` every run.
+    cl.key = Some(format!("bot{}", name.bytes().map(|b| format!("{b:02x}")).collect::<String>()).chars().chain("0".repeat(16).chars()).take(64).collect());
+    cl
+}
+
+/// GTA heading: degrees, 0 = north (+y), counter-clockwise.
+fn heading_of(vx: f32, vy: f32) -> f32 {
+    (-vx).atan2(vy).to_degrees().rem_euclid(360.0)
+}
+
+fn xorshift(s: &mut u64) -> u64 {
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    *s
+}
+
+/// What a bot has to send: now, or (--lag, --loss) later and not all of it.
+fn flush(b: &mut Bot, c: &Cfg, now: u64, rng: &mut u64) {
+    for d in b.cl.tick(now) {
+        if c.lag == 0 && c.loss == 0 {
+            let _ = b.sock.send_to(&d, c.server);
+            continue;
+        }
+        let r = xorshift(rng);
+        if r % 100 < c.loss as u64 {
+            continue;
+        }
+        let jitter = (r >> 8) % (c.lag * 2 / 3 + 1);
+        b.queue.push((now + c.lag - c.lag / 3 + jitter, d));
+    }
+    let mut i = 0;
+    while i < b.queue.len() {
+        if b.queue[i].0 <= now {
+            let (_, d) = b.queue.swap_remove(i);
+            let _ = b.sock.send_to(&d, c.server);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn describe_node(node: u8, d: &[u8]) -> String {
+    let bad = || format!("node {node}: {} bytes, unreadable", d.len());
+    match node {
+        NODE_IDENTITY => format!("name {}", String::from_utf8_lossy(d)),
+        NODE_APPEARANCE => read_appearance(d).map_or_else(bad, |(m, _)| format!("model 0x{m:016X}")),
+        NODE_WEAPON => read_weapon(d).map_or_else(bad, |(w, a)| {
+            if w == 0 { "unarmed".into() } else { format!("weapon 0x{w:X}{}", if a { ", aiming" } else { "" }) }
+        }),
+        NODE_VEHICLE => read_vehicle(d).map_or_else(bad, |(n, s)| if n == 0 { "on foot".into() } else { format!("in car {n}, seat {s}") }),
+        NODE_HEALTH => read_health(d).map_or_else(bad, |(h, dead)| format!("health {h}{}", if dead { ", DEAD" } else { "" })),
+        k => format!("node {k}: {} bytes", d.len()),
+    }
+}
+
+/// --watch: print who appeared and went, node changes, events, and every 5 s where each one is.
+fn watch(b: &mut Bot, now: u64) {
+    let name = b.cl.name.clone();
+    let s = now as f32 / 1000.0;
+    for (&net, r) in &b.cl.remotes {
+        let e = b.seen.entry(net).or_insert_with(|| {
+            let kind = match r.kind {
+                ENTITY_PLAYER => "player",
+                ENTITY_VEHICLE => "car",
+                _ => "entity",
+            };
+            println!("{s:7.1} {name}: sees {kind} {net} (owner {})", r.owner);
+            (r.kind, BTreeMap::new())
+        });
+        for (&k, (v, d)) in &r.nodes {
+            if e.1.get(&k) != Some(v) {
+                e.1.insert(k, *v);
+                println!("{s:7.1} {name}: {net} {}", describe_node(k, d));
+            }
+        }
+    }
+    let gone: Vec<u16> = b.seen.keys().filter(|n| !b.cl.remotes.contains_key(n)).copied().collect();
+    for n in gone {
+        b.seen.remove(&n);
+        println!("{s:7.1} {name}: {n} is gone");
+    }
+    for (net, _, ev, d) in &b.cl.events {
+        let what = match *ev {
+            EVENT_JUMP => "jumps".to_string(),
+            EVENT_ENTER_VEHICLE => read_vehicle(d).map_or("gets into a car".into(), |(n, st)| format!("gets into car {n}, seat {st}")),
+            EVENT_LEAVE_VEHICLE => "gets out of its car".to_string(),
+            EVENT_SHOOT => read_shot(d).map_or("shoots".into(), |p| format!("shoots at {:.1} {:.1} {:.1}", p[0], p[1], p[2])),
+            k => format!("event {k}"),
+        };
+        println!("{s:7.1} {name}: {net} {what}");
+    }
+    if now - b.watch_listed >= 5000 {
+        b.watch_listed = now;
+        for (&net, r) in &b.cl.remotes {
+            if let Some(p) = r.timeline.last_t().and_then(|t| r.timeline.at(t)) {
+                let v = (p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]).sqrt();
+                println!(
+                    "{s:7.1} {name}: {net} at {:.1} {:.1} {:.1}, {v:.1} m/s{}",
+                    p.pos[0],
+                    p.pos[1],
+                    p.pos[2],
+                    if p.flags & F_VEHICLE != 0 { ", driving" } else { "" }
+                );
+            }
+        }
+    }
+}
+
+fn enter(b: &mut Bot, phase: &'static str, what: &str, now: u64) {
+    if b.tour.phase != phase {
+        b.tour.phase = phase;
+        println!("{:7.1} {}: {phase}: {what}", now as f32 / 1000.0, b.cl.name);
+    }
+}
+
+/// --tour, one step. Some(goodbye) when it is time to go: a goodbye (true) or no word (false).
+fn tour_step(b: &mut Bot, id: u16, ctr: [f32; 3], now: u64) -> Option<bool> {
+    let dt = 1.0 / SEND_HZ as f32;
+    let start = *b.tour.start.get_or_insert(now);
+    let t = (now - start) as f32 / 1000.0;
+    let ph0 = b.phase;
+    let at = |tt: f32| place(ctr, 4.0, 1.4, ph0, tt, false);
+    let stand = at(12.0);
+    let still = |p: [f32; 3]| Pose { pos: p, heading: 0.0, vel: [0.0; 3], flags: 0, rot: [0.0; 2] };
+    let mut hp = (164i16, false);
+    let mut weap = weapon(0, false);
+    let pose;
+    if t < 12.0 {
+        enter(b, "walk", "walks in circles, jumps at 4 s and 9 s", now);
+        let p = at(t);
+        let vel = b.tour.prev.map_or([0.0; 3], |q| [(p[0] - q[0]) / dt, (p[1] - q[1]) / dt, 0.0]);
+        b.tour.prev = Some(p);
+        let mut flags = gait(vel);
+        let k = if t >= 9.0 { 2 } else if t >= 4.0 { 1 } else { 0 };
+        if k > b.tour.jumps {
+            b.tour.jumps = k;
+            b.cl.event(id, EVENT_JUMP, vec![], now);
+        }
+        if (4.0..4.4).contains(&t) || (9.0..9.4).contains(&t) {
+            flags |= F_JUMP;
+        }
+        pose = Pose { pos: p, heading: heading_of(vel[0], vel[1]), vel, flags, rot: [0.0; 2] };
+    } else if t < 24.0 {
+        enter(b, "shoot", "pistol out, aims 12 m north, a shot every 0.6 s", now);
+        let target = [stand[0], stand[1] + 12.0, stand[2] + 0.5];
+        weap = weapon(PISTOL, true);
+        weap.extend(shot(target));
+        if t >= 13.0 && now - b.tour.last_shot >= 600 {
+            b.tour.last_shot = now;
+            b.cl.event(id, EVENT_SHOOT, shot(target), now);
+        }
+        pose = still(stand);
+    } else if t < 36.0 {
+        enter(b, "hurt", "health 164 down to 64, dead for 4 s, back at 164", now);
+        hp = if t < 30.0 {
+            (164 - ((t - 24.0) / 6.0 * 10.0) as i16 * 10, false)
+        } else if t < 34.0 {
+            (0, true)
+        } else {
+            (164, false)
+        };
+        pose = still(stand);
+    } else if t < 66.0 {
+        if !b.tour.car_claimed {
+            b.tour.car_claimed = true;
+            b.cl.claim(1, ENTITY_VEHICLE);
+            enter(b, "drive", "takes a car of its own, drives circles 12 m east for ~28 s", now);
+        }
+        match b.cl.mine.get(&1).copied() {
+            None => pose = still(stand),
+            Some(net) => {
+                if b.tour.car_net.is_none() {
+                    b.tour.car_net = Some(net);
+                    b.cl.set_node(net, NODE_APPEARANCE, appearance(CAR_MODEL, 0));
+                    println!("{:7.1} {}: its car is {net}", now as f32 / 1000.0, b.cl.name);
+                }
+                if !b.tour.in_car {
+                    b.tour.in_car = true;
+                    b.cl.set_node(id, NODE_VEHICLE, vehicle(net, -1));
+                    b.cl.event(id, EVENT_ENTER_VEHICLE, vehicle(net, -1), now);
+                }
+                // Parked where it stood for the first 2 s (west side of a 12 m circle), then 8 m/s around it.
+                let (r, v) = (12.0f32, 8.0f32);
+                let tt = (t - 38.0).max(0.0);
+                let a = std::f32::consts::PI + v / r * tt;
+                let cc = [stand[0] + r, stand[1], stand[2]];
+                let pos = [cc[0] + r * a.cos(), cc[1] + r * a.sin(), cc[2]];
+                let vel = if tt > 0.0 { [-v * a.sin(), v * a.cos(), 0.0] } else { [0.0; 3] };
+                let hd = if tt > 0.0 { heading_of(vel[0], vel[1]) } else { 0.0 };
+                let car = Pose { pos, heading: hd, vel, flags: F_VEHICLE, rot: [0.0; 2] };
+                b.cl.send_move(net, car, now);
+                b.tour.car_at = Some(car);
+                pose = car;
+            }
+        }
+    } else if t < 76.0 {
+        let car = b.tour.car_at;
+        if b.tour.in_car {
+            b.tour.in_car = false;
+            enter(b, "out", "gets out; the car stays parked 6 s, then it is let go", now);
+            b.cl.set_node(id, NODE_VEHICLE, vehicle(0, 0));
+            if let Some(net) = b.tour.car_net {
+                b.cl.event(id, EVENT_LEAVE_VEHICLE, net.to_le_bytes().to_vec(), now);
+            }
+        }
+        let beside = car.map_or(stand, |c| [c.pos[0] + 2.5, c.pos[1], c.pos[2]]);
+        if let (Some(net), Some(c)) = (b.tour.car_net, car) {
+            if t < 72.0 {
+                b.cl.send_move(net, Pose { vel: [0.0; 3], flags: 0, ..c }, now);
+            } else if !b.tour.car_released {
+                b.tour.car_released = true;
+                b.cl.release(1);
+                println!("{:7.1} {}: lets its car {net} go", now as f32 / 1000.0, b.cl.name);
+            }
+        }
+        if t >= 72.0 && !b.tour.said {
+            b.tour.said = true;
+            let line = if b.tour.round % 2 == 0 { "brb, leaving and coming back" } else { "my game is about to drop, back soon" };
+            b.cl.send_blob(blob::KIND_CHAT, line.as_bytes());
+        }
+        pose = still(beside);
+    } else {
+        return Some(b.tour.round % 2 == 0);
+    }
+    b.cl.set_node(id, NODE_HEALTH, health(hp.0, hp.1));
+    b.cl.set_node(id, NODE_WEAPON, weap);
+    b.cl.send_move(id, pose, now);
+    None
 }
 
 /// The gait flags a client sends (bits 0-1: 1 walk, 2 run, 3 sprint).
@@ -205,18 +500,11 @@ fn main() {
     });
     let mut bots: Vec<Bot> = (0..c.count)
         .map(|i| {
-            let sock = UdpSocket::bind("0.0.0.0:0").expect("socket");
-            sock.set_nonblocking(true).expect("nonblocking");
             let phase = i as f32 * std::f32::consts::TAU / c.count.max(1) as f32;
             let name = c.names.get(i).cloned().unwrap_or_else(|| format!("{}{}", c.prefix, i + 1));
             Bot {
-                sock,
-                cl: {
-                    let mut cl = Client::new(&name);
-                    // A bot's install key is of its name: the same bot is the same `license:` every run.
-                    cl.key = Some(format!("bot{}", name.bytes().map(|b| format!("{b:02x}")).collect::<String>()).chars().chain("0".repeat(16).chars()).take(64).collect());
-                    cl
-                },
+                sock: new_sock(),
+                cl: new_client(&name),
                 phase,
                 prev: None,
                 model_set: false,
@@ -225,9 +513,14 @@ fn main() {
                 said: usize::MAX,
                 crew_pos: None,
                 crew_seat: (0, 0),
+                tour: Tour::default(),
+                seen: BTreeMap::new(),
+                watch_listed: 0,
+                queue: Vec::new(),
             }
         })
         .collect();
+    let mut rng: u64 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
     let start = Instant::now();
     let ms = || start.elapsed().as_millis() as u64;
     let mut center = c.center;
@@ -250,6 +543,22 @@ fn main() {
             return;
         }
         for b in bots.iter_mut() {
+            if let Some(until) = b.tour.away_until {
+                // Away: nothing sent, nothing heard. Back with a new socket and a new hello, like a restarted game.
+                while b.sock.recv_from(&mut buf).is_ok() {}
+                if now < until {
+                    continue;
+                }
+                let name = b.cl.name.clone();
+                b.sock = new_sock();
+                b.cl = new_client(&name);
+                b.model_set = false;
+                b.queue.clear();
+                b.seen.clear();
+                let round = b.tour.round + 1;
+                println!("{:7.1} {name}: back (round {round})", now as f32 / 1000.0);
+                b.tour = Tour { round, ..Default::default() };
+            }
             while let Ok((n, _)) = b.sock.recv_from(&mut buf) {
                 let had = b.cl.id;
                 b.cl.on_datagram(&buf[..n], now);
@@ -263,11 +572,12 @@ fn main() {
                 eprintln!("{}: refused: {r}", b.cl.name);
                 std::process::exit(1)
             }
+            if c.watch {
+                watch(b, now);
+            }
             b.cl.events.clear();
             let Some(id) = b.cl.id else {
-                for d in b.cl.tick(now) {
-                    let _ = b.sock.send_to(&d, c.server);
-                }
+                flush(b, &c, now, &mut rng);
                 continue;
             };
             if !b.model_set {
@@ -381,6 +691,33 @@ fn main() {
                     q.pos[0] += c.offset[0];
                     q.pos[1] += c.offset[1];
                     b.cl.send_move(id, q, now);
+                }
+            } else if c.tour {
+                if center.is_none() {
+                    // 3 m east of the first player who is not a bot.
+                    let human = b.cl.remotes.iter().find(|(&n, r)| {
+                        !r.timeline.is_empty() && name_of(&b.cl, n).is_some_and(|s| !s.starts_with(&c.prefix) && !c.names.contains(&s))
+                    });
+                    if let Some((&n, r)) = human {
+                        let p = r.timeline.at(r.timeline.last_t().unwrap()).unwrap();
+                        println!("tour beside {} (net {n}) at {:.1} {:.1} {:.1}", name_of(&b.cl, n).unwrap(), p.pos[0], p.pos[1], p.pos[2]);
+                        center = Some([p.pos[0] + 3.0, p.pos[1], p.pos[2]]);
+                    }
+                }
+                if let Some(ctr) = center {
+                    if let Some(goodbye) = tour_step(b, id, ctr, now) {
+                        flush(b, &c, now, &mut rng);
+                        let s = now as f32 / 1000.0;
+                        if goodbye {
+                            let _ = b.sock.send_to(&b.cl.bye(), c.server);
+                            println!("{s:7.1} {}: leaves (goodbye), back in 6 s", b.cl.name);
+                            b.tour.away_until = Some(now + 6000);
+                        } else {
+                            println!("{s:7.1} {}: drops (no goodbye: a lost connection), back in 25 s", b.cl.name);
+                            b.tour.away_until = Some(now + 25_000);
+                        }
+                        continue;
+                    }
                 }
             } else if c.crew {
                 // The leader: the first player who is not a bot.
@@ -497,9 +834,7 @@ fn main() {
                     b.cl.send_move(id, Pose { pos: p, heading, vel, flags: gait(vel), rot: [0.0; 2] }, now);
                 }
             }
-            for d in b.cl.tick(now) {
-                let _ = b.sock.send_to(&d, c.server);
-            }
+            flush(b, &c, now, &mut rng);
         }
         std::thread::sleep(period);
     }

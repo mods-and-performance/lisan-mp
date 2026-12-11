@@ -435,6 +435,15 @@ impl Core {
             return;
         }
         let name = if name.trim().is_empty() { "player".to_string() } else { name.trim().to_string() };
+        // The same install again, from a new address: its game was restarted (a crash, a lost connection) before
+        // the old session timed out. The old one goes now, or everyone sees two of it for up to 20 s.
+        if let Some(lic) = key.as_deref().map(ident::license) {
+            let old: Vec<u16> =
+                self.players.iter().filter(|(_, p)| p.license.as_deref() == Some(lic.as_str())).map(|(&id, _)| id).collect();
+            for id in old {
+                self.drop_player(id, "rejoined");
+            }
+        }
         let id = self.free_id();
         self.log.push(format!("join: {name} (id {id}) from {from}"));
         let mut nodes = BTreeMap::new();
