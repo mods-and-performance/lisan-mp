@@ -449,7 +449,7 @@ struct Remote {
     int crew = -1;             // -1 not known yet, 0 no, 1 yes
     bool crewJoined = false, crewFight = false;
     Entity crewTarget;
-    uint64_t crewCalmSince = 0, crewArmAt = 0, crewOrderAt = 0, crewOrderedAt = 0, crewLog = 0, crewArmFrom = 0, crewHolsterAt = 0;
+    uint64_t crewCalmSince = 0, crewArmAt = 0, crewOrderAt = 0, crewOrderedAt = 0, crewLog = 0, crewArmFrom = 0, crewHolsterAt = 0, crewHandAt = 0;
     uint64_t floatSince = 0, floorOkSince = 0, lastFloatEnd = 0;
     uint32_t floatMinMs = 4000;
     int floatCount = 0;
@@ -1615,6 +1615,7 @@ void bb(uint16_t id, const char* what, const float* at = nullptr, float extra = 
 uint64_t guardedGive(Ped ped, const uint64_t c[8], bool& ok);
 uint64_t giveHeld(Ped ped, const uint64_t c[8], bool& ok);
 uint32_t giveToken();
+uint64_t currentWeapon(Ped me);
     // Only guns a give is known to work for (give_ok, hex, comma separated; the pistol by default). Another gun's
     // give took the game down half a second later (0x5DD5E66D, 21:50; 0x6B992EEE, 21:19): a ped with another gun
     // gets the pistol instead, so it still draws one.
@@ -1976,6 +1977,8 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
     }
     if (rm.crewHolsterAt && now >= rm.crewHolsterAt) {
         rm.crewHolsterAt = 0;
+        const std::vector<uint32_t>& okh = giveOkList();
+        logf("crew: %s has its pistol: %d", rm.name.c_str(), okh.empty() ? -1 : (int)WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(okh[0]), 0, FALSE));
         if (!rm.weapon && !rm.crewFight) guardedSetWeapon(rm.ped, guardedUnarmed(rm.ped));
     }
     Vector3 a = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), b = ENTITY::GET_ENTITY_COORDS(me, FALSE);
@@ -2025,8 +2028,17 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
             rm.crewArmAt = now + 2000;
             logf("crew: %s armed for the fight: %s", rm.name.c_str(), gok ? "asked" : "CRASHED (guarded)");
         }
+        // In a fight the pistol goes in hand (once a second while it isn't): defending bots were empty-handed, as
+        // nothing put an earlier given pistol back in hand (22:56: "target none, shooting 0" all fight).
+        if (!ok.empty() && !rm.crewArmAt && now - rm.crewHandAt >= 1000) {
+            rm.crewHandAt = now;
+            if (WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(ok[0]), 0, FALSE) && currentWeapon(rm.ped) != ok[0])
+                guardedSetWeapon(rm.ped, ok[0]);
+        }
         if (now - rm.crewLog >= 1000) {
             rm.crewLog = now;
+            logf("crew: %s holds 0x%llX, has the pistol %d", rm.name.c_str(), (unsigned long long)currentWeapon(rm.ped),
+                 ok.empty() ? -1 : (int)WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(ok[0]), 0, FALSE));
             logf("crew: %s fighting: target %s, our target %s, %d fighting us, shooting %d, %.0f m from us", rm.name.c_str(),
                  cur.valid() ? (cur == rm.crewTarget ? "OURS" : "other") : "none", targetUp ? "up" : "-", threats,
                  (int)PED::IS_PED_SHOOTING(rm.ped), away);
@@ -4026,13 +4038,29 @@ using ReleaseTaskFn = BOOL (*)(uint32_t);
 // program's token. Without it, no gives at all.
 uint32_t giveToken() {
     static uint32_t token = [] {
-        using TaskTokenFn = uint32_t (*)(uint64_t);
-        auto fn = reinterpret_cast<TaskTokenFn>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "taskToken"));
+        // give_token: the token the game's own give used (ViceTrace.log's last cell), checked to be give_type here.
+        // Not the first token taskToken finds: the type is listed under 31552 and 44743, and 44743's tasks landed in
+        // another region (0x1A834C00xx, where the game's are 0xD3...) and the game crashed walking it (22:56).
+        using TypeOfFn = uint64_t (*)(uint32_t);
+        using TokensFn = int (*)(uint64_t, uint32_t*, int);
+        HMODULE vh = GetModuleHandleA("ViceHook.dll");
+        auto typeOf = reinterpret_cast<TypeOfFn>(GetProcAddress(vh, "taskTypeOfToken"));
+        auto tokens = reinterpret_cast<TokensFn>(GetProcAddress(vh, "taskTokens"));
         uint64_t hash = strtoull(iniString("give_type", "").c_str(), nullptr, 16);
-        uint32_t t = (fn && hash) ? fn(hash) : 0;
-        logf("gives: %s", !hash ? "off (no give_type)" : !fn ? "off (this ViceHook has no taskToken)" : t ? "on" : "off (give_type not in this program)");
-        if (t) logf("gives: type 0x%016llX = token %u", (unsigned long long)hash, t);
-        if (t && t != 31552) logf("gives: token %u is not the 31552 the game's own give used from thread 7 (another program?)", t);
+        uint32_t want = static_cast<uint32_t>(strtoul(iniString("give_token", "0").c_str(), nullptr, 10));
+        if (tokens && hash) {
+            uint32_t all[8] = {};
+            int n = tokens(hash, all, 8);
+            std::string list;
+            for (int i = 0; i < n && i < 8; i++) list += (i ? ", " : "") + std::to_string(all[i]);
+            logf("gives: type 0x%016llX is listed under %d token(s): %s", (unsigned long long)hash, n, list.c_str());
+        }
+        uint64_t got = (typeOf && want) ? typeOf(want) : 0;
+        uint32_t t = (hash && want && got == hash) ? want : 0;
+        if (t) logf("gives: on, token %u (type 0x%016llX)", t, (unsigned long long)hash);
+        else logf("gives: off (%s)", !hash || !want ? "no give_type or give_token" : !typeOf ? "this ViceHook has no taskTypeOfToken"
+                                                                                  : "give_token is another type here");
+        if (!t && want && typeOf) logf("gives: token %u is type 0x%016llX here", want, (unsigned long long)got);
         return t;
     }();
     return token;
@@ -4045,6 +4073,8 @@ uint64_t giveHeld(Ped ped, const uint64_t c0[8], bool& ok) {
     memcpy(c, c0, sizeof(c));
     c[7] = giveToken();
     uint64_t r = guardedGive(ped, c, ok);
+    static int addrLogs = 0;
+    if (addrLogs++ < 6) logf("give: task at 0x%llX (the game's own are near 0xD30000000)", (unsigned long long)r);
     uint32_t h = 0;
     if (ok && r && hold && hold(r, &h) && h) g_heldTasks.push_back({h, nowMs()});
     else if (ok) logf("give: task 0x%llX not held (%s)", (unsigned long long)r, hold ? "holdTask refused it" : "this ViceHook has no holdTask");

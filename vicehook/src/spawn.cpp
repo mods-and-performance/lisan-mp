@@ -305,3 +305,44 @@ VH_API BOOL vhTrace(const char* pattern) {
     vhLog("trace %s (asked by a plugin): %s", pattern, r.c_str());
     return r.rfind("tracing", 0) == 0;
 }
+
+// The type hash of this program's token (the record's +0x10), 0 when the token is in none of its ranges. A type can
+// be listed under more than one token (the give's 0x8DD851918FCDCCA4: 31552, which the game's own give used, and
+// 44743, which taskToken found first and whose tasks landed in another region; crashes followed), so a plugin can
+// check a token seen in the game's own call instead of taking the first match.
+VH_API uint64_t taskTypeOfToken(uint32_t token) {
+    uint64_t prog = currentProgram(), tab = 0;
+    uint32_t count = 0;
+    if (!prog || !rd(prog + 0x148, &tab, 8) || !rd(prog + 0x144, &count, 4)) return 0;
+    for (uint32_t i = 0; i < count && i < 64; i++) {
+        struct { uint64_t mod, x; uint32_t base, end; } e;
+        uint64_t recs = 0, hash = 0;
+        if (!rd(tab + i * 24ull, &e, 24) || token < e.base || token >= e.end) continue;
+        if (!rd(e.mod + 0x30, &recs, 8) || !rd(recs + (token - e.base) * 136ull + 0x10, &hash, 8)) return 0;
+        return hash;
+    }
+    return 0;
+}
+// Every token of this program for a type hash, up to max; returns how many there are.
+VH_API int taskTokens(uint64_t typeHash, uint32_t* out, int max) {
+    uint64_t prog = currentProgram(), tab = 0;
+    uint32_t count = 0;
+    int n = 0;
+    if (!prog || !rd(prog + 0x148, &tab, 8) || !rd(prog + 0x144, &count, 4)) return 0;
+    static uint8_t buf[136 * 4096];
+    for (uint32_t i = 0; i < count && i < 64; i++) {
+        struct { uint64_t mod, x; uint32_t base, end; } e;
+        uint64_t recs = 0;
+        if (!rd(tab + i * 24ull, &e, 24) || !rd(e.mod + 0x30, &recs, 8)) continue;
+        for (uint32_t first = e.base; first < e.end; first += 4096) {
+            uint32_t k = e.end - first < 4096 ? e.end - first : 4096;
+            if (!rd(recs + (first - e.base) * 136ull, buf, k * 136ull)) break;
+            for (uint32_t j = 0; j < k; j++)
+                if (*reinterpret_cast<uint64_t*>(buf + j * 136 + 0x10) == typeHash) {
+                    if (out && n < max) out[n] = first + j;
+                    n++;
+                }
+        }
+    }
+    return n;
+}
