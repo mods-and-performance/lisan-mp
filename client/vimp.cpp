@@ -113,6 +113,7 @@ struct Settings {
     float minRate = 0.8f;                    // min_rate: lead's slowest walk animation while ahead
     float retaskDeg = 0.0f;                  // retask_deg: lead gives a new walk order only past this turn (0: every 200 ms)
     float nudge = 0.0f;                      // nudge: lead slides the ped this part of its gap per second (0 off)
+    float farSlide = 2.5f;                   // far_slide: lead, over 3 m behind: pushed, m/s more per m behind (0: jumps)
     float maxRate = 1.4f;                    // max_rate: lead's fastest walk animation while catching up (1.6 crashed the game while sprinting)
     bool blendAsSpeed = false;               // blend_as=speed (see drive)
     bool forceGait = true;                   // force_gait: lead holds the sender's gait every frame
@@ -304,6 +305,7 @@ void loadSettings() {
     g_cfg.leadMs = std::atoi(iniString("lead_ms", "700").c_str());
     g_cfg.forceGait = iniString("force_gait", "0") == "1";
     g_cfg.nudge = static_cast<float>(std::atof(iniString("nudge", "0").c_str()));
+    g_cfg.farSlide = static_cast<float>(std::atof(iniString("far_slide", "2.5").c_str()));
     g_cfg.retaskDeg = static_cast<float>(std::atof(iniString("retask_deg", "0").c_str()));
     g_cfg.minRate = static_cast<float>(std::atof(iniString("min_rate", "0.8").c_str()));
     g_cfg.taskMs = std::atoi(iniString("task_ms", "0").c_str());
@@ -451,6 +453,7 @@ struct Remote {
     float aimAt[3] = {};  // where it aims (the weapon node's 21-byte form), and when that came
     uint64_t aimAtWhen = 0;
     uint64_t weaponTried = 0;  // the weapon last put in the ped's hand
+    uint64_t weaponHandAt = 0; // a weapon given: put it in hand again then (the give is async)
     int16_t health = 0;
     bool dead = false, haveHealth = false;
     uint64_t lastShot = 0;
@@ -1602,10 +1605,35 @@ void bb(uint16_t id, const char* what, const float* at = nullptr, float extra = 
     std::fflush(f);
 }
 
+uint64_t guardedGive(Ped ped, const uint64_t c[8], bool& ok);
+// A weapon the ped does not have is given first with VI_GIVE_ITEM_TO_PED_ASYNC (cells found by weapon_lab,
+// 2026-12-10: item hash in cell 4, 100 in cell 6; 5 of 5 lab peds had it and were armed a second later), then put
+// in hand again a second later. Unarmed: the ped's default unarmed weapon in hand.
 void applyWeapon(uint16_t id, Remote& rm) {
+    uint64_t now = nowMs();
+    if (rm.weaponHandAt && now >= rm.weaponHandAt) {
+        rm.weaponHandAt = 0;
+        if (rm.weapon) guardedSetWeapon(rm.ped, rm.weapon);
+    }
     if (rm.weapon == rm.weaponTried) return;
     rm.weaponTried = rm.weapon;
-    bool ok = guardedSetWeapon(rm.ped, rm.weapon);
+    uint64_t hand = rm.weapon;
+    // Guns only: a give of something else (0x6B992EEE, 21:19) took the game down a moment later.
+    bool gun = false;
+    if (rm.weapon) __try { gun = WEAPON::IS_WEAPON_A_GUN(static_cast<Hash>(rm.weapon)); } __except (EXCEPTION_EXECUTE_HANDLER) { gun = false; }
+    if (rm.weapon && !gun) logf("player %u (%s): weapon 0x%016llX is not a gun: not given", id, rm.name.c_str(), (unsigned long long)rm.weapon);
+    if (rm.weapon && gun && !WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(rm.weapon), 0, FALSE)) {
+        const uint64_t c[8] = {0, 0, rm.weapon & 0xFFFFFFFFull, 0, 100, 0, 0, 0};
+        bool gok = false;
+        uint64_t r = guardedGive(rm.ped, c, gok);
+        rm.weaponHandAt = now + 1000;
+        logf("player %u (%s): weapon 0x%016llX given: %s (0x%llX)", id, rm.name.c_str(), (unsigned long long)rm.weapon,
+             gok ? "asked" : "crashed (guarded)", (unsigned long long)r);
+    }
+    if (!rm.weapon) {
+        __try { hand = WEAPON::_GET_DEFAULT_UNARMED_WEAPON_HASH(rm.ped); } __except (EXCEPTION_EXECUTE_HANDLER) { hand = 0; }
+    }
+    bool ok = guardedSetWeapon(rm.ped, hand);
     logf("player %u (%s): weapon 0x%016llX%s, put in hand: %s", id, rm.name.c_str(), (unsigned long long)rm.weapon,
          rm.aiming ? " (aiming)" : "", ok ? "asked" : "crashed (guarded)");
 }
@@ -2042,6 +2070,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     fk.minRate = g_cfg.minRate;
     if (g_cfg.taskMs > 0) fk.taskEveryMs = static_cast<uint32_t>(g_cfg.taskMs);
     fk.nudgeRate = g_cfg.nudge;
+    fk.farSlideRate = g_cfg.farSlide;
     fk.retaskTurnDeg = g_cfg.retaskDeg;
     follow::Target tg{};
     for (int i = 0; i < 3; ++i) {
@@ -3761,6 +3790,105 @@ void pedLab(Ped me, uint64_t now) {
     }
 }
 
+// weapon_lab=1: how VI_GIVE_ITEM_TO_PED_ASYNC hands a ped a weapon (this build has no GIVE_WEAPON_TO_PED). Its handler
+// (game+0x4A87F20) passes cells 0-1 (the ped), 2-7 (a 48-byte item: +0x10 u32 item hash, read when +0x14 is 0;
+// +0x20 and +0x24 two u32 kept with it), 8 (u64) and 9 (int). One ped per guess, then a pistol put in hand; logs
+// HAS_PED_GOT_WEAPON and IS_PED_ARMED each second.
+uint64_t guardedGive(Ped ped, const uint64_t c[8], bool& ok) {
+    __try {
+        ok = true;
+        return vh::invoke<uint64_t>(0xF6B90B9A3B4F8493ull, ped, c[0], c[1], c[2], c[3], c[4], c[5], c[6], static_cast<int>(c[7]));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+        return 0;
+    }
+}
+void weaponLab(Ped me, uint64_t now) {
+    static const bool on = iniString("weapon_lab", "0") == "1";
+    if (!on || !me.valid()) return;
+    constexpr uint64_t H = 0x362C337E;  // the pistol the showcase bot holds
+    struct V { const char* name; uint64_t c[8]; bool give; };
+    static V vs[] = {{"none", {}, false},
+                     {"h", {0, 0, H, 0, 0, 0, 0, 0}, true},
+                     {"h-a100", {0, 0, H, 0, 100, 0, 0, 0}, true},
+                     {"h-both", {H, 0, H, 0, 100, 0, 0, 0}, true},
+                     {"h-a100x2", {0, 0, H, 0, 100, 100, 0, 0}, true},
+                     {"h-c3", {0, H, H, 0, 100, 0, 0, 0}, true}};
+    constexpr int kN = sizeof(vs) / sizeof(vs[0]);
+    static Ped peds[kN];
+    static int made = 0, given = 0;
+    static uint64_t start = 0, t = 0, last = 0, handAt = 0;
+    static int stage = 0;
+    static uint64_t model = 0;
+    using SpawnCells = BOOL (*)(const uint64_t*, Ped*);
+    static SpawnCells spawnCells = reinterpret_cast<SpawnCells>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "spawnPedCells"));
+    Vector3 mp = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    if (stage == 0) {
+        if (std::fabs(mp.x) < 1 && std::fabs(mp.y) < 1) return;
+        if (!start) start = now;
+        if (now - start < 15000) return;
+        int used = 0, valid = 0;
+        auto ms = poolModels(3, 1024, used, valid);
+        uint64_t mine = modelOf(me);
+        model = g_cfg.model;
+        int best = 0;
+        for (auto& m : ms)
+            if (m.key != mine && m.count > best) best = m.count, model = m.key;
+        logf("wlab: start, model %016llX, spawnPedCells %s, me armed %d has %d", (unsigned long long)model, spawnCells ? "found" : "MISSING",
+             (int)WEAPON::IS_PED_ARMED(me, 7), (int)WEAPON::HAS_PED_GOT_WEAPON(me, static_cast<Hash>(H), 0, FALSE));
+        stage = spawnCells ? 1 : 4;
+        t = now;
+        return;
+    }
+    if (stage == 1) {
+        if (made >= kN) { stage = 2, t = now; return; }
+        if (now - t < 400) return;
+        static const uint64_t k9 = static_cast<uint32_t>(-15793149);
+        uint64_t c[13] = {model, 0, 0, 0, 0, 0, 1, 0, 0, k9, 1, 0, 0};
+        Vector3 at = vec(mp.x + 2.0f + 1.2f * made, mp.y + 2.0f, mp.z + 0.3f);
+        memcpy(&c[1], &at, 16);
+        BOOL ok = spawnCells(c, &peds[made]);
+        if (ok) ENTITY::SET_ENTITY_AS_MISSION_ENTITY(peds[made], TRUE, TRUE);
+        logf("wlab: %d %s: spawn %d", made, vs[made].name, (int)ok);
+        ++made;
+        t = nowMs();
+        return;
+    }
+    if (stage == 2) {  // the gives, one per frame
+        if (given >= kN) { stage = 3, t = now, handAt = now + 2000; return; }
+        V& v = vs[given];
+        if (v.give && peds[given].valid()) {
+            bool ok = false;
+            uint64_t r = guardedGive(peds[given], v.c, ok);
+            logf("wlab: %d %s: give -> 0x%llX%s", given, v.name, (unsigned long long)r, ok ? "" : " (CRASHED, guarded)");
+        }
+        ++given;
+        return;
+    }
+    if (stage == 3) {
+        if (handAt && now >= handAt) {
+            handAt = 0;
+            for (int i = 0; i < kN; i++)
+                if (peds[i].valid()) guardedSetWeapon(peds[i], H);
+            logf("wlab: pistol put in hand for all");
+        }
+        if (now - last >= 1000) {
+            last = now;
+            std::string line;
+            char b[80];
+            for (int i = 0; i < kN; i++) {
+                bool ex = peds[i].valid() && ENTITY::DOES_ENTITY_EXIST(peds[i]);
+                if (!ex) { snprintf(b, sizeof b, " %s:gone", vs[i].name); line += b; continue; }
+                snprintf(b, sizeof b, " %s:has%d/arm%d", vs[i].name, (int)WEAPON::HAS_PED_GOT_WEAPON(peds[i], static_cast<Hash>(H), 0, FALSE),
+                         (int)WEAPON::IS_PED_ARMED(peds[i], 7));
+                line += b;
+            }
+            logf("wlab: t+%llus%s", (unsigned long long)((now - t) / 1000), line.c_str());
+        }
+        if (now - t > 10000) { logf("lab: done"); stage = 4; }
+    }
+}
+
 void tick() {
     uint64_t t0 = nowMs();
     g_step = "";
@@ -3777,6 +3905,7 @@ void tickBody() {
     population::step(me, now);
     carStep(me);
     pedLab(me, now);
+    weaponLab(me, now);
     scripts::tick();
     voiceFrame(me, now, gameInFront());
 

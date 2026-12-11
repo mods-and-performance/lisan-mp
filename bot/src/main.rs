@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use vimp_proto::client::Client;
 use vimp_proto::{
-    appearance, health, rec, weapon, Pose, DEFAULT_PORT, EVENT_JUMP, F_JUMP, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY,
-    NODE_WEAPON,
+    appearance, health, read_vehicle, read_weapon, rec, vehicle, weapon, Pose, DEFAULT_PORT, EVENT_JUMP, F_JUMP, F_VEHICLE,
+    NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY, NODE_VEHICLE, NODE_WEAPON,
 };
 
 /// a_m_m_aa_bigshot_beachpop_mixed_high_00 (gta6-coop's default; Jason and
@@ -46,12 +46,15 @@ struct Cfg {
     /// event (msgpack arguments in hex, e.g. 9105 for (5)) once in.
     scripts: bool,
     events: Vec<(String, Vec<u8>)>,
+    /// --crew: the bots stay with the first player who is not a bot, draw a weapon (lowered) when that player
+    /// has one out, and take the passenger seats of the car that player is in.
+    crew: bool,
 }
 
 fn usage() -> ! {
     eprintln!(
         "vimp-bot [--server 127.0.0.1:{DEFAULT_PORT}] [--count 3] [--prefix bot] [--radius 5] [--speed 1.4]\n\
-         \x20        [--center x,y,z] [--model 0x32EDCFD0174003E8] [--wander] [--seconds N] [--names Ana,Mateo] [--showcase]\n\
+         \x20        [--center x,y,z] [--model 0x32EDCFD0174003E8] [--wander] [--seconds N] [--names Ana,Mateo] [--showcase] [--crew]\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
 \n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)"
     );
@@ -77,6 +80,7 @@ fn cfg() -> Cfg {
         showcase: false,
         scripts: false,
         events: Vec::new(),
+        crew: false,
     };
     let mut a = std::env::args().skip(1);
     while let Some(k) = a.next() {
@@ -86,6 +90,10 @@ fn cfg() -> Cfg {
         }
         if k == "--wander" {
             c.wander = true;
+            continue;
+        }
+        if k == "--crew" {
+            c.crew = true;
             continue;
         }
         if k == "--scripts" {
@@ -166,6 +174,9 @@ struct Bot {
     last_show: u64,
     /// The showcase turn this bot last chatted in.
     said: usize,
+    /// Crew mode: where this bot is, and the car (net, seat) it last said it sits in.
+    crew_pos: Option<[f32; 3]>,
+    crew_seat: (u16, i8),
 }
 
 /// The gait flags a client sends (bits 0-1: 1 walk, 2 run, 3 sprint).
@@ -212,6 +223,8 @@ fn main() {
                 shown: (i16::MIN, false, u64::MAX, false),
                 last_show: 0,
                 said: usize::MAX,
+                crew_pos: None,
+                crew_seat: (0, 0),
             }
         })
         .collect();
@@ -222,6 +235,8 @@ fn main() {
     let mut replay_start: Option<u64> = None;
     let mut last_flags = 0u8;
     let mut ghost_net: Option<u16> = None;
+    // Crew mode: where the leader walked (newest last), a point every 0.3 m.
+    let mut trail: Vec<[f32; 3]> = Vec::new();
     let period = Duration::from_millis(1000 / SEND_HZ);
     let mut buf = [0u8; 1500];
     println!("{} bot(s) -> {}", c.count, c.server);
@@ -366,6 +381,93 @@ fn main() {
                     q.pos[0] += c.offset[0];
                     q.pos[1] += c.offset[1];
                     b.cl.send_move(id, q, now);
+                }
+            } else if c.crew {
+                // The leader: the first player who is not a bot.
+                let leader = b.cl.remotes.iter().find(|(&n, r)| {
+                    !r.timeline.is_empty() && name_of(&b.cl, n).is_some_and(|s| !s.starts_with(&c.prefix) && !c.names.contains(&s))
+                });
+                if let Some((&ln, r)) = leader {
+                    let lp = r.timeline.at(r.timeline.last_t().unwrap()).unwrap();
+                    let lveh = r.nodes.get(&NODE_VEHICLE).and_then(|n| read_vehicle(&n.1)).unwrap_or((0, -1));
+                    let lweap = r.nodes.get(&NODE_WEAPON).and_then(|n| read_weapon(&n.1)).unwrap_or((0, false));
+                    if b.crew_pos.is_none() {
+                        println!("{}: crew of {} (net {ln})", b.cl.name, name_of(&b.cl, ln).unwrap_or_default());
+                    }
+                    let k = (b.phase / std::f32::consts::TAU * c.count.max(1) as f32).round() as usize;
+                    // A weapon out while the leader has one out, lowered: the bots aim only at threats, which
+                    // the game client picks. Unarmed otherwise.
+                    b.cl.set_node(id, NODE_WEAPON, weapon(lweap.0, false));
+                    if lveh.0 != 0 {
+                        // In the leader's car: passenger seats 0, 1, 2 in turn, skipping the leader's own.
+                        let seat = (0i8..3).filter(|&s| s != lveh.1).nth(k % 3).unwrap_or(0);
+                        if b.crew_seat != (lveh.0, seat) {
+                            println!("{}: into car {} seat {seat}", b.cl.name, lveh.0);
+                            b.crew_seat = (lveh.0, seat);
+                        }
+                        b.cl.set_node(id, NODE_VEHICLE, vehicle(lveh.0, seat));
+                        b.crew_pos = Some(lp.pos);
+                        b.cl.send_move(id, Pose { pos: lp.pos, heading: lp.heading, vel: lp.vel, flags: F_VEHICLE, rot: [0.0; 2] }, now);
+                    } else {
+                        if b.crew_seat.0 != 0 {
+                            println!("{}: out of car {}", b.cl.name, b.crew_seat.0);
+                            b.crew_seat = (0, 0);
+                        }
+                        b.cl.set_node(id, NODE_VEHICLE, vehicle(0, 0));
+                        // On foot: on the leader's own path, 2 m, 3.5 m or 5 m back along it (bots take turns), so
+                        // the height is the ground's where the leader walked (a spot beside it at the leader's
+                        // height floated 2 m up on slopes, 21:19) and the way is one the leader could walk.
+                        let lv = (lp.vel[0] * lp.vel[0] + lp.vel[1] * lp.vel[1]).sqrt();
+                        let jump = trail.last().map_or(0.0, |q| ((q[0] - lp.pos[0]).powi(2) + (q[1] - lp.pos[1]).powi(2)).sqrt());
+                        if jump > 20.0 {
+                            trail.clear(); // the leader was moved (a respawn, a load): the old path leads nowhere
+                        }
+                        if trail.last().is_none_or(|q| ((q[0] - lp.pos[0]).powi(2) + (q[1] - lp.pos[1]).powi(2)).sqrt() > 0.3) {
+                            trail.push(lp.pos);
+                            if trail.len() > 400 {
+                                trail.drain(..100);
+                            }
+                        }
+                        let back = [2.0f32, 3.5, 5.0][k % 3];
+                        // Until the path is that long, it stays where it is (first: beside the leader, 2 m east or
+                        // west). Aiming at the leader's own spot put both bots on its head, 2 m up (21:22).
+                        let start = b.crew_pos.unwrap_or_else(|| {
+                            let side = if k % 2 == 0 { 2.0 } else { -2.0 };
+                            [lp.pos[0] + side, lp.pos[1] + 0.5 * (k / 2) as f32, lp.pos[2]]
+                        });
+                        let mut want = start;
+                        let mut prev = lp.pos;
+                        let mut gone = 0.0f32;
+                        for q in trail.iter().rev() {
+                            let seg = ((q[0] - prev[0]).powi(2) + (q[1] - prev[1]).powi(2)).sqrt();
+                            if gone + seg >= back && seg > 0.0 {
+                                let f = (back - gone) / seg;
+                                want = [prev[0] + (q[0] - prev[0]) * f, prev[1] + (q[1] - prev[1]) * f, prev[2] + (q[2] - prev[2]) * f];
+                                break;
+                            }
+                            gone += seg;
+                            prev = *q;
+                        }
+                        let (fx, fy) = (lp.pos[0] - want[0], lp.pos[1] - want[1]);
+                        let dt = 1.0 / SEND_HZ as f32;
+                        let cur = b.crew_pos.unwrap_or(want);
+                        let (dx, dy) = (want[0] - cur[0], want[1] - cur[1]);
+                        let d = (dx * dx + dy * dy).sqrt();
+                        // The leader's speed plus more the further behind, up to a sprint; put there outright
+                        // beyond 30 m (the leader got out of a car far from where the bot was).
+                        let far = d > 30.0;
+                        let speed = if far { d / dt } else { (lv + d * 0.8).min(7.5) };
+                        let step = (speed * dt).min(d);
+                        let p = if d > 0.05 { [cur[0] + dx / d * step, cur[1] + dy / d * step, want[2]] } else { want };
+                        let vel = if far { [0.0; 3] } else { [(p[0] - cur[0]) / dt, (p[1] - cur[1]) / dt, 0.0] };
+                        b.crew_pos = Some(p);
+                        let heading = if vel[0].abs() + vel[1].abs() > 0.05 {
+                            (-vel[0]).atan2(vel[1]).to_degrees().rem_euclid(360.0)
+                        } else {
+                            (-fx).atan2(fy).to_degrees().rem_euclid(360.0)
+                        };
+                        b.cl.send_move(id, Pose { pos: p, heading, vel, flags: gait(vel), rot: [0.0; 2] }, now);
+                    }
                 }
             } else {
                 if center.is_none() {

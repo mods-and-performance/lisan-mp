@@ -244,6 +244,27 @@ void tag(uint16_t id, const Remote& rm, Vector3 mePos, const Cam& cam, uint64_t 
     kit::tag(v);
 }
 
+// One tag over a car with players in it: how many passengers (players not driving).
+void carTag(Vehicle v, int passengers, Vector3 mePos, const Cam& cam) {
+    Vector3 p = ENTITY::GET_ENTITY_COORDS(v, FALSE);
+    float dx = p.x - mePos.x, dy = p.y - mePos.y, dz = p.z - mePos.z;
+    float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dist > s.tagRange) return;
+    p.z += 1.6f;
+    float sx, sy;
+    if (!projectWith(reading(), p, cam.pos, cam.rot, cam.fov, sx, sy) || sx < -0.1f || sx > 1.1f || sy < -0.1f || sy > 1.1f)
+        return;
+    kit::TagView t;
+    t.name = std::to_string(passengers) + (passengers == 1 ? " passenger" : " passengers");
+    t.accent = kit::kAqua;
+    t.dist = dist;
+    t.sx = sx * kit::W;
+    t.sy = sy * kit::H;
+    t.k = 0.75f + 0.25f * std::clamp(1.0f - (dist - 5.0f) / 60.0f, 0.0f, 1.0f);
+    t.fade = std::clamp((s.tagRange - dist) / (s.tagRange * 0.4f), 0.0f, 1.0f);
+    kit::tag(t);
+}
+
 // ---- connection badge (bottom left) -------------------------------------------------------------------
 void badge(uint64_t now) {
     int link = !g_refused.empty() ? 3 : (g_myId < 0 ? 0 : (g_lastPong && now - g_lastPong > 6000 ? 2 : 1));
@@ -525,7 +546,32 @@ int draw(Ped me, bool meValid, uint64_t now) {
     }
     if (g_cfg.tags && meValid) {
         Cam cam = frameCamera();
-        for (auto& [d2, id] : order) tag(id, g_remotes[id], mePos, cam, now);
+        // Players sitting in a car: one tag over the car with how many passengers it has, in place of theirs.
+        struct Car { int people = 0; bool driver = false; };
+        std::map<uint16_t, Car> cars;
+        auto seated = [&](const Remote& rm) {
+            return rm.spawned && rm.vehNet && vehicleFor(rm.vehNet).valid() && PED::IS_PED_IN_ANY_VEHICLE(rm.ped, FALSE, FALSE, FALSE);
+        };
+        for (auto& [d2, id] : order) {
+            const Remote& rm = g_remotes[id];
+            if (id == kMirrorId || !seated(rm)) continue;
+            Car& c = cars[rm.vehNet];
+            ++c.people;
+            c.driver = c.driver || rm.seat < 0;
+        }
+        if (g_sentVeh > 0) {
+            auto f = cars.find(static_cast<uint16_t>(g_sentVeh >> 8));
+            if (f != cars.end()) {
+                ++f->second.people;
+                f->second.driver = f->second.driver || static_cast<int8_t>(g_sentVeh & 0xFF) < 0;
+            }
+        }
+        for (auto& [d2, id] : order) {
+            const Remote& rm = g_remotes[id];
+            if (id != kMirrorId && seated(rm) && cars.count(rm.vehNet)) continue;
+            tag(id, rm, mePos, cam, now);
+        }
+        for (auto& [vnet, c] : cars) carTag(vehicleFor(vnet), c.people - (c.driver ? 1 : 0), mePos, cam);
     }
 
     playerList(rows, meValid);

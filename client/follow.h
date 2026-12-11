@@ -30,6 +30,11 @@ struct Params {
     float maxRate = 1.4f;     // lead: the walk animation at most this fast while behind
     float minRate = 0.8f;     // lead: and at least this fast while ahead
     float nudgeRate = 0.0f;   // lead: slide this part of the gap per second (1.5: ~78 % in a second); 0 off
+    // lead, more than 3 m behind: pushed toward the pose with SET_ENTITY_VELOCITY, the pose's speed plus this many
+    // m/s per m behind past the first (at most 8 more), in place of a half-way jump every taskEveryMs (a sprinter's crew jumped
+    // forward). Gravity stays the game's: setting the place each frame instead kept a ped lifted 2 m up there (21:22).
+    // 0: jumps.
+    float farSlideRate = 0.0f;
     uint32_t taskEveryMs = 200;
     // lead: a new walk order only when it changes something (each one restarts the ped's stride):
     // the gait changed, the way turned more than this, the ped is near the last goal, or this long passed. 0: always.
@@ -91,7 +96,14 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
         return o;
     }
     if (speed > 0.5f) o.behind = (dx * t.vel[0] + dy * t.vel[1]) / speed;
-    if (mode == LEAD && herr > 3.0f) {  // far: part of the way, once in a while
+    if (mode == LEAD && herr > 2.0f && k.farSlideRate > 0) {  // far: pushed along each frame (from 2 m: from 3 m a
+        // long sprint still left the crew 8 m back and placed on the player every few seconds, 21:26)
+        float fix = std::fmin((herr - 1.0f) * k.farSlideRate, 8.0f);
+        o.setVel = true;
+        o.vel[0] = t.vel[0] + dx / herr * fix;
+        o.vel[1] = t.vel[1] + dy / herr * fix;
+        o.vel[2] = curVel[2];
+    } else if (mode == LEAD && herr > 3.0f && k.farSlideRate <= 0) {  // far: part of the way, once in a while
         if (now - s.lastTask >= k.taskEveryMs) {
             float at[3] = {cur[0] + dx * 0.5f, cur[1] + dy * 0.5f, t.pos[2]};
             place(at);

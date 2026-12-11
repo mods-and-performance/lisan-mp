@@ -16,7 +16,7 @@ tag_height=1.0
 ; How far behind real time remote players are shown, to smooth them out.
 delay_ms=120
 ; Beyond this distance from where it should be, a remote ped is placed instead of walking.
-teleport_m=8
+teleport_m=10
 
 ; debug=1: debug panel and world marks (pose crosses, a YO tag over you); off for normal play
 debug=0
