@@ -3039,16 +3039,36 @@ void noJackStep(Ped me, uint64_t now) {
             }
         }
         // What the game does when we press enter, for the log: the first 40 changes.
-        static int last = 99, n = 0;
+        static int last = 200, n = 0;  // 200 not getting in; 100 + seat jacking
         bool entering = PED::IS_PED_GETTING_INTO_A_VEHICLE(me) || PED::IS_PED_JACKING(me);
-        int st = !entering ? 99 : PED::IS_PED_JACKING(me) ? 100 + PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me)
+        int st = !entering ? 200 : PED::IS_PED_JACKING(me) ? 100 + PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me)
                                                            : PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me);
         if (st != last && n < 40) {
             ++n;
-            if (st == 99) logf("no jack flags: not getting in");
+            if (st == 200) logf("no jack flags: not getting in");
             else logf("no jack flags: getting in at seat %d%s", st >= 50 ? st - 100 : st, st >= 50 ? ", jacking" : "");
         }
         last = st;
+        // The slide across: the game seats us beside the friend driving, then starts a second "get in at seat -1"
+        // from inside the car, which slides us over and pushes them out (11:36:58 passenger, 11:36:59 driver). That
+        // second step is stopped and we are put back in the seat we sat in.
+        if (st == -1 || st == 99) {
+            if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) {
+                Vehicle v = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING
+                Entity drv = v.valid() ? pedInSeat(v, -1) : Entity{};
+                bool friendDrives = false;
+                for (auto& [pn, pr] : g_remotes)
+                    if (pr.kind == ENTITY_PLAYER && pr.spawned && drv.valid() && pr.ped == drv) friendDrives = true;
+                int mine = -2;
+                for (int k = 0; k < 4 && v.valid(); ++k)
+                    if (pedInSeat(v, k) == me) mine = k;
+                if (friendDrives && mine >= 0) {
+                    TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+                    vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, mine);  // SET_PED_INTO_VEHICLE
+                    logf("no jack: the slide to the driver's seat stopped: kept in seat %d", mine);
+                }
+            }
+        }
         return;
     }
     // Already in: in the driver's seat of a car a friend drives (their node says seat -1), moved beside them at once
@@ -3300,7 +3320,11 @@ void goTo(const std::vector<uint8_t>& b) {
     std::string to(b.begin() + 18, b.begin() + 18 + n);
     Ped me = PLAYER::PLAYER_PED_ID();
     if (!me.valid()) return;
-    PLAYER::START_PLAYER_TELEPORT(PLAYER::GET_PLAYER_INDEX(), vec(f[0], f[1], f[2] + 0.5f), f[3], TRUE, TRUE, TRUE, FALSE, FALSE, FALSE);
+    // The first flag is "with the vehicle" (GTA V's teleportWithVehicle): off, so our car stays where it is ("when i
+    // tp to her my car tp's as well", 11:37).
+    bool inCar = PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
+    PLAYER::START_PLAYER_TELEPORT(PLAYER::GET_PLAYER_INDEX(), vec(f[0], f[1], f[2] + 0.5f), f[3], FALSE, TRUE, TRUE, FALSE, FALSE, FALSE);
+    if (inCar) logf("tp: we were in a car: teleported without it");
     logf("tp: to %s at %.1f %.1f %.1f", to.c_str(), f[0], f[1], f[2]);
     ui::notice("/tp", "to " + to, kit::kAqua);
 }
