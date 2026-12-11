@@ -1903,6 +1903,31 @@ bool guardedJoinCrew(Ped me, Ped p) {
     __try {
         PED::SET_PED_RELATIONSHIP_GROUP_HASH(p, PED::GET_PED_RELATIONSHIP_GROUP_HASH(me));
         PED::SET_PED_AS_GROUP_MEMBER(p, PED::GET_PED_GROUP_INDEX(me));
+        // A fighter, not a bystander: no fleeing (0 = all flee attributes off), always fight (46), fight armed peds
+        // even unarmed (5), professional (2). They acted shocked when we hit someone (23:05).
+        PED::SET_PED_FLEE_ATTRIBUTES(p, 0, FALSE);
+        PED::SET_PED_COMBAT_ATTRIBUTES(p, 46, TRUE);
+        PED::SET_PED_COMBAT_ATTRIBUTES(p, 5, TRUE);
+        PED::SET_PED_COMBAT_ABILITY(p, 2);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// Remote peds block non-temporary events (so they don't wander off in normal play), and a group's defending runs on
+// those events: in a fight the block comes off, after it it goes back.
+void guardedCrewEvents(Ped p, bool fighting) {
+    __try {
+        PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(p, fighting ? FALSE : TRUE);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// Shoot at a ped: stand where it is while aiming at the target's position; with these cells the task fires (combat
+// lab, 2026-12-10), where TASK_COMBAT_PED at a neutral ped gave "target none" and no shot (23:04).
+bool guardedShootAt(Ped p, Ped target) {
+    __try {
+        Vector3 at = ENTITY::GET_ENTITY_COORDS(p, FALSE), aim = ENTITY::GET_ENTITY_COORDS(target, FALSE);
+        TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(p, at, aim, 1.0f, 0.5f, 1, 0, 0, Entity{});
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -1992,8 +2017,9 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
         rm.crewOrderAt = now;
         rm.crewOrderedAt = now;
         if (!rm.crewFight) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        if (!rm.crewFight) guardedCrewEvents(rm.ped, true);
         rm.crewFight = true;
-        logf("crew: %s fights who we shoot at: %s", rm.name.c_str(), guardedFight(rm.ped, target) ? "ordered" : "CRASHED (guarded)");
+        logf("crew: %s shoots at who we shoot at: %s", rm.name.c_str(), guardedShootAt(rm.ped, target) ? "ordered" : "CRASHED (guarded)");
     }
     bool targetUp = rm.crewTarget.valid() && ENTITY::DOES_ENTITY_EXIST(rm.crewTarget) && !ENTITY::IS_ENTITY_DEAD(rm.crewTarget) &&
                     now - rm.crewOrderedAt < 30000;
@@ -2001,15 +2027,16 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
         logf("crew: %s: our target is %s", rm.name.c_str(), now - rm.crewOrderedAt >= 30000 ? "still up after 30 s: let go" : "down");
         rm.crewTarget = Entity{};
     }
-    if (targetUp && now - rm.crewOrderAt >= 3000) {
+    if (targetUp && now - rm.crewOrderAt >= 500) {  // the aim follows the target
         rm.crewOrderAt = now;
-        if (PED::GET_CURRENT_TARGET_FOR_PED(rm.ped) != rm.crewTarget) guardedFight(rm.ped, rm.crewTarget);
+        guardedShootAt(rm.ped, rm.crewTarget);
     }
     // Anyone fighting us: stop walking it and let the group defend us.
     int threats = fightingUs(me, now);
     if (threats > 0 && away < 40.0f) {
         if (!rm.crewFight) {
             TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+            guardedCrewEvents(rm.ped, true);
             logf("crew: %s defends us (%d fighting us), %.0f m from us", rm.name.c_str(), threats, away);
         }
         rm.crewFight = true;
@@ -2052,6 +2079,7 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.crewFight && (away >= 40.0f || (!targetUp && threats == 0 && now - rm.crewCalmSince > 3000))) {
         rm.crewFight = false;
         rm.crewTarget = Entity{};
+        guardedCrewEvents(rm.ped, false);
         if (away >= 40.0f) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
         rm.follow.lastIssued = 0;
         logf("crew: %s back to following (%s)", rm.name.c_str(), away >= 40.0f ? "too far from us" : "no one left to fight");
