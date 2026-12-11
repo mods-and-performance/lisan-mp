@@ -101,7 +101,7 @@ struct Settings {
     int jumpMode = 5;                        // jump_mode=5 (follow the sender's height: 3 of 3 in game), test, or 0..5
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
     bool noJack = true;                      // no_jack=0: the game's own way (a friend driving is pulled out)
-    int aimWay = 3;                          // aim_way: 0-3 (see guardedAimAt); test (-1): 2 and 3 in turn
+    int aimWay = 0;                          // aim_way: 0-3 (see guardedAimAt; none raised the gun, 3 walked off 9 m); test (-1): 2 and 3
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
     bool shotFx = true;                      // shot_fx=0: another player's shots are not shown
     bool aimPose = true;                     // aim_pose=0: an aiming copy keeps its gun lowered
@@ -324,7 +324,7 @@ void loadSettings() {
     g_cfg.aimFace = iniString("aim_face", "1") != "0";
     {
         g_cfg.noJack = iniString("no_jack", "1") != "0";
-        std::string aw = iniString("aim_way", "3");
+        std::string aw = iniString("aim_way", "0");
         g_cfg.aimWay = aw == "test" ? -1 : std::atoi(aw.c_str()) % 4;
     }
     g_cfg.shotFx = iniString("shot_fx", "1") != "0";
@@ -2975,8 +2975,45 @@ bool guardedEnterSeat(Ped me, Vehicle v, int seat) {
         return false;
     }
 }
+int g_noJackDiag = 0;
 void noJackStep(Ped me, uint64_t now) {
-    if (!g_cfg.noJack || now - g_noJackAt < 1500) return;
+    if (!g_cfg.noJack) return;
+    // Already in: in the driver's seat of a car a friend drives (their node says seat -1), moved beside them at once
+    // and the seat theirs again (the entering checks below missed the first jack, 2026-12-11 10:46; and the copy
+    // put back in its seat fought ours: "glitchy").
+    if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) {
+        Vehicle v = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);
+        if (!v.valid() || pedInSeat(v, -1) != me) return;
+        uint16_t carNet = 0;
+        for (auto& [net, rm] : g_remotes)
+            if (rm.kind == ENTITY_VEHICLE && rm.spawned && rm.ped == v) carNet = net;
+        if (!carNet) return;
+        const Remote* who = nullptr;
+        for (auto& [net, rm] : g_remotes)
+            if (rm.kind == ENTITY_PLAYER && rm.vehNet == carNet && rm.seat < 0) who = &rm;
+        if (!who) return;
+        for (int s = 0; s < 4; ++s) {
+            Entity in = pedInSeat(v, s);
+            if (in.valid() && in != who->ped) continue;
+            vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, s);  // SET_PED_INTO_VEHICLE
+            if (who->spawned) vh::invoke<void>(0x61E3F9C208A4F29Dull, who->ped, v, -1);
+            logf("no jack: we sat in %s's seat: moved to seat %d, the seat theirs again", who->name.c_str(), s);
+            ui::notice("car", "beside " + who->name, kit::kAqua);
+            return;
+        }
+        return;
+    }
+    // Entering: what the game says while we get in next to a friend's car (the first lines only, to learn it).
+    if (g_noJackDiag < 30) {
+        bool g = PED::IS_PED_GETTING_INTO_A_VEHICLE(me), j = PED::IS_PED_JACKING(me);
+        Vehicle u = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);
+        if (g || j || u.valid()) {
+            ++g_noJackDiag;
+            logf("no jack diag: getting in %d, jacking %d, seat %d, vehicle %s", (int)g, (int)j, PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me),
+                 u.valid() ? "known" : "none");
+        }
+    }
+    if (now - g_noJackAt < 1500) return;
     bool entering = PED::IS_PED_GETTING_INTO_A_VEHICLE(me) || PED::IS_PED_JACKING(me);
     if (!entering || PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me) != -1) return;
     Vehicle v = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING (also the one being entered)
