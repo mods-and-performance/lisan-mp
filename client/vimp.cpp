@@ -4032,6 +4032,7 @@ uint32_t giveToken() {
         uint32_t t = (fn && hash) ? fn(hash) : 0;
         logf("gives: %s", !hash ? "off (no give_type)" : !fn ? "off (this ViceHook has no taskToken)" : t ? "on" : "off (give_type not in this program)");
         if (t) logf("gives: type 0x%016llX = token %u", (unsigned long long)hash, t);
+        if (t && t != 31552) logf("gives: token %u is not the 31552 the game's own give used from thread 7 (another program?)", t);
         return t;
     }();
     return token;
