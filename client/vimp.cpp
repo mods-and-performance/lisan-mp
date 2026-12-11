@@ -449,7 +449,7 @@ struct Remote {
     int crew = -1;             // -1 not known yet, 0 no, 1 yes
     bool crewJoined = false, crewFight = false;
     Entity crewTarget;
-    uint64_t crewCalmSince = 0, crewArmAt = 0;
+    uint64_t crewCalmSince = 0, crewArmAt = 0, crewOrderAt = 0, crewOrderedAt = 0, crewLog = 0;
     uint64_t floatSince = 0, floorOkSince = 0, lastFloatEnd = 0;
     uint32_t floatMinMs = 4000;
     int floatCount = 0;
@@ -1928,7 +1928,20 @@ Entity myShotTarget(Ped me, uint64_t now) {
     if (PED::IS_PED_SHOOTING(me)) guardedMyAimTarget(t);
     return t;
 }
-// true while the ped fights (drive() then leaves it to the game).
+// How many peds fight us (COUNT_PEDS_IN_COMBAT_WITH_TARGET: 1 while the lab's attacker shot at us), once a frame.
+int fightingUs(Ped me, uint64_t now) {
+    static uint64_t at = 0;
+    static int n = 0;
+    if (at != now) {
+        at = now;
+        n = PED::COUNT_PEDS_IN_COMBAT_WITH_TARGET(me, 0);
+    }
+    return n;
+}
+// true while the ped fights (drive() then leaves it to the game). First play test (22:30): the bots were sent back to
+// following 1.5 s after the order because the game did not report a target yet, and the walk orders (5 a second)
+// kept the group's defending from ever starting. Now a fight lasts while our target lives (up to 30 s, the order
+// given again every 3 s) or while anyone fights us, and the bot is not walked meanwhile.
 bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
     static const std::string prefix = iniString("crew", "");
     if (prefix.empty()) return false;
@@ -1940,23 +1953,44 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
         rm.crewJoined = true;
         logf("crew: %s (player %u) joins our group: %s", rm.name.c_str(), id, guardedJoinCrew(me, rm.ped) ? "done" : "CRASHED (guarded)");
     }
+    Vector3 a = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), b = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    float away = std::hypot(a.x - b.x, a.y - b.y);
+    // Who we shoot at: fight that one.
     Entity target = myShotTarget(me, now);
     bool ours = target == me;
     for (auto& [oid, o] : g_remotes) ours = ours || (o.spawned && o.ped == target);
     if (target.valid() && !ours && target != rm.crewTarget) {
         rm.crewTarget = target;
+        rm.crewOrderAt = now;
+        rm.crewOrderedAt = now;
+        if (!rm.crewFight) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
         rm.crewFight = true;
-        rm.crewCalmSince = now;
         logf("crew: %s fights who we shoot at: %s", rm.name.c_str(), guardedFight(rm.ped, target) ? "ordered" : "CRASHED (guarded)");
     }
-    Entity cur = PED::GET_CURRENT_TARGET_FOR_PED(rm.ped);
-    bool fighting = cur.valid() && cur != me && !ENTITY::IS_ENTITY_DEAD(cur);
-    Vector3 a = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), b = ENTITY::GET_ENTITY_COORDS(me, FALSE);
-    float away = std::hypot(a.x - b.x, a.y - b.y);
-    if (fighting && away < 40.0f) {
-        if (!rm.crewFight) logf("crew: %s fights (defending us or our target), %.0f m from us", rm.name.c_str(), away);
+    bool targetUp = rm.crewTarget.valid() && ENTITY::DOES_ENTITY_EXIST(rm.crewTarget) && !ENTITY::IS_ENTITY_DEAD(rm.crewTarget) &&
+                    now - rm.crewOrderedAt < 30000;
+    if (rm.crewTarget.valid() && !targetUp) {
+        logf("crew: %s: our target is %s", rm.name.c_str(), now - rm.crewOrderedAt >= 30000 ? "still up after 30 s: let go" : "down");
+        rm.crewTarget = Entity{};
+    }
+    if (targetUp && now - rm.crewOrderAt >= 3000) {
+        rm.crewOrderAt = now;
+        if (PED::GET_CURRENT_TARGET_FOR_PED(rm.ped) != rm.crewTarget) guardedFight(rm.ped, rm.crewTarget);
+    }
+    // Anyone fighting us: stop walking it and let the group defend us.
+    int threats = fightingUs(me, now);
+    if (threats > 0 && away < 40.0f) {
+        if (!rm.crewFight) {
+            TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+            logf("crew: %s defends us (%d fighting us), %.0f m from us", rm.name.c_str(), threats, away);
+        }
         rm.crewFight = true;
         rm.crewCalmSince = now;
+    }
+    Entity cur = PED::GET_CURRENT_TARGET_FOR_PED(rm.ped);
+    bool busy = cur.valid() && cur != me && !ENTITY::IS_ENTITY_DEAD(cur);
+    if (targetUp || busy) rm.crewCalmSince = now;
+    if (rm.crewFight) {
         // Unarmed in a fight: the pistol (the one gun known to give safely), in hand once it arrives.
         const std::vector<uint32_t>& ok = giveOkList();
         if (!ok.empty() && !rm.crewArmAt && !WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(ok[0]), 0, FALSE)) {
@@ -1966,13 +2000,19 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
             rm.crewArmAt = now + 2000;
             logf("crew: %s armed for the fight: %s", rm.name.c_str(), gok ? "asked" : "CRASHED (guarded)");
         }
+        if (now - rm.crewLog >= 1000) {
+            rm.crewLog = now;
+            logf("crew: %s fighting: target %s, our target %s, %d fighting us, shooting %d, %.0f m from us", rm.name.c_str(),
+                 cur.valid() ? (cur == rm.crewTarget ? "OURS" : "other") : "none", targetUp ? "up" : "-", threats,
+                 (int)PED::IS_PED_SHOOTING(rm.ped), away);
+        }
     }
     if (rm.crewArmAt && now >= rm.crewArmAt) {
         rm.crewArmAt = 0;
         const std::vector<uint32_t>& ok = giveOkList();
         if (!ok.empty() && WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(ok[0]), 0, FALSE)) guardedSetWeapon(rm.ped, ok[0]);
     }
-    if (rm.crewFight && (away >= 40.0f || (!fighting && now - rm.crewCalmSince > 1500))) {
+    if (rm.crewFight && (away >= 40.0f || (!targetUp && threats == 0 && now - rm.crewCalmSince > 3000))) {
         rm.crewFight = false;
         rm.crewTarget = Entity{};
         if (away >= 40.0f) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
