@@ -100,6 +100,7 @@ struct Settings {
     bool record = false;                     // record=1: our state at 20 Hz into vimp-rec-<name>.csv
     int jumpMode = 5;                        // jump_mode=5 (follow the sender's height: 3 of 3 in game), test, or 0..5
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
+    int aimWay = -1;                         // aim_way: 0, 1 or 2 (see guardedAimAt); test (-1, for now): each in turn
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
     bool shotFx = true;                      // shot_fx=0: another player's shots are not shown
     bool aimPose = true;                     // aim_pose=0: an aiming copy keeps its gun lowered
@@ -320,6 +321,10 @@ void loadSettings() {
     g_cfg.anyMeansRange = static_cast<float>(std::atof(iniString("anymeans_range", "0").c_str()));
     g_cfg.taskCheck = std::atoi(iniString("task_check", "0").c_str());
     g_cfg.aimFace = iniString("aim_face", "1") != "0";
+    {
+        std::string aw = iniString("aim_way", "test");
+        g_cfg.aimWay = aw == "test" ? -1 : std::atoi(aw.c_str()) % 3;
+    }
     g_cfg.shotFx = iniString("shot_fx", "1") != "0";
     g_cfg.aimPose = iniString("aim_pose", "1") != "0";
     g_cfg.shotDamage = std::atoi(iniString("shot_damage", "0").c_str());
@@ -474,6 +479,8 @@ struct Remote {
     uint64_t weaponHandAt = 0; // a weapon given: put it in hand again then (the give is async)
     uint64_t weaponGiven = 0;  // the gun given (the pistol for one not known to give safely)
     uint64_t weaponCheckAt = 0; // a gun put in hand without a give: whether it holds it, then
+    int aimWay = 0;             // the aim order's way (aim_way)
+    uint64_t aimMeasureAt = 0;  // the last "aim measure" line
     uint64_t weaponChecked = 0; // the gun that check was for
     int16_t health = 0;
     bool dead = false, haveHealth = false;
@@ -1827,6 +1834,7 @@ const char* kJumpWays[kJumpWayCount] = {"TASK_JUMP(ped,0)", "TASK_JUMP(ped,1)", 
                                         "_TASK_JUMP_2 ahead, run kept", "TASK_JUMP(ped,1), run kept"};
 struct JumpStats { int tried = 0, jumped = 0, anim = 0; } g_jumps[kJumpWayCount];
 uint32_t g_jumpTurn = 0;
+uint32_t g_aimTurn = 0;
 
 void doJump(Ped ped, int way, const Pose& p) {
     if (way == 4) {
@@ -2022,10 +2030,15 @@ bool guardedRegroup(Ped p, Ped me) {
 // Aim, standing where the sender stands: the walk-while-aiming task to the sender's spot. Not firing (p5 0): with
 // p5 1 the crew lab's bots fired (2026-12-10). To its own spot, renewed every 2 s, the copy crept 4 m toward the
 // aim point in 6 s (2026-12-11).
-bool guardedAimAt(Ped p, const float stand[3], const float at[3]) {
+// The copy at its spot already, the order may end at once and the gun stay down ("still not raising her arm",
+// 2026-12-11), so aim_way tries: 0 as above; 1 firing on (p5 1, which aimed and fired in the crew lab) with the
+// shoot rate 0; 2 speed and arrival radius 0. aim_way=test: a way per aim, in turn ("aim measure" lines say how
+// high the right hand is).
+bool guardedAimAt(Ped p, const float stand[3], const float at[3], int way) {
     __try {
-        TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(p, vec(stand[0], stand[1], stand[2]), vec(at[0], at[1], at[2]), 1.0f, 0.5f, 0, 0, 0,
-                                                     Entity{});
+        if (way == 1) PED::SET_PED_SHOOT_RATE(p, 0);
+        TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(p, vec(stand[0], stand[1], stand[2]), vec(at[0], at[1], at[2]), way == 2 ? 0.0f : 1.0f,
+                                                     way == 2 ? 0.0f : 0.5f, way == 1 ? 1 : 0, 0, 0, Entity{});
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -2631,13 +2644,29 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         if (want) {
             float moved = std::hypot(rm.aimAt[0] - rm.aimTaskAt[0], rm.aimAt[1] - rm.aimTaskAt[1]);
             if (!rm.aimTasked || o.stand || moved > 0.5f || now - rm.aimTaskWhen > 2000) {
-                bool ok = guardedAimAt(rm.ped, p.pos, rm.aimAt);
+                if (!rm.aimTasked) rm.aimWay = g_cfg.aimWay >= 0 ? g_cfg.aimWay : static_cast<int>(g_aimTurn++ % 3);
+                bool ok = guardedAimAt(rm.ped, p.pos, rm.aimAt, rm.aimWay);
                 if (!rm.aimTasked && rm.aimLogged++ < 5)
-                    logf("player %u (%s): aims at %.1f %.1f %.1f (pose): %s", id, rm.name.c_str(), rm.aimAt[0], rm.aimAt[1],
-                         rm.aimAt[2], ok ? "ordered" : "CRASHED (guarded)");
+                    logf("player %u (%s): aims at %.1f %.1f %.1f (pose, way %d): %s", id, rm.name.c_str(), rm.aimAt[0], rm.aimAt[1],
+                         rm.aimAt[2], rm.aimWay, ok ? "ordered" : "CRASHED (guarded)");
                 rm.aimTasked = true;
                 std::memcpy(rm.aimTaskAt, rm.aimAt, sizeof rm.aimTaskAt);
                 rm.aimTaskWhen = now;
+            }
+            // How high the right hand is (SKEL_R_Hand 57005, under the head SKEL_Head 31086): a gun aimed is held
+            // near shoulder height, a lowered one near the hip. Once a second.
+            if (now - rm.aimMeasureAt >= 1000) {
+                rm.aimMeasureAt = now;
+                Vector3 hand = PED::GET_PED_BONE_COORDS(rm.ped, 57005, Vector3{});
+                Vector3 head = PED::GET_PED_BONE_COORDS(rm.ped, 31086, Vector3{});
+                Vector3 root = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+                float hd = ENTITY::GET_ENTITY_HEADING(rm.ped);
+                float fwd = (hand.x - root.x) * -std::sin(hd) + (hand.y - root.y) * std::cos(hd);
+                float want = std::atan2(-(rm.aimAt[0] - root.x), rm.aimAt[1] - root.y);
+                float off = std::fmod(std::fabs(hd - want) * 57.29578f + 720.0f, 360.0f);
+                if (off > 180.0f) off = 360.0f - off;
+                logf("aim measure: player %u way %d: right hand %.2f m under the head, %.2f m ahead; facing %.0f deg off the aim; "
+                     "holds 0x%llX", id, rm.aimWay, head.z - hand.z, fwd, off, (unsigned long long)currentWeapon(rm.ped));
             }
             // The order must not fire by itself (the shots are the sender's, shown by shot_fx).
             if (PED::IS_PED_SHOOTING(rm.ped) && rm.aimSelfShots++ < 5)
@@ -2889,6 +2918,44 @@ void carStep(Ped me) {
     logf("car command: 0x%016llX made in %llu ms, we drive it", (unsigned long long)model, (unsigned long long)(nowMs() - t0));
 }
 
+// "/ride" (or "ride"): into a free passenger seat of the nearest car of another player's, within 12 m (VI's way of
+// getting in beside a driver is not known; the car test, 2026-12-11).
+bool g_rideAsk = false;
+bool rideCommand(const std::string& line) {
+    if (line != "/ride" && line != "ride") return false;
+    g_rideAsk = true;
+    return true;
+}
+void rideStep(Ped me) {
+    if (!g_rideAsk) return;
+    g_rideAsk = false;
+    if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) {
+        ui::notice("/ride", "get out of this one first", kit::kDanger);
+        return;
+    }
+    Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    Vehicle best{};
+    float bestD = 12.0f;
+    for (auto& [net, rm] : g_remotes) {
+        if (rm.kind != ENTITY_VEHICLE || !rm.spawned || net >= 0xFF00) continue;
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+        float d = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
+        if (d < bestD) { bestD = d; best = rm.ped; }
+    }
+    if (!best.valid()) {
+        ui::notice("/ride", "no car of another player's within 12 m", kit::kDanger);
+        return;
+    }
+    for (int seat = 0; seat < 4; ++seat) {
+        if (pedInSeat(best, seat).valid()) continue;
+        vh::invoke<void>(0x61E3F9C208A4F29Dull, me, best, seat);  // SET_PED_INTO_VEHICLE
+        logf("ride: into seat %d of a car %.1f m away", seat, bestD);
+        ui::notice("/ride", "in beside the driver", kit::kAqua);
+        return;
+    }
+    ui::notice("/ride", "no free seat in that car", kit::kDanger);
+}
+
 // ---- ents: what this game makes of the others' entities ---------------------------------------------------
 // "ents" (or "/ents") in the chat: one line per remote player and car in the chat and the log, and marks in the
 // world over each (its id, kind and state, where its pose says it is, drawn even when the game draws nothing
@@ -3069,7 +3136,7 @@ void goTo(const std::vector<uint8_t>& b) {
 
 // A line we typed, to the server (KIND_CHAT); it comes back to us with everyone else's copy.
 void ui::sendChat(const std::string& line) {
-    if (carCommand(line)) return;  // ours, not the server's
+    if (carCommand(line) || rideCommand(line)) return;  // ours, not the server's
     if (entsCommand(line) || markCommand(line)) return;
     sendBlob(8, std::vector<uint8_t>(line.begin(), line.end()));
     logf("chat: sent %zu bytes", line.size());
@@ -4744,6 +4811,7 @@ void tickBody() {
     freeroam::step(me, now);
     population::step(me, now);
     carStep(me);
+    rideStep(me);
     pedLab(me, now);
     weaponLab(me, now);
     taskSweep(now);

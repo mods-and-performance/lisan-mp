@@ -55,6 +55,10 @@ struct Cfg {
     /// aims and shoots, gets hurt, dies and respawns, takes a car of its own and drives it, gets out and leaves the
     /// car, chats, then leaves (a goodbye, or every other time no word at all: a lost connection) and comes back.
     tour: bool,
+    /// --chauffeur: the car test. Records the first real player's drive (in a car of their own, 15 s or more, until
+    /// they get out), brings a car to where that drive started, waits for them to sit beside it, then drives
+    /// their route: real roads, so no walls in the way.
+    chauffeur: bool,
     /// --watch: print what this bot sees of the others (who appears and goes, every node change, every event).
     watch: bool,
     /// --lag ms [--loss percent]: what this bot sends goes that much later (give or take a third), some of it lost.
@@ -98,6 +102,7 @@ fn cfg() -> Cfg {
         events: Vec::new(),
         crew: false,
         tour: false,
+        chauffeur: false,
         watch: false,
         lag: 0,
         loss: 0,
@@ -106,6 +111,10 @@ fn cfg() -> Cfg {
     while let Some(k) = a.next() {
         if k == "--tour" {
             c.tour = true;
+            continue;
+        }
+        if k == "--chauffeur" {
+            c.chauffeur = true;
             continue;
         }
         if k == "--watch" {
@@ -208,6 +217,7 @@ struct Bot {
     crew_pos: Option<[f32; 3]>,
     crew_seat: (u16, i8),
     tour: Tour,
+    ch: Chauffeur,
     /// --watch: what this bot has seen of each entity (its kind, node -> version), and when it last listed them.
     seen: BTreeMap<u16, (u8, BTreeMap<u8, u16>)>,
     watch_listed: u64,
@@ -233,6 +243,148 @@ struct Tour {
     said: bool,
     /// Away until then (ms): back with a new socket and a new hello, as a restarted game would be.
     away_until: Option<u64>,
+}
+
+/// --chauffeur: where the car test is.
+#[derive(Default)]
+struct Chauffeur {
+    /// 0 records the player's drive, 1 takes a car, 2 waits for the player in it, 3 drives the route, 4 parked.
+    state: u8,
+    human: Option<u16>,
+    stand: Option<[f32; 3]>,
+    route: Vec<(u64, Pose)>,
+    rec_from: Option<u64>,
+    car_net: Option<u16>,
+    claimed: bool,
+    in_since: Option<u64>,
+    out_since: Option<u64>,
+    drive_from: u64,
+    told: u8,
+}
+
+/// The car test, a step: see `Cfg::chauffeur`. Rosa's and the car's poses go out every step.
+fn chauffeur_step(b: &mut Bot, id: u16, c: &Cfg, now: u64) {
+    let s = now as f32 / 1000.0;
+    let name_of = |cl: &Client, n: u16| cl.remotes.get(&n).and_then(|r| r.nodes.get(&NODE_IDENTITY)).map(|x| String::from_utf8_lossy(&x.1).into_owned());
+    if b.ch.human.is_none() {
+        let human = b.cl.remotes.iter().find(|(&n, r)| {
+            r.kind == ENTITY_PLAYER
+                && !r.timeline.is_empty()
+                && name_of(&b.cl, n).is_some_and(|x| !x.starts_with(&c.prefix) && !c.names.contains(&x))
+        });
+        if let Some((&n, r)) = human {
+            let p = r.timeline.at(r.timeline.last_t().unwrap()).unwrap();
+            b.ch.human = Some(n);
+            b.ch.stand = Some([p.pos[0] + 3.0, p.pos[1], p.pos[2]]);
+            println!("{s:7.1} chauffeur: {} (net {n}); drive a loop of 15 s or more in a car of your own, then get out", name_of(&b.cl, n).unwrap());
+            b.cl.send_blob(blob::KIND_CHAT, b"Car test: drive a loop in a car of your own (15 s or more), stop and get out. Then my car comes to where you started.");
+        }
+    }
+    let Some(h) = b.ch.human else {
+        return;
+    };
+    let latest = b.cl.remotes.get(&h).and_then(|r| r.timeline.last_t().and_then(|t| r.timeline.at(t)));
+    // Which car, which seat the player says they sit in.
+    let seat = b.cl.remotes.get(&h).and_then(|r| r.nodes.get(&NODE_VEHICLE)).and_then(|x| read_vehicle(&x.1));
+    let still = |p: [f32; 3], heading: f32, flags: u8| Pose { pos: p, heading, vel: [0.0; 3], flags, rot: [0.0; 2] };
+    match b.ch.state {
+        0 => {
+            if let Some(p) = latest {
+                if p.flags & F_VEHICLE != 0 {
+                    let from = *b.ch.rec_from.get_or_insert_with(|| {
+                        println!("{s:7.1} chauffeur: recording the drive");
+                        now
+                    });
+                    if b.ch.route.last().map_or(true, |(t, _)| now - from - t >= 50) {
+                        b.ch.route.push((now - from, p));
+                    }
+                } else if b.ch.rec_from.is_some() {
+                    let len = b.ch.route.last().map_or(0, |(t, _)| *t);
+                    if len >= 15_000 {
+                        println!("{s:7.1} chauffeur: route of {:.0} s, {} poses: taking a car", len as f32 / 1000.0, b.ch.route.len());
+                        b.ch.state = 1;
+                    } else {
+                        println!("{s:7.1} chauffeur: that drive was {:.0} s, too short: again", len as f32 / 1000.0);
+                        b.cl.send_blob(blob::KIND_CHAT, b"That drive was too short (15 s or more, please): drive again.");
+                        b.ch.route.clear();
+                    }
+                    b.ch.rec_from = None;
+                }
+            }
+            let st = b.ch.stand.unwrap();
+            b.cl.send_move(id, still(st, 0.0, 0), now);
+        }
+        1 | 2 | 3 | 4 => {
+            let (_, p0) = b.ch.route[0];
+            if !b.ch.claimed {
+                b.ch.claimed = true;
+                b.cl.claim(1, ENTITY_VEHICLE);
+            }
+            let Some(net) = b.cl.mine.get(&1).copied() else {
+                b.cl.send_move(id, still(b.ch.stand.unwrap(), 0.0, 0), now);
+                return;
+            };
+            if b.ch.car_net.is_none() {
+                b.ch.car_net = Some(net);
+                b.cl.set_node(net, NODE_APPEARANCE, appearance(CAR_MODEL, 0));
+                b.cl.set_node(id, NODE_VEHICLE, vehicle(net, -1));
+                b.cl.event(id, EVENT_ENTER_VEHICLE, vehicle(net, -1), now);
+                println!("{s:7.1} chauffeur: car {net} at the start of the route; waiting for the player in it");
+                b.cl.send_blob(blob::KIND_CHAT, b"My car is where your drive started. Stand next to it and type /ride to sit beside me.");
+                b.ch.state = 2;
+            }
+            let beside = seat.is_some_and(|(n, st)| n == net && st >= 0);
+            let pose = match b.ch.state {
+                2 => {
+                    if beside {
+                        let since = *b.ch.in_since.get_or_insert(now);
+                        if now - since >= 3000 {
+                            println!("{s:7.1} chauffeur: the player sits beside us: driving the route");
+                            b.cl.send_blob(blob::KIND_CHAT, b"Off we go: your route.");
+                            b.ch.state = 3;
+                            b.ch.drive_from = now;
+                            b.ch.out_since = None;
+                        }
+                    } else {
+                        b.ch.in_since = None;
+                    }
+                    still(p0.pos, p0.heading, F_VEHICLE)
+                }
+                3 => {
+                    let t = now - b.ch.drive_from;
+                    let len = b.ch.route.last().unwrap().0;
+                    let i = b.ch.route.partition_point(|(rt, _)| *rt <= t).saturating_sub(1);
+                    let mut q = b.ch.route[i].1;
+                    q.flags = F_VEHICLE;
+                    if !beside {
+                        let out = *b.ch.out_since.get_or_insert(now);
+                        if now - out >= 2000 {
+                            println!("{s:7.1} chauffeur: the player got out: parked");
+                            b.ch.state = 4;
+                        }
+                    } else {
+                        b.ch.out_since = None;
+                    }
+                    if t > len {
+                        println!("{s:7.1} chauffeur: end of the route: parked");
+                        b.cl.send_blob(blob::KIND_CHAT, b"End of your route. That was the car test.");
+                        b.ch.state = 4;
+                    }
+                    b.ch.told = 0;
+                    q
+                }
+                _ => {
+                    let t = (now - b.ch.drive_from).min(b.ch.route.last().unwrap().0);
+                    let i = b.ch.route.partition_point(|(rt, _)| *rt <= t).saturating_sub(1);
+                    let q = b.ch.route[i].1;
+                    still(q.pos, q.heading, F_VEHICLE)
+                }
+            };
+            b.cl.send_move(net, pose, now);
+            b.cl.send_move(id, pose, now);
+        }
+        _ => {}
+    }
 }
 
 fn new_sock() -> UdpSocket {
@@ -525,6 +677,7 @@ fn main() {
                 crew_pos: None,
                 crew_seat: (0, 0),
                 tour: Tour::default(),
+                ch: Chauffeur::default(),
                 seen: BTreeMap::new(),
                 watch_listed: 0,
                 queue: Vec::new(),
@@ -703,6 +856,8 @@ fn main() {
                     q.pos[1] += c.offset[1];
                     b.cl.send_move(id, q, now);
                 }
+            } else if c.chauffeur {
+                chauffeur_step(b, id, &c, now);
             } else if c.tour {
                 if center.is_none() {
                     // 3 m east of the first player who is not a bot.
