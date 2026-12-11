@@ -14,7 +14,8 @@ sleep 1
 unset LAUNCH_ENV
 powershell -NoProfile -ExecutionPolicy Bypass -File "$B/launch.ps1" > /dev/null 2>&1 &
 # Freezes and crashes leave a snapshot (larp-watch/snapshots).
-powershell -NoProfile -ExecutionPolicy Bypass -File /c/Users/jorda/Documents/Codex/2026-12-03/im/larp-watch/larp-watch.ps1 > /dev/null 2>&1 &
+# Detached: a background job of this script was killed with it, before it noted the game's end.
+powershell -NoProfile -Command "Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\Users\jorda\Documents\Codex\2026-12-03\im\larp-watch\larp-watch.ps1'"
 until tasklist | grep -qi larp.exe; do sleep 2; done
 echo "game running"
 while tasklist | grep -qi larp.exe; do sleep 5; done
