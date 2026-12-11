@@ -100,7 +100,8 @@ struct Settings {
     bool record = false;                     // record=1: our state at 20 Hz into vimp-rec-<name>.csv
     int jumpMode = 5;                        // jump_mode=5 (follow the sender's height: 3 of 3 in game), test, or 0..5
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
-    bool noJack = true;                      // no_jack=0: the game's own way (a friend driving is pulled out)
+    int noJack = 2;                          // no_jack: 0 the game's own way (a friend driving is pulled out); 1 doors
+                                             // locked + put beside; 2 the game's own ped flags (GTA V's numbering)
     int aimWay = 0;                          // aim_way: 0-3 (see guardedAimAt; none raised the gun, 3 walked off 9 m); test (-1): 2 and 3
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
     bool shotFx = true;                      // shot_fx=0: another player's shots are not shown
@@ -323,7 +324,7 @@ void loadSettings() {
     g_cfg.taskCheck = std::atoi(iniString("task_check", "0").c_str());
     g_cfg.aimFace = iniString("aim_face", "1") != "0";
     {
-        g_cfg.noJack = iniString("no_jack", "1") != "0";
+        g_cfg.noJack = std::clamp(std::atoi(iniString("no_jack", "2").c_str()), 0, 2);
         std::string aw = iniString("aim_way", "0");
         g_cfg.aimWay = aw == "test" ? -1 : std::atoi(aw.c_str()) % 4;
     }
@@ -1411,7 +1412,20 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             if (pr.kind == ENTITY_PLAYER && pr.spawned && pr.ped == drv) friendDrives = true;
         Ped meNow = PLAYER::PLAYER_PED_ID();
         bool weIn = vh::invoke<Entity>(0xE5D157829F6B52FEull, meNow, FALSE) == rm.ped && PED::IS_PED_IN_ANY_VEHICLE(meNow, FALSE, FALSE, FALSE);
-        int lock = g_cfg.noJack && friendDrives && !weIn ? 2 : 1;
+        int lock = g_cfg.noJack == 1 && friendDrives && !weIn ? 2 : 1;
+        // no_jack=2: the driver copy told the game not to be dragged out and to let a friend in beside it. GTA V's
+        // numbers (citizenfx natives, SetPedConfigFlag.md): 26 DontDragMeOutCar, 255 AIDriverAllowFriendlyPassenger-
+        // SeatEntry, 398 PlayersDontDragMeOutOfCar. Read back once each, to see they took.
+        if (g_cfg.noJack == 2 && friendDrives) {
+            static int told = 0;
+            for (int f : {26, 255, 398}) {
+                PED::SET_PED_CONFIG_FLAG(drv, f, TRUE);
+                if (told < 6) {
+                    ++told;
+                    logf("no jack flags: driver copy flag %d set, reads %d", f, PED::GET_PED_CONFIG_FLAG(drv, f) ? 1 : 0);
+                }
+            }
+        }
         if (lock != rm.doorLock) {
             rm.doorLock = lock;
             VEHICLE::SET_VEHICLE_DOORS_LOCKED(rm.ped, lock);
@@ -3009,6 +3023,34 @@ bool guardedEnterSeat(Ped me, Vehicle v, int seat) {
 int g_noJackDiag = 0;
 void noJackStep(Ped me, uint64_t now) {
     if (!g_cfg.noJack) return;
+    if (g_cfg.noJack == 2) {
+        // Ourselves (GTA V numbers): 342 NotAllowedToJackAnyPlayers, 184 PreventAutoShuffleToDriversSeat, 159
+        // PlayerPreferFrontSeatMP. Every 2 s (a respawn makes a new ped). The game picks the seat; we move no one.
+        static uint64_t at = 0;
+        static int told = 0;
+        if (now - at > 2000) {
+            at = now;
+            for (int f : {342, 184, 159}) {
+                PED::SET_PED_CONFIG_FLAG(me, f, TRUE);
+                if (told < 3) {
+                    ++told;
+                    logf("no jack flags: our flag %d set, reads %d", f, PED::GET_PED_CONFIG_FLAG(me, f) ? 1 : 0);
+                }
+            }
+        }
+        // What the game does when we press enter, for the log: the first 40 changes.
+        static int last = 99, n = 0;
+        bool entering = PED::IS_PED_GETTING_INTO_A_VEHICLE(me) || PED::IS_PED_JACKING(me);
+        int st = !entering ? 99 : PED::IS_PED_JACKING(me) ? 100 + PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me)
+                                                           : PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me);
+        if (st != last && n < 40) {
+            ++n;
+            if (st == 99) logf("no jack flags: not getting in");
+            else logf("no jack flags: getting in at seat %d%s", st >= 50 ? st - 100 : st, st >= 50 ? ", jacking" : "");
+        }
+        last = st;
+        return;
+    }
     // Already in: in the driver's seat of a car a friend drives (their node says seat -1), moved beside them at once
     // and the seat theirs again (the entering checks below missed the first jack, 2026-12-11 10:46; and the copy
     // put back in its seat fought ours: "glitchy").
