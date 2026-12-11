@@ -483,6 +483,7 @@ struct Remote {
     uint64_t weaponCheckAt = 0; // a gun put in hand without a give: whether it holds it, then
     int aimWay = 0;             // the aim order's way (aim_way)
     uint64_t engineAt = 0;      // a car: when its engine was last turned on
+    int doorLock = 0;           // a car: the door lock last set (1 open, 2 locked)
     uint64_t aimMeasureAt = 0;  // the last "aim measure" line
     uint64_t weaponChecked = 0; // the gun that check was for
     int16_t health = 0;
@@ -1379,7 +1380,10 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         float own = rm.carPrevT && now > rm.carPrevT ? (cur.z - rm.carPrevZ) * 1000.f / static_cast<float>(now - rm.carPrevT) : 0.f;
         // Near: its own vertical speed, the game's gravity and wheels do the rest (a gravity step of our own on top
         // held it pressed into its springs: "the car is in the ground a tad", 2026-12-11).
-        vz = std::fabs(dz) > 1.0f ? p.vel[2] + dz * pull : own;
+        // Near: the pose's height too, pulled to like across. Left to its own physics it sat 0.15 m low (0.30-0.36 m
+        // above the ground against 0.47 for the same model driven here, 11:15), "dipping into the ground".
+        vz = std::fabs(dz) > 1.0f ? p.vel[2] + dz * pull : std::clamp(p.vel[2] + dz * pull, -3.0f, 3.0f);
+        (void)own;
     }
     vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(vx, vy, vz));  // SET_ENTITY_VELOCITY
     rm.carPrevZ = cur.z;
@@ -1395,9 +1399,23 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     if (agl > cs.aglMax) cs.aglMax = agl;
     cs.poseAglSum += agl + dz;  // the pose's height above our ground here (near enough over a metre or two)
     // A car someone drives: its engine on (moved by velocity, it stayed off: no engine sound, no radio, 11:12).
-    if (pedInSeat(rm.ped, -1).valid() && now - rm.engineAt > 2000) {
+    if (now - rm.engineAt > 2000) {
         rm.engineAt = now;
-        VEHICLE::SET_VEHICLE_ENGINE_ON(rm.ped, TRUE, TRUE, FALSE);
+        Entity drv = pedInSeat(rm.ped, -1);
+        if (drv.valid()) VEHICLE::SET_VEHICLE_ENGINE_ON(rm.ped, TRUE, TRUE, FALSE);
+        // Doors locked while a friend drives it and we are not in it: the enter button then pulls no one out (taking
+        // the seat back after the game's pull-out still showed it: "still jacked", 11:16); noJackStep puts us beside
+        // them when we try the locked door.
+        bool friendDrives = false;
+        for (auto& [pn, pr] : g_remotes)
+            if (pr.kind == ENTITY_PLAYER && pr.spawned && pr.ped == drv) friendDrives = true;
+        Ped meNow = PLAYER::PLAYER_PED_ID();
+        bool weIn = vh::invoke<Entity>(0xE5D157829F6B52FEull, meNow, FALSE) == rm.ped && PED::IS_PED_IN_ANY_VEHICLE(meNow, FALSE, FALSE, FALSE);
+        int lock = g_cfg.noJack && friendDrives && !weIn ? 2 : 1;
+        if (lock != rm.doorLock) {
+            rm.doorLock = lock;
+            VEHICLE::SET_VEHICLE_DOORS_LOCKED(rm.ped, lock);
+        }
     }
     cs.speedSum += std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
     if (!rm.carSince) rm.carSince = now;
@@ -3027,8 +3045,9 @@ void noJackStep(Ped me, uint64_t now) {
         }
     }
     if (now - g_noJackAt < 1500) return;
+    bool locked = PED::IS_PED_TRYING_TO_ENTER_A_LOCKED_VEHICLE(me);
     bool entering = PED::IS_PED_GETTING_INTO_A_VEHICLE(me) || PED::IS_PED_JACKING(me);
-    if (!entering || PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me) != -1) return;
+    if (!locked && (!entering || PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me) != -1)) return;
     // Which car: GET_VEHICLE_PED_IS_USING says none while getting in (no jack diag, 10:56), so the nearest car within
     // 6 m that a friend drives.
     Vehicle v{};

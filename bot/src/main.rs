@@ -308,6 +308,13 @@ fn chauffeur_step(b: &mut Bot, id: u16, c: &Cfg, now: u64) {
                         println!("{s:7.1} chauffeur: recording the drive");
                         now
                     });
+                    // The car's own pose when we have it (the seated player's sat 0.2 m below the car's: Rosa's
+                    // copy was put that low).
+                    let car = seat
+                        .filter(|(n, _)| *n != 0)
+                        .and_then(|(n, _)| b.cl.remotes.get(&n))
+                        .and_then(|r| r.timeline.last_t().and_then(|t| r.timeline.at(t)));
+                    let p = car.unwrap_or(p);
                     if b.ch.route.last().map_or(true, |(t, _)| now - from - t >= 50) {
                         b.ch.route.push((now - from, p));
                     }
