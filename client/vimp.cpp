@@ -100,7 +100,8 @@ struct Settings {
     bool record = false;                     // record=1: our state at 20 Hz into vimp-rec-<name>.csv
     int jumpMode = 5;                        // jump_mode=5 (follow the sender's height: 3 of 3 in game), test, or 0..5
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
-    int aimWay = -1;                         // aim_way: 0, 1 or 2 (see guardedAimAt); test (-1, for now): each in turn
+    bool noJack = true;                      // no_jack=0: the game's own way (a friend driving is pulled out)
+    int aimWay = 3;                          // aim_way: 0-3 (see guardedAimAt); test (-1): 2 and 3 in turn
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
     bool shotFx = true;                      // shot_fx=0: another player's shots are not shown
     bool aimPose = true;                     // aim_pose=0: an aiming copy keeps its gun lowered
@@ -322,8 +323,9 @@ void loadSettings() {
     g_cfg.taskCheck = std::atoi(iniString("task_check", "0").c_str());
     g_cfg.aimFace = iniString("aim_face", "1") != "0";
     {
-        std::string aw = iniString("aim_way", "test");
-        g_cfg.aimWay = aw == "test" ? -1 : std::atoi(aw.c_str()) % 3;
+        g_cfg.noJack = iniString("no_jack", "1") != "0";
+        std::string aw = iniString("aim_way", "3");
+        g_cfg.aimWay = aw == "test" ? -1 : std::atoi(aw.c_str()) % 4;
     }
     g_cfg.shotFx = iniString("shot_fx", "1") != "0";
     g_cfg.aimPose = iniString("aim_pose", "1") != "0";
@@ -2032,13 +2034,18 @@ bool guardedRegroup(Ped p, Ped me) {
 // aim point in 6 s (2026-12-11).
 // The copy at its spot already, the order may end at once and the gun stay down ("still not raising her arm",
 // 2026-12-11), so aim_way tries: 0 as above; 1 firing on (p5 1, which aimed and fired in the crew lab) with the
-// shoot rate 0; 2 speed and arrival radius 0. aim_way=test: a way per aim, in turn ("aim measure" lines say how
-// high the right hand is).
+// shoot rate 0; 2 speed and arrival radius 0. None raised the gun in game (2026-12-11, 10:32-10:35). 3: to a spot
+// 40 m past the aim point at speed 0, so the order never arrives (the default now). aim_way=test: 2 and 3 in turn.
 bool guardedAimAt(Ped p, const float stand[3], const float at[3], int way) {
     __try {
         if (way == 1) PED::SET_PED_SHOOT_RATE(p, 0);
-        TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(p, vec(stand[0], stand[1], stand[2]), vec(at[0], at[1], at[2]), way == 2 ? 0.0f : 1.0f,
-                                                     way == 2 ? 0.0f : 0.5f, way == 1 ? 1 : 0, 0, 0, Entity{});
+        Vector3 go = vec(stand[0], stand[1], stand[2]);
+        if (way == 3) {
+            float dx = at[0] - stand[0], dy = at[1] - stand[1], d = std::sqrt(dx * dx + dy * dy);
+            if (d > 0.1f) go = vec(stand[0] + dx / d * (d + 40.0f), stand[1] + dy / d * (d + 40.0f), at[2]);
+        }
+        TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(p, go, vec(at[0], at[1], at[2]), way >= 2 ? 0.0f : 1.0f, way == 2 ? 0.0f : 0.5f,
+                                                     way == 1 ? 1 : 0, 0, 0, Entity{});
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -2644,7 +2651,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         if (want) {
             float moved = std::hypot(rm.aimAt[0] - rm.aimTaskAt[0], rm.aimAt[1] - rm.aimTaskAt[1]);
             if (!rm.aimTasked || o.stand || moved > 0.5f || now - rm.aimTaskWhen > 2000) {
-                if (!rm.aimTasked) rm.aimWay = g_cfg.aimWay >= 0 ? g_cfg.aimWay : static_cast<int>(g_aimTurn++ % 3);
+                if (!rm.aimTasked) rm.aimWay = g_cfg.aimWay >= 0 ? g_cfg.aimWay : static_cast<int>(2 + g_aimTurn++ % 2);
                 bool ok = guardedAimAt(rm.ped, p.pos, rm.aimAt, rm.aimWay);
                 if (!rm.aimTasked && rm.aimLogged++ < 5)
                     logf("player %u (%s): aims at %.1f %.1f %.1f (pose, way %d): %s", id, rm.name.c_str(), rm.aimAt[0], rm.aimAt[1],
@@ -2954,6 +2961,46 @@ void rideStep(Ped me) {
         return;
     }
     ui::notice("/ride", "no free seat in that car", kit::kDanger);
+}
+
+// No jacking a friend: getting into the driver's seat of a car another player drives (the game would pull them out,
+// "if he's on my team I don't want to rob him", 2026-12-11) turns into getting in beside them. Every player is a
+// friend for now. no_jack=0: off.
+uint64_t g_noJackAt = 0;
+bool guardedEnterSeat(Ped me, Vehicle v, int seat) {
+    __try {
+        TASK::TASK_ENTER_VEHICLE(me, v, 10000, seat, 1.0f, 1);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void noJackStep(Ped me, uint64_t now) {
+    if (!g_cfg.noJack || now - g_noJackAt < 1500) return;
+    bool entering = PED::IS_PED_GETTING_INTO_A_VEHICLE(me) || PED::IS_PED_JACKING(me);
+    if (!entering || PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me) != -1) return;
+    Vehicle v = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING (also the one being entered)
+    if (!v.valid()) return;
+    Entity driver = pedInSeat(v, -1);
+    if (!driver.valid()) return;
+    const Remote* who = nullptr;
+    for (auto& [net, rm] : g_remotes)
+        if (rm.kind == ENTITY_PLAYER && rm.spawned && rm.ped == driver) who = &rm;
+    if (!who) return;
+    g_noJackAt = now;
+    int seat = -2;
+    for (int s = 0; s < 4 && seat == -2; ++s)
+        if (!pedInSeat(v, s).valid()) seat = s;
+    TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+    if (seat == -2) {
+        ui::notice("car", who->name + " drives it: no free seat", kit::kDanger);
+        logf("no jack: %s drives it, no free seat: stopped", who->name.c_str());
+        return;
+    }
+    bool ok = guardedEnterSeat(me, v, seat);
+    if (!ok) vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, seat);  // SET_PED_INTO_VEHICLE
+    logf("no jack: %s drives it: in at seat %d instead (%s)", who->name.c_str(), seat, ok ? "walks in" : "put in");
+    ui::notice("car", "beside " + who->name, kit::kAqua);
 }
 
 // ---- ents: what this game makes of the others' entities ---------------------------------------------------
@@ -4812,6 +4859,7 @@ void tickBody() {
     population::step(me, now);
     carStep(me);
     rideStep(me);
+    noJackStep(me, nowMs());
     pedLab(me, now);
     weaponLab(me, now);
     taskSweep(now);
