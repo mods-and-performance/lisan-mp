@@ -219,9 +219,25 @@ VH_API BOOL spawnPed(uint64_t modelKey, Vector3 pos, float heading, Ped* out) {
     if (!token) return vhLog("%s: no ped task type in this script program", what), FALSE;
     // The game's own calls: model, position, heading, true, false, true, (unread), a per-call u64 (0 works),
     // -15793149, true, two cells {0, a managed object} (0, 0 work), type token.
-    uint64_t cells[14] = {modelKey, 0, 0, 0, 1, 0, 1, 0, 0, static_cast<uint32_t>(-15793149), 1, 0, 0, token};
+    // Cell 4 = 1 (as the mission scene's call had it) leaves the ped hidden for good: the scene shows its peds
+    // later. 0 makes it visible as soon as it is made (ped lab, 2026-12-10: 0 of 6 shown with it 1, 3 of 3 with 0).
+    uint64_t cells[14] = {modelKey, 0, 0, 0, 0, 0, 1, 0, 0, static_cast<uint32_t>(-15793149), 1, 0, 0, token};
     memcpy(&cells[1], &pos, 16);
     memcpy(&cells[3], &heading, 4);
+    nativeInit(kCreatePed);
+    for (uint64_t c : cells) nativePush64(c);
+    return finish(nativeCall()[0], out, what);
+}
+
+// Test: spawnPed with all 13 cells given (model, position, heading, flags...); the token is added here.
+VH_API BOOL spawnPedCells(const uint64_t* in13, Ped* out) {
+    const char* what = "spawnPedCells";
+    if (!out || !in13 || !ready(what)) return FALSE;
+    uint32_t token = tokenFor(kPedTask);
+    if (!token) return vhLog("%s: no ped task type in this script program", what), FALSE;
+    uint64_t cells[14];
+    memcpy(cells, in13, 13 * 8);
+    cells[13] = token;
     nativeInit(kCreatePed);
     for (uint64_t c : cells) nativePush64(c);
     return finish(nativeCall()[0], out, what);
