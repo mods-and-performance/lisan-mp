@@ -68,6 +68,9 @@ struct Settings {
     std::string carTry = "last";             // car_try: last | lastb | pool | ray | model (makes /car's first model), how the car parts get a car
     bool autotestCar = false;                // autotest_car=1: the route gets in a parked car, drives and gets out
     bool autotestBump = false;               // autotest_bump=1: the route runs into the copy over and over
+    std::string remoteModel;                 // remote_model: nearby (an ambient ped's model) or a key: every remote shown as it (test)
+    bool collisionFix = false;               // collision_fix=1: collision on and load-collision flag on remote peds (test)
+    bool floorGuard = true;                  // floor_guard=0: let a remote ped fall where our game has no floor loaded
     bool ragdoll = false;                    // ragdoll=1: remote peds may ragdoll (a crash suspect: off)
     // Vehicles between players.
     uint64_t carFallback = 0xAB8A9425D879B1C4ull;  // car_fallback: the model made when a remote's own will not load (0: none)
@@ -268,6 +271,9 @@ void loadSettings() {
     g_cfg.autotest = iniString("autotest", "0") == "1";
     g_cfg.observe = iniString("observe", "0") == "1";
     g_cfg.ragdoll = iniString("ragdoll", "0") == "1";
+    g_cfg.floorGuard = iniString("floor_guard", "1") != "0";
+    g_cfg.remoteModel = iniString("remote_model", "");
+    g_cfg.collisionFix = iniString("collision_fix", "0") == "1";
     g_cfg.carFallback = std::strtoull(iniString("car_fallback", "0xAB8A9425D879B1C4").c_str(), nullptr, 0);
     g_cfg.carClear = static_cast<float>(std::atof(iniString("car_clear", "4").c_str()));
     g_cfg.carCommand = iniString("car_command", "1") != "0";
@@ -434,6 +440,11 @@ struct Remote {
     uint16_t vehNet = 0;       // the vehicle this player is in (0: on foot), and the seat (-1 driver)
     int8_t seat = 0;
     uint64_t lastSeatTry = 0, leaving = 0;
+    int pinnedInterior = 0;    // floor guard: the interior at its pose we asked the game to keep loaded
+    bool floating = false;     // floor guard: gravity off, held at the pose's height
+    uint64_t floatSince = 0, floorOkSince = 0, lastFloatEnd = 0;
+    uint32_t floatMinMs = 4000;
+    int floatCount = 0;
     bool hiddenNoCar = false;  // in a vehicle we have no copy of: hidden, not walking in the air (seatPed)
     uint64_t weapon = 0;
     bool aiming = false;
@@ -1133,6 +1144,8 @@ void feedMirror(uint64_t now, Pose p, uint64_t model) {
 
 // ---- remote peds --------------------------------------------------------------------------------
 void deletePed(Remote& rm) {
+    if (rm.pinnedInterior) INTERIOR::UNPIN_INTERIOR(rm.pinnedInterior), rm.pinnedInterior = 0;
+    rm.floating = false;
     if (!rm.spawned) return;
     if (ENTITY::DOES_ENTITY_EXIST(rm.ped)) {
         ENTITY::SET_ENTITY_AS_MISSION_ENTITY(rm.ped, TRUE, TRUE);
@@ -1608,6 +1621,23 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
     if (!poseAt(rm, renderTime(rm, now), p)) return false;
     // Their own model (Jason, Lucia, a skin...) unless it already failed this session; then ours.
     uint64_t model = (rm.model && !badModel(rm.model)) ? rm.model : g_cfg.model;
+    bool splitTest = iniString("split_test", "0") == "1";  // split_test=1: remote_model on even ids only, collision_fix on odd
+    if (splitTest && (id & 1)) {
+    } else if (g_cfg.remoteModel == "nearby") {
+        int used = 0, valid = 0;
+        auto ms = poolModels(3, 1024, used, valid);
+        uint64_t mine = modelOf(PLAYER::PLAYER_PED_ID());
+        const PoolModel* best = nullptr;
+        for (auto& m : ms)
+            if (m.key != mine && (!best || m.count > best->count)) best = &m;
+        std::string list;
+        char b[48];
+        for (auto& m : ms) { snprintf(b, sizeof b, " %016llX x%d", (unsigned long long)m.key, m.count); list += b; }
+        logf("remote_model nearby: %d peds, models:%s", valid, list.c_str());
+        if (best) model = best->key;
+    } else if (!g_cfg.remoteModel.empty()) {
+        model = std::strtoull(g_cfg.remoteModel.c_str(), nullptr, 16);
+    }
     Ped ped;
     g_step = "making a remote player's ped (spawnPed)";
     BOOL ok = spawnPed(model, vec(p.pos[0], p.pos[1], p.pos[2]), p.heading, &ped);
@@ -1642,6 +1672,13 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
     // A created ped is not always drawn: gta6-coop had to make it visible and opaque itself.
     ENTITY::SET_ENTITY_VISIBLE(ped, TRUE);
     ENTITY::SET_ENTITY_ALPHA(ped, 255, FALSE);
+    logf("player %u (%s): at spawn coll-loaded %d coll-off %d air %d above-ground %.2f", id, rm.name.c_str(),
+         (int)ENTITY::HAS_COLLISION_LOADED_AROUND_ENTITY(ped), (int)ENTITY::GET_ENTITY_COLLISION_DISABLED(ped),
+         (int)ENTITY::IS_ENTITY_IN_AIR(ped), ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(ped, FALSE));
+    if (g_cfg.collisionFix && (!iniString("split_test", "0").compare("1") ? (id & 1) : true)) {
+        ENTITY::SET_ENTITY_COLLISION(ped, TRUE, TRUE, FALSE);
+        ENTITY::SET_ENTITY_LOAD_COLLISION_FLAG(ped, TRUE);
+    }
     Vector3 at = ENTITY::GET_ENTITY_COORDS(ped, FALSE);
     logf("player %u (%s): ped 0x%016llX created in %llu ms at %.1f %.1f %.1f (asked %.1f %.1f %.1f), visible %d", id,
          rm.name.c_str(), (unsigned long long)model, (unsigned long long)(after - now), at.x, at.y, at.z, p.pos[0], p.pos[1], p.pos[2],
@@ -1810,6 +1847,59 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     float err = std::sqrt(dx * dx + dy * dy + dz * dz);
     float speed = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
     Vector3 target = vec(p.pos[0], p.pos[1], p.pos[2]);
+    // Floor guard. Where our game has no floor loaded under a remote (an interior it has not streamed, as the store
+    // by the gas station: 2026-12-10, a bot in it fell, was placed back from 8 m and fell again every 1.2 s), the
+    // ped falls although its player walks. While the sender is on foot and not falling: keep the interior at its
+    // pose loaded, and once the ped sinks 0.8 m under its pose, gravity off and its height held at the pose's
+    // (walk orders still move it across). Back to normal when the floor is there for 1 s; a ped that sinks again
+    // soon after stays held twice as long next time (up to 60 s).
+    if (g_cfg.floorGuard) {
+        bool onFoot = !(p.flags & (F_FALL | F_JUMP | F_VEHICLE | F_SWIM));
+        int interior = INTERIOR::GET_INTERIOR_AT_COORDS(target);
+        if (interior != rm.pinnedInterior) {
+            if (rm.pinnedInterior) INTERIOR::UNPIN_INTERIOR(rm.pinnedInterior);
+            if (interior) INTERIOR::PIN_INTERIOR_IN_MEMORY(interior);
+            if (interior) logf("player %u (%s): in interior %d, asked to keep it loaded", id, rm.name.c_str(), interior);
+            rm.pinnedInterior = interior;
+        }
+        if (!onFoot) {
+            if (rm.floating) {
+                ENTITY::SET_ENTITY_HAS_GRAVITY(rm.ped, TRUE);
+                PED::SET_PED_GRAVITY(rm.ped, TRUE);
+                rm.floating = false;
+            }
+        } else {
+            if (!rm.floating && cur.z < p.pos[2] - 0.8f) {
+                if (rm.lastFloatEnd && now - rm.lastFloatEnd < 5000) rm.floatMinMs = std::min<uint32_t>(rm.floatMinMs * 2, 60000);
+                rm.floating = true;
+                rm.floatSince = now;
+                rm.floorOkSince = 0;
+                ++rm.floatCount;
+                ENTITY::SET_ENTITY_HAS_GRAVITY(rm.ped, FALSE);
+                PED::SET_PED_GRAVITY(rm.ped, FALSE);
+                logf("player %u (%s): no floor under it (%.1f m under its pose%s): held at its height for %u ms or more (%d)",
+                     id, rm.name.c_str(), p.pos[2] - cur.z, interior ? ", interior" : "", rm.floatMinMs, rm.floatCount);
+            }
+            if (rm.floating) {
+                float hag = ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(rm.ped, FALSE);
+                bool ok = ENTITY::HAS_COLLISION_LOADED_AROUND_ENTITY(rm.ped) && hag > 0.5f && hag < 1.5f &&
+                          (!interior || INTERIOR::IS_INTERIOR_READY(interior));
+                if (!ok) rm.floorOkSince = 0;
+                else if (!rm.floorOkSince) rm.floorOkSince = now;
+                if (rm.floorOkSince && now - rm.floorOkSince >= 1000 && now - rm.floatSince >= rm.floatMinMs) {
+                    ENTITY::SET_ENTITY_HAS_GRAVITY(rm.ped, TRUE);
+                    PED::SET_PED_GRAVITY(rm.ped, TRUE);
+                    rm.floating = false;
+                    rm.lastFloatEnd = now;
+                    logf("player %u (%s): floor there again after %llu ms", id, rm.name.c_str(),
+                         (unsigned long long)(now - rm.floatSince));
+                } else if (std::fabs(cur.z - p.pos[2]) > 0.05f) {
+                    ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(cur.x, cur.y, p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+                    cur.z = p.pos[2];
+                }
+            }
+        }
+    }
     if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) mirrorMeasure(rm, p, err, now);
     rm.lastErr = err;
     if (g_cfg.aheadMs > 0 && speed > 1.0f) {
@@ -3567,6 +3657,110 @@ void observeStep(Ped me, uint64_t now) {
 
 void tickBody();
 // A pass of ours over 500 ms: the game stood still for it (a copy being made waits up to 300 ticks).
+// ped_lab=1 (test): 15 s into the world, a ped and a car made 2 m up beside us, then their height, air and speed
+// every 250 ms (does the game's physics take them?), and the first 0x200 bytes of the ped, an ambient ped of the
+// same model and our own, to compare.
+struct LabState { int stage = 0; uint64_t start = 0, t = 0, last = 0; Ped ped; Vehicle car; uint64_t model = 0; };
+LabState g_lab;
+void labDump(const char* what, uintptr_t e) {
+    if (!e) { logf("lab: %s: no pointer", what); return; }
+    std::string s;
+    char b[24];
+    for (int off = 0; off < 0x200; off += 8) {
+        uint64_t v = 0;
+        if (!readU64(e + off, v)) { logf("lab: %s: unreadable at +%03X", what, off); return; }
+        snprintf(b, sizeof b, "%016llX ", (unsigned long long)v);
+        s += b;
+        if ((off & 0x38) == 0x38) { logf("lab: %s +%03X %s", what, off - 0x38, s.c_str()); s.clear(); }
+    }
+}
+void labLog(const char* what, Entity e) {
+    if (!e.valid() || !ENTITY::DOES_ENTITY_EXIST(e)) { logf("lab: %s: none", what); return; }
+    Vector3 c = ENTITY::GET_ENTITY_COORDS(e, FALSE);
+    logf("lab: %s at %.2f %.2f %.2f above %.2f air %d speed %.2f coll-off %d vis %d", what, c.x, c.y, c.z,
+         ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(e, FALSE), (int)ENTITY::IS_ENTITY_IN_AIR(e), ENTITY::GET_ENTITY_SPEED(e),
+         (int)ENTITY::GET_ENTITY_COLLISION_DISABLED(e), (int)ENTITY::IS_ENTITY_VISIBLE(e));
+}
+uintptr_t labAmbient(uint64_t model, uintptr_t not1, uintptr_t not2) {
+    for (uintptr_t e : poolEntries(3, 1024)) {
+        if (e == not1 || e == not2) continue;
+        uint64_t dyn = 0, key = 0;
+        uint32_t idx = 0;
+        if (!readU64(e + 0x20, dyn) || !dyn || !readU32(dyn + 0x5C, idx)) continue;
+        uint64_t mi = modelInfoOf(idx);
+        if (mi && readU64(mi + 0x60, key) && key == model) return e;
+    }
+    return 0;
+}
+void pedLab(Ped me, uint64_t now) {
+    static const bool on = iniString("ped_lab", "0") == "1";
+    if (!on || !me.valid()) return;
+    // Variants of the create call's cells 4, 5, 6 (flags), 8 (per-call u64), 9, 10 (flag).
+    struct V { const char* name; uint64_t c4, c5, c6, c8, c9, c10; };
+    static const uint64_t k9 = static_cast<uint32_t>(-15793149);
+    static V vs[] = {{"base", 1, 0, 1, 0, k9, 1},         {"c8rand", 1, 0, 1, 1, k9, 1},  {"f111", 1, 1, 1, 0, k9, 1},
+                     {"f000", 0, 0, 0, 0, k9, 1},         {"f001", 0, 0, 1, 0, k9, 1},    {"f100", 1, 0, 0, 0, k9, 1},
+                     {"f010", 0, 1, 0, 0, k9, 1},         {"c10off", 1, 0, 1, 0, k9, 0},  {"c9zero", 1, 0, 1, 0, 0, 1}};
+    constexpr int kN = sizeof(vs) / sizeof(vs[0]);
+    static Ped peds[kN];
+    static int made = 0;
+    LabState& L = g_lab;
+    Vector3 mp = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    using SpawnCells = BOOL (*)(const uint64_t*, Ped*);
+    static SpawnCells spawnCells = reinterpret_cast<SpawnCells>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "spawnPedCells"));
+    if (L.stage == 0) {
+        if (std::fabs(mp.x) < 1 && std::fabs(mp.y) < 1) return;
+        if (!L.start) L.start = now;
+        if (now - L.start < 15000) return;
+        int used = 0, valid = 0;
+        auto ms = poolModels(3, 1024, used, valid);
+        uint64_t mine = modelOf(me);
+        L.model = g_cfg.model;
+        int best = 0;
+        for (auto& m : ms)
+            if (m.key != mine && m.count > best) best = m.count, L.model = m.key;
+        logf("lab: start, me at %.2f %.2f %.2f, model %016llX (x%d), spawnPedCells %s", mp.x, mp.y, mp.z,
+             (unsigned long long)L.model, best, spawnCells ? "found" : "MISSING");
+        BOOL okc = spawnVehicle(g_cfg.carFallback, vec(mp.x - 6.0f, mp.y, mp.z + 0.5f), 0.0f, &L.car);
+        logf("lab: spawnVehicle %d", (int)okc);
+        L.stage = 1, L.t = now;
+        return;
+    }
+    if (L.stage == 1) {
+        if (made >= kN) { L.stage = 2, L.t = now; return; }
+        if (now - L.t < 500 || !spawnCells) { if (!spawnCells) L.stage = 2; return; }
+        V& v = vs[made];
+        uint64_t c[13] = {L.model, 0, 0, 0, v.c4, v.c5, v.c6, 0, v.c8 ? __rdtsc() : 0, v.c9, v.c10, 0, 0};
+        Vector3 at = vec(mp.x + 2.0f + 1.5f * made, mp.y + 2.0f, mp.z + 0.3f);
+        memcpy(&c[1], &at, 16);
+        BOOL ok = spawnCells(c, &peds[made]);
+        logf("lab: variant %d %s: spawn %d", made, v.name, (int)ok);
+        if (ok) ENTITY::SET_ENTITY_AS_MISSION_ENTITY(peds[made], TRUE, TRUE);
+        ++made;
+        L.t = nowMs();
+        return;
+    }
+    if (L.stage == 2) {
+        if (now - L.last >= 1000) {
+            L.last = now;
+            std::string line;
+            char b[64];
+            for (int i = 0; i < made; i++) {
+                bool ex = peds[i].valid() && ENTITY::DOES_ENTITY_EXIST(peds[i]);
+                snprintf(b, sizeof b, " %s:%s", vs[i].name, !ex ? "gone" : ENTITY::IS_ENTITY_VISIBLE(peds[i]) ? "VIS" : "hid");
+                line += b;
+            }
+            bool cv = L.car.valid() && ENTITY::IS_ENTITY_VISIBLE(L.car);
+            logf("lab: t+%llus car:%s%s", (unsigned long long)((now - L.t) / 1000), cv ? "VIS" : "hid", line.c_str());
+        }
+        if (now - L.t > 12000) {
+            for (int i = 0; i < made; i++) labLog(vs[i].name, peds[i]);
+            logf("lab: done");
+            L.stage = 3;
+        }
+    }
+}
+
 void tick() {
     uint64_t t0 = nowMs();
     g_step = "";
@@ -3582,6 +3776,7 @@ void tickBody() {
     freeroam::step(me, now);
     population::step(me, now);
     carStep(me);
+    pedLab(me, now);
     scripts::tick();
     voiceFrame(me, now, gameInFront());
 
@@ -3727,6 +3922,10 @@ void tickBody() {
                  (int)ENTITY::DOES_ENTITY_EXIST(rm.ped), (int)ENTITY::IS_ENTITY_VISIBLE(rm.ped),
                  (int)ENTITY::IS_ENTITY_ON_SCREEN(rm.ped), ENTITY::GET_ENTITY_ALPHA(rm.ped),
                  (int)ENTITY::IS_ENTITY_DEAD(rm.ped), (int)tag, sx, sy);
+            logf("diag: player %u model %016llX coll-loaded %d coll-off %d air %d above-ground %.2f", id,
+                 (unsigned long long)modelOf(rm.ped), (int)ENTITY::HAS_COLLISION_LOADED_AROUND_ENTITY(rm.ped),
+                 (int)ENTITY::GET_ENTITY_COLLISION_DISABLED(rm.ped), (int)ENTITY::IS_ENTITY_IN_AIR(rm.ped),
+                 ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(rm.ped, FALSE));
         }
     }
 
