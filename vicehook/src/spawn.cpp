@@ -6,7 +6,9 @@
 #include <windows.h>
 #include <intrin.h>
 
+#include <array>
 #include <cstring>
+#include <map>
 
 #include "core.h"
 #include "../sdk/inc/main.h"
@@ -257,4 +259,35 @@ VH_API BOOL spawnVehicle(uint64_t modelKey, Vector3 pos, float heading, Vehicle*
     nativeInit(kCreateVehicle);
     for (uint64_t c : cells) nativePush64(c);
     return finish(nativeCall()[0], out, what);
+}
+
+// Other async natives (VI_GIVE_ITEM_TO_PED_ASYNC) return a task the same way, and it must be held the same way: a
+// give left unheld was reclaimed while still running and took the game down a moment later (read 0x30008 through
+// the freed task, VI:MP 2026-12-10). holdTask pins one; taskStatus reads its status byte (3 running, 5 done, -1
+// when it cannot be read); releaseTask lets it go, which must wait until it is done (as finish() does).
+namespace {
+std::map<uint32_t, std::array<uint64_t, 4>> g_held;
+}
+VH_API BOOL holdTask(uint64_t task, uint32_t* handle) {
+    if (!handle) return FALSE;
+    *handle = 0;
+    uint64_t holder[4] = {};
+    if (!readable(task, 0x40) || engineCall(kPinRva, holder, reinterpret_cast<void*>(task)) || !static_cast<uint32_t>(holder[0]))
+        return FALSE;
+    uint32_t h = static_cast<uint32_t>(holder[0]);
+    memcpy(g_held[h].data(), holder, sizeof(holder));
+    *handle = h;
+    return TRUE;
+}
+VH_API int taskStatus(uint32_t handle) {
+    uint64_t at = resolveStrong(handle), q[3] = {};
+    if (!at || !rd(at, q, sizeof(q))) return -1;
+    return static_cast<int>((q[2] >> 16) & 0xFF);
+}
+VH_API BOOL releaseTask(uint32_t handle) {
+    auto f = g_held.find(handle);
+    if (f == g_held.end()) return FALSE;
+    engineCall(kUnpinRva, f->second.data(), nullptr);
+    g_held.erase(f);
+    return TRUE;
 }

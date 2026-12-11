@@ -1613,6 +1613,7 @@ void bb(uint16_t id, const char* what, const float* at = nullptr, float extra = 
 }
 
 uint64_t guardedGive(Ped ped, const uint64_t c[8], bool& ok);
+uint64_t giveHeld(Ped ped, const uint64_t c[8], bool& ok);
     // Only guns a give is known to work for (give_ok, hex, comma separated; the pistol by default). Another gun's
     // give took the game down half a second later (0x5DD5E66D, 21:50; 0x6B992EEE, 21:19): a ped with another gun
     // gets the pistol instead, so it still draws one.
@@ -1666,7 +1667,7 @@ void applyWeapon(uint16_t id, Remote& rm) {
     if (rm.weapon && gun && !WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(hand), 0, FALSE)) {
         const uint64_t c[8] = {0, 0, hand & 0xFFFFFFFFull, 0, 100, 0, 0, 0};
         bool gok = false;
-        uint64_t r = guardedGive(rm.ped, c, gok);
+        uint64_t r = giveHeld(rm.ped, c, gok);
         // In hand only once it has arrived, 2 s on (as weapon_lab did): put in hand in the same frame as the
         // give, the game went down a moment later twice (21:19, 21:37).
         rm.weaponHandAt = now + 2000;
@@ -1996,7 +1997,7 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
         if (!ok.empty() && !rm.crewArmAt && !WEAPON::HAS_PED_GOT_WEAPON(rm.ped, static_cast<Hash>(ok[0]), 0, FALSE)) {
             const uint64_t c[8] = {0, 0, ok[0], 0, 100, 0, 0, 0};
             bool gok = false;
-            guardedGive(rm.ped, c, gok);
+            giveHeld(rm.ped, c, gok);
             rm.crewArmAt = now + 2000;
             logf("crew: %s armed for the fight: %s", rm.name.c_str(), gok ? "asked" : "CRASHED (guarded)");
         }
@@ -3985,6 +3986,41 @@ uint64_t guardedGive(Ped ped, const uint64_t c[8], bool& ok) {
         return 0;
     }
 }
+// A give returns an async task that must be held until it is done: left unheld, the game reclaimed it while it ran
+// and crashed reading through it (the crash log, 22:35: read 0x30008, rbx = the give's task 0x1A834C0000; the same
+// "random" crash as 21:19, 21:37 and 21:50). ViceHook's holdTask pins it; taskSweep lets it go once done.
+struct HeldTask { uint32_t handle; uint64_t since; };
+std::vector<HeldTask> g_heldTasks;
+using HoldTaskFn = BOOL (*)(uint64_t, uint32_t*);
+using TaskStatusFn = int (*)(uint32_t);
+using ReleaseTaskFn = BOOL (*)(uint32_t);
+uint64_t giveHeld(Ped ped, const uint64_t c[8], bool& ok) {
+    static HoldTaskFn hold = reinterpret_cast<HoldTaskFn>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "holdTask"));
+    uint64_t r = guardedGive(ped, c, ok);
+    uint32_t h = 0;
+    if (ok && r && hold && hold(r, &h) && h) g_heldTasks.push_back({h, nowMs()});
+    else if (ok) logf("give: task 0x%llX not held (%s)", (unsigned long long)r, hold ? "holdTask refused it" : "this ViceHook has no holdTask");
+    ok = ok && (h != 0 || !hold);
+    return r;
+}
+void taskSweep(uint64_t now) {
+    static TaskStatusFn status = reinterpret_cast<TaskStatusFn>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "taskStatus"));
+    static ReleaseTaskFn release = reinterpret_cast<ReleaseTaskFn>(GetProcAddress(GetModuleHandleA("ViceHook.dll"), "releaseTask"));
+    if (!status || !release) return;
+    for (auto it = g_heldTasks.begin(); it != g_heldTasks.end();) {
+        int st = status(it->handle);
+        if (st == 5) {
+            release(it->handle);
+            static int logged = 0;
+            if (logged++ < 20) logf("give: task done after %llu ms, let go", (unsigned long long)(now - it->since));
+            it = g_heldTasks.erase(it);
+        } else {
+            // Still running (or unreadable): kept held; letting a running task go corrupts the heap.
+            if (now - it->since > 60000 && now - it->since < 60100) logf("give: task still not done after 60 s (status %d): kept", st);
+            ++it;
+        }
+    }
+}
 void weaponLab(Ped me, uint64_t now) {
     static const bool on = iniString("weapon_lab", "0") == "1";
     if (!on || !me.valid()) return;
@@ -4041,7 +4077,7 @@ void weaponLab(Ped me, uint64_t now) {
         V& v = vs[given];
         if (v.give && peds[given].valid()) {
             bool ok = false;
-            uint64_t r = guardedGive(peds[given], v.c, ok);
+            uint64_t r = giveHeld(peds[given], v.c, ok);
             logf("wlab: %d %s: give -> 0x%llX%s", given, v.name, (unsigned long long)r, ok ? "" : " (CRASHED, guarded)");
         }
         ++given;
@@ -4169,8 +4205,8 @@ void combatLab(Ped me, uint64_t now) {
         for (int i = 0; i < kP; i++) {
             bool ok = false;
             const uint64_t c[8] = {0, 0, H, 0, 100, 0, 0, 0};
-            if (A[i].valid()) guardedGive(A[i], c, ok);
-            if (defend && i == 0 && B[0].valid()) guardedGive(B[0], c, ok);
+            if (A[i].valid()) giveHeld(A[i], c, ok);
+            if (defend && i == 0 && B[0].valid()) giveHeld(B[0], c, ok);
         }
         logf("clab: A peds given the pistol");
         stage = 3, t = now;
@@ -4251,6 +4287,7 @@ void tickBody() {
     carStep(me);
     pedLab(me, now);
     weaponLab(me, now);
+    taskSweep(now);
     combatLab(me, now);
     scripts::tick();
     voiceFrame(me, now, gameInFront());

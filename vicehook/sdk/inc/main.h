@@ -31,6 +31,10 @@ VH_API void nativePush64(uint64_t cell);
 VH_API uint64_t* nativeCall();
 // TRUE when the id was found in the running game.
 VH_API BOOL nativeExists(uint64_t id);
+// Async natives' tasks (spawn.cpp): pin one, read its status (5 done), release it once done.
+VH_API BOOL holdTask(uint64_t task, uint32_t* handle);
+VH_API int taskStatus(uint32_t handle);
+VH_API BOOL releaseTask(uint32_t handle);
 
 // ---- Keyboard and pad -----------------------------------------------------
 // Called on the script thread for each key transition while the game window
