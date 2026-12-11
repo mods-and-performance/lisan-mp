@@ -56,6 +56,7 @@ struct Settings {
     bool probe = false;                      // probe=1: natives probe in the log (tests)
     float autotestAt[4] = {-2283.9f, -5936.5f, 2.9f, 0.0f};  // autotest_at=x,y,z,heading: the route starts here (open ground; "here": where we are)
     bool autotestTeleport = true;
+    int jumpRun = 14;                        // jump_run=14: a sender that jumps running gets the game's own jump (TASK_JUMP, its run kept); 0 off
     int jumpPlace = 2;                       // jump_place=clear (2, default: clear its walk order, then SET_ENTITY_COORDS), nooffset (1), coords (0)
     bool noCollide = false;                  // no_collide=1: remote peds and we pass through each other
     bool vista = false;                      // vista=1: the top-view test (kVistaParts, fixed camera, track file)
@@ -299,6 +300,7 @@ void loadSettings() {
     {
         std::string jp = iniString("jump_place", "clear");
         g_cfg.jumpPlace = jp == "coords" ? 0 : (jp == "clear" ? 2 : 1);
+        g_cfg.jumpRun = std::atoi(iniString("jump_run", "14").c_str()) % 15;
     }
     {
         std::string a = iniString("autotest_at", "-2283.9,-5936.5,2.9,0");
@@ -471,6 +473,8 @@ struct Remote {
     uint64_t weaponTried = 0;  // the weapon last put in the ped's hand
     uint64_t weaponHandAt = 0; // a weapon given: put it in hand again then (the give is async)
     uint64_t weaponGiven = 0;  // the gun given (the pistol for one not known to give safely)
+    uint64_t weaponCheckAt = 0; // a gun put in hand without a give: whether it holds it, then
+    uint64_t weaponChecked = 0; // the gun that check was for
     int16_t health = 0;
     bool dead = false, haveHealth = false;
     uint64_t lastShot = 0;
@@ -1363,7 +1367,9 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         vy += cy;
         // Its own fall or climb, from its height last frame (this build has no GET_ENTITY_VELOCITY in our table).
         float own = rm.carPrevT && now > rm.carPrevT ? (cur.z - rm.carPrevZ) * 1000.f / static_cast<float>(now - rm.carPrevT) : 0.f;
-        vz = std::fabs(dz) > 1.0f ? p.vel[2] + dz * pull : own - 9.8f * 0.033f;  // near: gravity and its wheels
+        // Near: its own vertical speed, the game's gravity and wheels do the rest (a gravity step of our own on top
+        // held it pressed into its springs: "the car is in the ground a tad", 2026-12-11).
+        vz = std::fabs(dz) > 1.0f ? p.vel[2] + dz * pull : own;
     }
     vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(vx, vy, vz));  // SET_ENTITY_VELOCITY
     rm.carPrevZ = cur.z;
@@ -1670,6 +1676,25 @@ void applyWeapon(uint16_t id, Remote& rm) {
         logf("player %u (%s): weapon 0x%016llX %s", id, rm.name.c_str(), (unsigned long long)rm.weapon,
              has ? "arrived: put in hand" : "never arrived");
     }
+    // A gun put in hand without a give (HAS_PED_GOT_WEAPON said it had it): does it hold it? Rosa's copy was told
+    // to and never raised its arms (2026-12-11). If not, given now and put in hand 2 s later.
+    if (rm.weaponCheckAt && now >= rm.weaponCheckAt) {
+        rm.weaponCheckAt = 0;
+        uint64_t held = currentWeapon(rm.ped);
+        bool holds = static_cast<uint32_t>(held) == static_cast<uint32_t>(rm.weaponChecked);
+        if (!holds && rm.weapon && giveToken()) {
+            const uint64_t c[8] = {0, 0, rm.weaponChecked & 0xFFFFFFFFull, 0, 100, 0, 0, 0};
+            bool gok = false;
+            uint64_t r = giveHeld(rm.ped, c, gok);
+            rm.weaponHandAt = now + 2000;
+            rm.weaponGiven = rm.weaponChecked;
+            logf("player %u (%s): holds 0x%llX, not the gun 0x%llX: given now: %s (0x%llX)", id, rm.name.c_str(),
+                 (unsigned long long)held, (unsigned long long)rm.weaponChecked, gok ? "asked" : "crashed (guarded)",
+                 (unsigned long long)r);
+        } else {
+            logf("player %u (%s): holds 0x%llX (%s)", id, rm.name.c_str(), (unsigned long long)held, holds ? "the gun" : "not the gun");
+        }
+    }
     if (rm.weapon == rm.weaponTried) return;
     rm.weaponTried = rm.weapon;
     uint64_t hand = rm.weapon;
@@ -1704,6 +1729,10 @@ void applyWeapon(uint16_t id, Remote& rm) {
         hand = guardedUnarmed(rm.ped);
     }
     bool ok = guardedSetWeapon(rm.ped, hand);
+    if (rm.weapon && gun) {
+        rm.weaponCheckAt = now + 1000;
+        rm.weaponChecked = hand;
+    }
     logf("player %u (%s): weapon 0x%016llX%s, put in hand: %s", id, rm.name.c_str(), (unsigned long long)rm.weapon,
          rm.aiming ? " (aiming)" : "", ok ? "asked" : "crashed (guarded)");
 }
@@ -1793,7 +1822,9 @@ const char* kJumpWays[kJumpWayCount] = {"TASK_JUMP(ped,0)", "TASK_JUMP(ped,1)", 
                                         "clear tasks + TASK_JUMP(ped,1,0,0)", "push up (SET_ENTITY_VELOCITY z 5.5)",
                                         "follow the sender's height (coords each frame)", "TASK_CLIMB(ped,0)",
                                         "_TASK_JUMP_2(ped, point ahead)", "_TASK_JUMP_2 + follow the height",
-                                        "TASK_CLIMB + follow the height"};
+                                        "TASK_CLIMB + follow the height", "clear, then TASK_JUMP(ped,1)",
+                                        "clear, then TASK_JUMP 4 args", "clear, then _TASK_JUMP_2 ahead",
+                                        "_TASK_JUMP_2 ahead, run kept", "TASK_JUMP(ped,1), run kept"};
 struct JumpStats { int tried = 0, jumped = 0, anim = 0; } g_jumps[kJumpWayCount];
 uint32_t g_jumpTurn = 0;
 
@@ -1988,12 +2019,13 @@ bool guardedRegroup(Ped p, Ped me) {
         return false;
     }
 }
-// Aim, standing where it stands: the walk-while-aiming task to its own spot. Not firing (p5 0): with p5 1 the crew lab's
-// bots fired (2026-12-10).
-bool guardedAimAt(Ped p, const float at[3]) {
+// Aim, standing where the sender stands: the walk-while-aiming task to the sender's spot. Not firing (p5 0): with
+// p5 1 the crew lab's bots fired (2026-12-10). To its own spot, renewed every 2 s, the copy crept 4 m toward the
+// aim point in 6 s (2026-12-11).
+bool guardedAimAt(Ped p, const float stand[3], const float at[3]) {
     __try {
-        Vector3 here = ENTITY::GET_ENTITY_COORDS(p, FALSE);
-        TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(p, here, vec(at[0], at[1], at[2]), 1.0f, 0.5f, 0, 0, 0, Entity{});
+        TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(p, vec(stand[0], stand[1], stand[2]), vec(at[0], at[1], at[2]), 1.0f, 0.5f, 0, 0, 0,
+                                                     Entity{});
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -2411,6 +2443,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (jumpNow && now - rm.lastJump > 500 && !(p.flags & F_VEHICLE)) {
         static const int kTry[] = {6, 7, 8, 9, 5};  // jump_mode=test: the candidates in turn
         int way = g_cfg.jumpMode >= 0 ? g_cfg.jumpMode : kTry[g_jumpTurn++ % 5];
+        // Running: the game's own jump, with its animation (11 and 12 jumped with it only while running, 23:52/23:56);
+        // walking or standing still it does not, so the copy follows the sender's height (a jump without the animation).
+        if (g_cfg.jumpMode == 5 && g_cfg.jumpRun > 0 && std::hypot(p.vel[0], p.vel[1]) > 2.5f) way = g_cfg.jumpRun;
         bb(id, "jump", p.pos, static_cast<float>(way));
         if (way >= 13) {
             // 13-14: no clearing (the copy keeps its run: 11 and 12 jumped with the animation only while running,
@@ -2596,7 +2631,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         if (want) {
             float moved = std::hypot(rm.aimAt[0] - rm.aimTaskAt[0], rm.aimAt[1] - rm.aimTaskAt[1]);
             if (!rm.aimTasked || o.stand || moved > 0.5f || now - rm.aimTaskWhen > 2000) {
-                bool ok = guardedAimAt(rm.ped, rm.aimAt);
+                bool ok = guardedAimAt(rm.ped, p.pos, rm.aimAt);
                 if (!rm.aimTasked && rm.aimLogged++ < 5)
                     logf("player %u (%s): aims at %.1f %.1f %.1f (pose): %s", id, rm.name.c_str(), rm.aimAt[0], rm.aimAt[1],
                          rm.aimAt[2], ok ? "ordered" : "CRASHED (guarded)");

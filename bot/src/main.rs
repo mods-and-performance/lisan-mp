@@ -366,14 +366,15 @@ fn tour_step(b: &mut Bot, id: u16, ctr: [f32; 3], now: u64) -> Option<bool> {
     let start = *b.tour.start.get_or_insert(now);
     let t = (now - start) as f32 / 1000.0;
     let ph0 = b.phase;
-    let at = |tt: f32| place(ctr, 4.0, 1.4, ph0, tt, false);
+    // Running (4.5 m/s), as a player mostly jumps: a running copy jumps with the game's own animation.
+    let at = |tt: f32| place(ctr, 6.0, 4.5, ph0, tt, false);
     let stand = at(12.0);
     let still = |p: [f32; 3]| Pose { pos: p, heading: 0.0, vel: [0.0; 3], flags: 0, rot: [0.0; 2] };
     let mut hp = (164i16, false);
     let mut weap = weapon(0, false);
     let pose;
     if t < 12.0 {
-        enter(b, "walk", "walks in circles, jumps at 4 s and 9 s", now);
+        enter(b, "walk", "runs in circles, jumps at 4 s and 9 s", now);
         let p = at(t);
         let vel = b.tour.prev.map_or([0.0; 3], |q| [(p[0] - q[0]) / dt, (p[1] - q[1]) / dt, 0.0]);
         b.tour.prev = Some(p);
