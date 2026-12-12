@@ -1,0 +1,191 @@
+//! `--heist robber|cop`: someone to rob with, chase, or be chased by, for trying robberies with one game.
+//!
+//! The bot only goes where the player has been (their trail), so it needs no map: no walls in the way.
+//! robber: robs where the player started, 60 m of trail later, then runs along the trail; helps when the player robs.
+//! cop: goes on duty when the player robs, and runs after them.
+
+use vimp_proto::blob;
+use vimp_proto::client::Client;
+use vimp_proto::heist::*;
+use vimp_proto::{Pose, ENTITY_PLAYER, NODE_IDENTITY};
+
+use crate::{gait, heading_of, SEND_HZ};
+
+const POINT_M: f32 = 0.5;
+const KEEP: usize = 4000;
+/// Slower than a player's sprint: someone who runs after the bot catches it.
+const RUN: f32 = 4.5;
+
+#[derive(Default)]
+pub struct Heister {
+    cop: bool,
+    hello: bool,
+    told: bool,
+    trail: Vec<[f32; 3]>,
+    /// Where along the trail the bot is: a point's number and a part.
+    at: f32,
+    back: bool,
+    view: View,
+    offered_at: Option<u64>,
+    quiet_since: Option<u64>,
+    /// No robbery of our own before this.
+    next: u64,
+}
+
+fn gap(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+}
+
+impl Heister {
+    pub fn new(cop: bool) -> Heister {
+        Heister { cop, ..Default::default() }
+    }
+
+    pub fn on_blob(&mut self, name: &str, body: &[u8], now: u64) {
+        let s = now as f32 / 1000.0;
+        if let Some((_, strong, rest)) = read_note(body) {
+            println!("{s:7.1} {name}: note: {strong} {rest}");
+        } else if let Some(v) = read_view(body) {
+            if (v.role, v.phase) != (self.view.role, self.view.phase) {
+                let role = ["civilian", "robber", "police"][v.role.min(2) as usize];
+                let phase = ["nothing on", "robbing", "getaway"][v.phase.min(2) as usize];
+                println!("{s:7.1} {name}: now {role}, {phase} (${} in the bag, ${} of its own)", v.take, v.cash);
+            }
+            self.view = v;
+        }
+    }
+
+    fn here(&self) -> [f32; 3] {
+        let i = (self.at as usize).min(self.trail.len() - 1);
+        let j = (i + 1).min(self.trail.len() - 1);
+        let f = self.at - i as f32;
+        let (a, b) = (self.trail[i], self.trail[j]);
+        [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]
+    }
+
+    /// The trail's point nearest `p`.
+    fn nearest(&self, p: [f32; 3]) -> f32 {
+        let best = self.trail.iter().enumerate().min_by(|a, b| gap(*a.1, p).total_cmp(&gap(*b.1, p)));
+        best.map_or(0.0, |(i, _)| i as f32)
+    }
+
+    /// Along the trail towards `want` (a point's number), at most `m` metres.
+    fn go(&mut self, want: f32, mut m: f32) {
+        while m > 0.0 && self.at != want {
+            let up = want > self.at;
+            let to = if up { (self.at.floor() + 1.0).min(want) } else { (self.at.ceil() - 1.0).max(want) };
+            let i = if up { self.at.floor() } else { to.floor() } as usize;
+            let seg = gap(self.trail[i], self.trail[(i + 1).min(self.trail.len() - 1)]).max(0.01);
+            let part = (to - self.at).abs();
+            if seg * part <= m {
+                m -= seg * part;
+                self.at = to;
+            } else {
+                self.at += if up { m / seg } else { -m / seg };
+                m = 0.0;
+            }
+        }
+    }
+
+    fn follow(&mut self, p: [f32; 3]) {
+        match self.trail.last() {
+            Some(&q) if gap(p, q) > 40.0 => {
+                // The player was moved (a respawn, /tp): the old way leads nowhere.
+                self.trail = vec![p];
+                self.at = 0.0;
+                self.told = false;
+            }
+            Some(&q) if gap(p, q) < POINT_M => {}
+            _ => self.trail.push(p),
+        }
+        if self.trail.len() > KEEP {
+            self.trail.drain(..KEEP / 4);
+            self.at = (self.at - (KEEP / 4) as f32).max(0.0);
+        }
+    }
+
+    pub fn step(&mut self, cl: &mut Client, id: u16, names: &[String], prefix: &str, now: u64) {
+        if !self.hello {
+            self.hello = true;
+            cl.send_blob(blob::KIND_HEIST, &[ACT_HELLO]);
+            cl.send_blob(blob::KIND_HEIST, &[ACT_INSIDE, 1]);
+        }
+        let player = cl.remotes.values().find_map(|r| {
+            let name = String::from_utf8_lossy(&r.nodes.get(&NODE_IDENTITY)?.1).into_owned();
+            let human = r.kind == ENTITY_PLAYER && !name.starts_with(prefix) && !names.contains(&name);
+            human.then(|| r.timeline.last_t().and_then(|t| r.timeline.at(t))).flatten()
+        });
+        if let Some(p) = player {
+            self.follow(p.pos);
+        }
+        if self.trail.is_empty() {
+            return;
+        }
+        if !self.told {
+            self.told = true;
+            let line = if self.cop {
+                "I am police today. Rob a store and I come after you."
+            } else {
+                "Walk 60 m away from here. Then I rob the place where you started: help me, or catch me."
+            };
+            cl.send_blob(blob::KIND_CHAT, line.as_bytes());
+        }
+        let end = (self.trail.len() - 1) as f32;
+        let (was, v) = (self.here(), self.view.clone());
+        let offer = v.flags & VF_OFFER != 0;
+        if !offer {
+            self.offered_at = None;
+        } else if now - *self.offered_at.get_or_insert(now) > 4000 {
+            self.offered_at = Some(now); // asked again in 4 s if the server did not take it
+            cl.send_blob(blob::KIND_HEIST, &[if self.cop { ACT_COP } else { ACT_HELP }]);
+        }
+        let dt = 1.0 / SEND_HZ as f32;
+        match (v.role, v.phase) {
+            _ if v.flags & VF_CUFFED != 0 => self.next = now + 130_000,
+            (ROLE_COP, p) => {
+                if p != PHASE_NONE {
+                    self.quiet_since = None;
+                    // Up to the player's back, and no further.
+                    if player.is_some_and(|q| gap(was, q.pos) > 1.2) {
+                        self.go(end, if player.is_some_and(|q| gap(was, q.pos) > 40.0) { 8.0 } else { RUN + 1.0 } * dt);
+                    }
+                } else if now - *self.quiet_since.get_or_insert(now) > 8000 {
+                    cl.send_blob(blob::KIND_HEIST, &[ACT_QUIT]);
+                    self.quiet_since = None;
+                }
+            }
+            (ROLE_ROBBER, PHASE_ROBBING) => {
+                let store = self.nearest(v.at);
+                self.go(store, RUN * dt);
+                self.back = false;
+            }
+            (ROLE_ROBBER, _) => {
+                // Away along the trail; at its end (the player), the other way.
+                if self.at >= end || player.is_some_and(|q| !self.back && gap(was, q.pos) < 6.0) {
+                    self.back = true;
+                } else if self.at <= 0.0 {
+                    self.back = false;
+                }
+                let to = if self.back { 0.0 } else { end };
+                self.go(to, RUN * dt);
+                self.next = now + 130_000;
+            }
+            _ if !self.cop && !offer && now >= self.next && self.trail.len() as f32 * POINT_M >= 60.0 => {
+                // Back to where the player started, then rob it.
+                if self.at > 0.0 {
+                    self.go(0.0, RUN * dt);
+                } else {
+                    self.next = now + 5000;
+                    cl.send_blob(blob::KIND_HEIST, &[ACT_ROB, 1]);
+                }
+            }
+            _ => {}
+        }
+        let p = self.here();
+        let vel = [(p[0] - was[0]) / dt, (p[1] - was[1]) / dt, 0.0];
+        let look = player.map_or([0.0, 1.0], |q| [q.pos[0] - p[0], q.pos[1] - p[1]]);
+        let moving = vel[0].abs() + vel[1].abs() > 0.05;
+        let heading = if moving { heading_of(vel[0], vel[1]) } else { heading_of(look[0], look[1]) };
+        cl.send_move(id, Pose { pos: p, heading, vel, flags: gait(vel), rot: [0.0; 2] }, now);
+    }
+}

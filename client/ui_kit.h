@@ -584,6 +584,8 @@ inline void badge(const BadgeView& v) {
 }
 
 // Notices, top left: a slanted coloured edge and a dark plate. `strong` (a name) goes first, heavier.
+inline float plainMeasure(const std::string& s, float size);
+inline float plain(const std::string& s, float x, float y, float size, uint32_t rgb, float a = 1.0f);
 struct Notice { std::string strong, rest; uint32_t colour; uint64_t born; };
 inline std::deque<Notice> g_notices;
 constexpr uint64_t kNoticeMs = 5000, kNoticeFade = 400;
@@ -610,6 +612,59 @@ inline void notices() {
         text(it->rest, tx, ty, size, SEMI, kSand, a, 0, false, 15);
         y += h + u(6);
     }
+}
+
+// ---- robberies and the police (heist.h) ---------------------------------------------------------------
+// The panel, top centre: what goes on (`head`, one of a few fixed texts), one line about it, money, a bar (0..1).
+struct HeistView { std::string head, line, right; uint32_t colour = kFlamingo; float bar = -1; };
+
+inline void heistPanel(const HeistView& v) {
+    float size = u(24), lineSize = u(19), edge = u(8), pad = u(16);
+    float wHead = measure(v.head, size, BLACK_IT, 40), wRight = v.right.empty() ? 0 : plainMeasure(v.right, size) + u(30);
+    float wLine = v.line.empty() ? 0 : plainMeasure(v.line, lineSize);
+    float w = std::max({u(400), wHead + wRight, wLine}) + 2 * pad + edge;
+    float h = u(44) + (v.line.empty() ? 0 : u(28)) + (v.bar >= 0 ? u(16) : 0);
+    float x = std::round((W - w) / 2), y = u(40);
+    rect(x, y, w, h, kNight0, 0.84f);
+    rect(x, y, edge, h, v.colour, 1);
+    float tx = x + edge + pad, ty = y + u(8);
+    text(v.head, tx, ty, size, BLACK_IT, v.colour, 1, 0, false, 40);
+    if (!v.right.empty()) plain(v.right, x + w - pad - plainMeasure(v.right, size), ty, size, kSand);
+    ty += u(34);
+    if (!v.line.empty()) { plain(v.line, tx, ty, lineSize, kSand); ty += u(28); }
+    if (v.bar >= 0) {
+        float bw = w - edge - 2 * pad, bh = u(7);
+        rect(tx, ty + u(2), bw, bh, kMist2, 0.5f);
+        rect(tx, ty + u(2), std::round(bw * std::clamp(v.bar, 0.0f, 1.0f)), bh, v.colour, 1);
+    }
+}
+
+// The place to go, at (sx, sy) of the window (0..1); side -1 or 1: out of view, on that side.
+inline void heistMark(float sx, float sy, int side, const std::string& dist, uint32_t colour) {
+    float size = u(19), wD = plainMeasure(dist, size), h = u(28), w = wD + u(20);
+    float x = side ? (side < 0 ? u(60) : W - u(60) - w) : std::clamp(sx * W - w / 2, u(20), W - w - u(20));
+    float y = side ? H * 0.45f : std::clamp(sy * H - h - u(18), u(20), H - h - u(60));
+    rect(x, y, w, h, kNight0, 0.8f);
+    plain(dist, x + u(10), y + (h - size * 1.2f) / 2, size, kSand);
+    if (side) {
+        for (int i = 0; i < 2; ++i) slant(side < 0 ? x - u(16.0f + 13.0f * i) : x + w + u(6.0f + 13.0f * i), y, u(10), h, colour, 1.0f - 0.35f * i);
+    } else {
+        rect(x, y + h, w, u(3), colour, 1);
+        dot(x + w / 2, y + h + u(13), u(11), colour, 1);
+    }
+}
+
+// A button to hold, bottom centre; the next one goes above it. Gives the height used so far.
+inline float heistPrompt(float used, const std::string& key, const std::string& what, float held, uint32_t colour) {
+    float size = u(20), h = u(40), pad = u(14);
+    float wK = measure(key, u(16), XBOLD, 80) + 2 * pad, wT = measure(what, size, BOLD, 40) + 2 * pad, w = wK + wT;
+    float x = std::round((W - w) / 2), y = H - u(150) - used - h;
+    rect(x, y, w, h, kNight0, 0.86f);
+    rect(x, y, wK, h, colour, 1);
+    text(key, x + pad, y + (h - u(16) * 1.2f) / 2, u(16), XBOLD, kNight0, 1, 0, false, 80);
+    text(what, x + wK + pad, y + (h - size * 1.2f) / 2, size, BOLD, kSand, 1, 0, false, 40);
+    if (held > 0) rect(x, y + h - u(4), std::round(w * std::min(held, 1.0f)), u(4), kSun, 1);
+    return used + h + u(8);
 }
 
 // The chat, bottom left above the badge: the last lines, each on a faint plate. With `typing`, the entry line.
@@ -657,7 +712,7 @@ inline float plainMeasure(const std::string& s, float size) {
 }
 
 // Draws `s` with its line box's top left at (x, y), with a dark edge one pixel down. Returns its width.
-inline float plain(const std::string& s, float x, float y, float size, uint32_t rgb, float a = 1.0f) {
+inline float plain(const std::string& s, float x, float y, float size, uint32_t rgb, float a) {
     if (s.empty()) return 0;
     float px = std::max(6.0f, std::round(size));
     drawText(s.c_str(), (x + 1) / W, (y + 1) / H, px / H, rgba(0x000000, 0.75f * a), 0);

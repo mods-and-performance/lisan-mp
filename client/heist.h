@@ -1,0 +1,317 @@
+// Robberies and the police between players, our side (docs/HEIST.md). The server has the rules and sends what we see
+// (proto/src/heist.rs, KIND_HEIST); this shows it and sends what we ask for. On a pad: hold the d-pad's right or left
+// while a prompt is up. In the chat: /rob, /join, /cop, /quit (the server's) and /patrol (here).
+// Included by vimp.cpp inside its anonymous namespace, after ui.h and the car command.
+#pragma once
+
+namespace heist {
+
+enum : uint8_t { ACT_HELLO, ACT_ROB, ACT_HELP, ACT_COP, ACT_QUIT, ACT_INSIDE };
+enum : uint8_t { ROLE_CIV, ROLE_ROBBER, ROLE_COP };
+enum : uint8_t { PHASE_NONE, PHASE_ROBBING, PHASE_GETAWAY };
+enum : uint8_t { VF_CAN_ROB = 1, VF_OFFER = 2, VF_CUFFED = 4, VF_PLACE = 8, VF_HEAT = 16 };
+constexpr uint32_t kPolice = 0x5AA2FF;
+constexpr uint64_t kHoldMs = 600;
+
+struct View {
+    uint8_t role = 0, phase = 0, flags = 0, progress = 0, crew = 0, cops = 0;
+    uint32_t cash = 0, take = 0;
+    float at[3] = {};
+    uint16_t suspect = 0;
+    uint64_t policeModel = 0;
+    std::string title;
+};
+View g_view;
+int g_joinedAs = -1;        // the id we said hello as: a new one after a rejoin
+int g_inside = -1;          // what we last told the server: in a building, or not
+uint64_t g_insideLook = 0;
+uint64_t g_cashAt = 0;      // our money last changed: shown for a while
+
+// What the two held buttons do now; 0 (ACT_HELLO) is nothing, kPatrol is ours.
+constexpr uint8_t kPatrol = 100;
+struct Button { bool down = false; uint64_t since = 0; bool done = false; uint8_t does = 0; };
+Button g_right, g_left;
+
+bool g_patrolAsk = false;   // a patrol car as soon as we are outside
+Vehicle g_patrol{};
+uint64_t g_cuffedSeen = 0;
+
+void act(uint8_t action) {
+    std::vector<uint8_t> b{action};
+    if (action == ACT_ROB || action == ACT_INSIDE) b.push_back(g_inside == 1 ? 1 : 0);
+    sendBlob(11, b);
+}
+
+void onBlob(const std::vector<uint8_t>& b) {
+    size_t at = 0;
+    auto str = [&](std::string& out) {
+        if (at + 2 > b.size()) return false;
+        size_t n = b[at] | (b[at + 1] << 8);
+        if (at + 2 + n > b.size()) return false;
+        out.assign(reinterpret_cast<const char*>(b.data() + at + 2), n);
+        at += 2 + n;
+        return true;
+    };
+    if (b.size() >= 2 && b[0] == 1) {  // a notice
+        at = 2;
+        std::string strong, rest;
+        if (!str(strong) || !str(rest)) return;
+        const uint32_t tones[] = {kit::kAqua, kit::kOk, kit::kDanger, kPolice};
+        logf("heist: %s %s", strong.c_str(), rest.c_str());
+        ui::notice(strong, rest, tones[b[1] & 3]);
+        return;
+    }
+    if (b.size() < 37 || b[0] != 0) return;
+    View v;
+    v.role = b[1]; v.phase = b[2]; v.flags = b[3]; v.progress = b[4]; v.crew = b[5]; v.cops = b[6];
+    std::memcpy(&v.cash, &b[7], 4);
+    std::memcpy(&v.take, &b[11], 4);
+    std::memcpy(v.at, &b[15], 12);
+    std::memcpy(&v.suspect, &b[27], 2);
+    std::memcpy(&v.policeModel, &b[29], 8);
+    at = 37;
+    if (!str(v.title)) return;
+    if (v.role != g_view.role || v.phase != g_view.phase || (v.flags & (VF_OFFER | VF_CAN_ROB)) != (g_view.flags & (VF_OFFER | VF_CAN_ROB)))
+        logf("heist: role %d phase %d flags %02x, %s, $%u", v.role, v.phase, v.flags, v.title.c_str(), v.cash);
+    if (v.cash != g_view.cash) g_cashAt = nowMs();
+    g_view = v;
+}
+
+void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
+    Button* b = key == VK_GAMEPAD_DPAD_RIGHT ? &g_right : key == VK_GAMEPAD_DPAD_LEFT ? &g_left : nullptr;
+    if (!b) return;
+    if (isUp) *b = Button{};
+    else if (!wasDown) { b->down = true; b->since = nowMs(); b->done = false; }
+}
+
+int guardedInterior(Vector3 at) {
+    __try {
+        return INTERIOR::GET_INTERIOR_AT_COORDS(at);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+bool guardedHandsUp(Ped me, int ms) {
+    __try {
+        TASK::TASK_HANDS_UP(me, ms, Entity{}, 0, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+BOOL guardedRoadNode(Vector3 want, float* node, float* heading) {
+    __try {
+        return PATHFIND::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING(want, (Any)(uintptr_t)node, (Any)(uintptr_t)heading, 1, 3.0f, FALSE);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return FALSE;
+    }
+}
+
+float far2(Vector3 a, float x, float y) { return std::hypot(a.x - x, a.y - y); }
+
+// The last patrol car, when nobody is in it any more: one per officer.
+void dropPatrol() {
+    if (!g_patrol.valid() || !ENTITY::DOES_ENTITY_EXIST(g_patrol)) { g_patrol = Vehicle{}; return; }
+    for (int seat = -1; seat < 3; ++seat)
+        if (pedInSeat(g_patrol, seat).valid()) { g_patrol = Vehicle{}; return; }  // someone has it: theirs now
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(g_patrol, TRUE, TRUE);
+    Entity ref = g_patrol;
+    vh::invoke<void>(0x73B58F071DF56F62ull, reinterpret_cast<Any>(&ref));  // DELETE_VEHICLE
+    g_patrol = Vehicle{};
+}
+
+// A patrol car on the nearest road, with us at the wheel (as /car, which makes it where we look).
+void patrolCar(Ped me) {
+    static const uint64_t fromIni = std::strtoull(iniString("police_car", "0").c_str(), nullptr, 0);
+    uint64_t model = g_view.policeModel ? g_view.policeModel : fromIni;
+    bool real = model && vh::invoke<BOOL>(0xD21824F5CAB09D98ull, model);  // IS_MODEL_A_VEHICLE
+    if (!real) model = kCarModels[0];
+    Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    float h = ENTITY::GET_ENTITY_HEADING(me);  // radians
+    Vector3 pos = vec(at.x - std::sin(h) * 4.0f, at.y + std::cos(h) * 4.0f, at.z);
+    alignas(16) float node[8] = {};
+    alignas(16) float nodeH[4] = {};
+    if (guardedRoadNode(at, node, nodeH) && std::isfinite(node[0]) && std::isfinite(node[2]) && far2(at, node[0], node[1]) < 80.0f &&
+        std::fabs(node[2] - at.z) < 15.0f) {
+        pos = vec(node[0], node[1], node[2] + 0.5f);
+        // Whether it answers in degrees or radians is not known: no radians are past a turn.
+        if (std::isfinite(nodeH[0])) h = std::fabs(nodeH[0]) > 6.3f ? nodeH[0] * 0.01745329f : nodeH[0];
+    }
+    dropPatrol();
+    Vehicle v;
+    BOOL ok = spawnVehicle(model, pos, h, &v);
+    logf("heist: patrol car 0x%016llX at %.1f %.1f %.1f (%.0f m away, road heading %.2f): %d", (unsigned long long)model, pos.x, pos.y,
+         pos.z, far2(at, pos.x, pos.y), nodeH[0], ok);
+    if (!ok || !v.valid()) {
+        ui::notice("Patrol car", "the game would not make it here", kit::kDanger);
+        return;
+    }
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(v, TRUE, TRUE);
+    vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, -1);  // SET_PED_INTO_VEHICLE, driver
+    g_patrol = v;
+    if (!real) ui::notice("Patrol car", "a normal car for now: sit in a police car and type /copcar", kPolice);
+}
+
+// "/patrol": the car without the pad.
+bool command(const std::string& line) {
+    if (line != "/patrol") return false;
+    if (g_view.role != ROLE_COP) ui::notice("/patrol", "go on duty first (/cop)", kit::kDanger);
+    else g_patrolAsk = true;
+    return true;
+}
+
+// A button held long enough does its thing once.
+void hold(Button& b, uint8_t does, uint64_t now) {
+    if (does != b.does) {  // the prompt changed under the finger: start over
+        b.does = does;
+        b.since = now;
+    }
+    if (!does || !b.down || b.done || now - b.since < kHoldMs) return;
+    b.done = true;
+    if (does == kPatrol) { g_patrolAsk = true; return; }
+    act(does);
+    if (does == ACT_COP) g_patrolAsk = true;
+}
+
+// Every frame, before anything is drawn.
+void step(Ped me, uint64_t now) {
+    static bool keyReg = false;
+    if (!keyReg) { keyboardHandlerRegister(onKey); keyReg = true; }
+    if (g_myId != g_joinedAs) {
+        g_joinedAs = g_myId;
+        g_view = View{};
+        g_inside = -1;
+        g_patrolAsk = false;
+        if (g_myId >= 0) act(ACT_HELLO);
+    }
+    if (g_myId < 0 || !me.valid()) return;
+    if (now - g_insideLook >= 500) {
+        g_insideLook = now;
+        int in = guardedInterior(ENTITY::GET_ENTITY_COORDS(me, FALSE)) ? 1 : 0;
+        if (in != g_inside) {
+            g_inside = in;
+            logf("heist: we are %s a building", in ? "in" : "out of");
+            act(ACT_INSIDE);
+        }
+    }
+    bool inCar = PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
+    uint8_t right = 0, left = 0;
+    if (g_view.role == ROLE_COP) {
+        bool carNear = g_patrol.valid() && ENTITY::DOES_ENTITY_EXIST(g_patrol) &&
+                       far2(ENTITY::GET_ENTITY_COORDS(me, FALSE), ENTITY::GET_ENTITY_COORDS(g_patrol, FALSE).x,
+                            ENTITY::GET_ENTITY_COORDS(g_patrol, FALSE).y) < 40.0f;
+        if (!inCar && !carNear && !g_patrolAsk && g_inside != 1) right = kPatrol;
+        if (!inCar && !g_view.suspect) left = ACT_QUIT;
+    } else if (g_view.role == ROLE_CIV && !(g_view.flags & VF_CUFFED)) {
+        if (g_view.flags & VF_OFFER) right = ACT_HELP, left = ACT_COP;
+        else if (g_view.flags & VF_CAN_ROB) right = ACT_ROB;
+    }
+    if (ui::g_menuOpen || ui::g_typing) right = left = 0;
+    if (right || left) blockGameInput(VH_BLOCK_PAD_LR);
+    hold(g_right, right, now);
+    hold(g_left, left, now);
+
+    if (g_patrolAsk) {
+        if (g_view.role == ROLE_COP && inCar) g_patrolAsk = false;  // we have one
+        else if (g_view.role == ROLE_COP && g_inside == 0) {
+            g_patrolAsk = false;
+            patrolCar(me);
+        }
+    }
+    if ((g_view.flags & VF_CUFFED) && now - g_cuffedSeen > 20000) {
+        g_cuffedSeen = now;
+        if (!inCar) logf("heist: arrested: hands up%s", guardedHandsUp(me, 7000) ? "" : " (refused)");
+    }
+}
+
+std::string dollars(uint32_t n) {
+    std::string s = std::to_string(n);
+    for (int i = static_cast<int>(s.size()) - 3; i > 0; i -= 3) s.insert(static_cast<size_t>(i), ",");
+    return "$" + s;
+}
+
+const char* label(uint8_t does) {
+    switch (does) {
+        case ACT_ROB: return "ROB THIS PLACE";
+        case ACT_HELP: return "HELP THEM ROB";
+        case ACT_COP: return "RESPOND AS POLICE";
+        case ACT_QUIT: return "GO OFF DUTY";
+        case kPatrol: return "GET A PATROL CAR";
+        default: return "";
+    }
+}
+
+// After ui::draw, which starts the kit's frame.
+void draw(Ped me, uint64_t now) {
+    if (g_myId < 0 || !me.valid()) return;
+    const View& v = g_view;
+    kit::HeistView h;
+    bool offer = v.flags & VF_OFFER;
+    char b[96];
+    if (v.role == ROLE_ROBBER) {
+        h.colour = v.phase == PHASE_GETAWAY ? kit::kSunset : kit::kFlamingo;
+        h.head = v.phase == PHASE_GETAWAY ? "GET AWAY" : "ROBBERY";
+        h.right = dollars(v.take);
+        h.bar = v.progress / 100.0f;
+        if (v.phase == PHASE_GETAWAY) h.line = v.flags & VF_HEAT ? "Police are close: lose them" : "Get far from the store and keep going";
+        else if (v.crew > 1) { snprintf(b, sizeof b, "%s, %d of you: stay inside", v.title.c_str(), v.crew); h.line = b; }
+        else h.line = v.title + ": stay inside";
+        if (v.phase == PHASE_ROBBING && (v.flags & VF_HEAT)) h.line = "Police are outside!";
+    } else if (v.role == ROLE_COP) {
+        h.colour = kPolice;
+        h.head = "POLICE";
+        h.right = dollars(v.cash);
+        if (v.suspect) {
+            h.line = v.flags & VF_HEAT ? "Arresting " + v.title + ": stay close"
+                     : v.phase == PHASE_GETAWAY ? v.title + " is on the run: catch them"
+                                                : v.title + " is robbing a store: go there";
+            h.bar = v.progress / 100.0f;
+        } else {
+            h.line = g_patrolAsk ? "Go outside: your car waits there" : "On duty: no robberies now";
+        }
+    } else if (offer) {
+        h.colour = kit::kWarn;
+        h.head = "ROBBERY IN PROGRESS";
+        h.line = v.title;
+        h.right = dollars(v.take);
+        h.bar = v.progress / 100.0f;
+    } else if (g_cashAt && now - g_cashAt < 8000 && v.cash) {
+        h.colour = kit::kOk;
+        h.head = "YOUR MONEY";
+        h.right = dollars(v.cash);
+    }
+    if (!h.head.empty()) kit::heistPanel(h);
+
+    // Where to go: the store, or the suspect (their own ped when it is here: smoother than what the server says).
+    if (v.flags & VF_PLACE) {
+        Vector3 mine = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+        Vector3 to = vec(v.at[0], v.at[1], v.at[2] + 1.6f);
+        if (v.suspect) {
+            auto f = g_remotes.find(v.suspect);
+            if (f != g_remotes.end() && f->second.spawned && ENTITY::DOES_ENTITY_EXIST(f->second.ped)) {
+                Vector3 p = ENTITY::GET_ENTITY_COORDS(f->second.ped, FALSE);
+                if (far2(p, v.at[0], v.at[1]) < 60.0f) to = vec(p.x, p.y, p.z + 1.6f);
+            }
+        }
+        float dist = far2(mine, to.x, to.y);
+        if (dist > 12.0f || v.role == ROLE_COP) {
+            float sx = 0, sy = 0;
+            int side = 0;
+            if (!worldToScreen(to, sx, sy)) {  // not in view: on the side it is on
+                Vector3 cam, rot;
+                float fov;
+                camNow(cam, rot, fov);
+                side = (to.x - cam.x) * std::cos(rot.z) + (to.y - cam.y) * std::sin(rot.z) >= 0 ? 1 : -1;
+            }
+            kit::heistMark(sx, sy, side, kit::metres(dist), h.colour);
+        }
+    }
+    float y = 0;
+    for (const Button* p : {&g_right, &g_left}) {
+        if (!p->does) continue;
+        float f = p->down && !p->done ? std::min(1.0f, (now - p->since) / static_cast<float>(kHoldMs)) : 0.0f;
+        y = kit::heistPrompt(y, p == &g_right ? "HOLD D-PAD RIGHT" : "HOLD D-PAD LEFT", label(p->does), f, p->does == ACT_COP || p->does == kPatrol ? kPolice : kit::kFlamingo);
+    }
+}
+
+}  // namespace heist

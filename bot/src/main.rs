@@ -7,6 +7,8 @@
 //! `--wander` makes them walk a figure eight and stop now and then, so
 //! walking, stopping and turning are all seen.
 
+mod heist;
+
 use vimp_proto::blob;
 use std::collections::BTreeMap;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
@@ -59,6 +61,8 @@ struct Cfg {
     /// they get out), brings a car to where that drive started, waits for them to sit beside it, then drives
     /// their route: real roads, so no walls in the way.
     chauffeur: bool,
+    /// --heist robber|cop: robs, helps and runs, or comes as the police (heist.rs).
+    heist: Option<bool>,
     /// --watch: print what this bot sees of the others (who appears and goes, every node change, every event).
     watch: bool,
     /// --lag ms [--loss percent]: what this bot sends goes that much later (give or take a third), some of it lost.
@@ -74,7 +78,7 @@ fn usage() -> ! {
     eprintln!(
         "vimp-bot [--server 127.0.0.1:{DEFAULT_PORT}] [--count 3] [--prefix bot] [--radius 5] [--speed 1.4]\n\
          \x20        [--center x,y,z] [--model 0x32EDCFD0174003E8] [--wander] [--seconds N] [--names Ana,Mateo] [--showcase] [--crew]\n\
-         \x20        [--tour] [--watch] [--lag ms [--loss percent]]\n\
+         \x20        [--tour] [--heist robber|cop] [--watch] [--lag ms [--loss percent]]\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
 \n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)"
     );
@@ -103,6 +107,7 @@ fn cfg() -> Cfg {
         crew: false,
         tour: false,
         chauffeur: false,
+        heist: None,
         watch: false,
         lag: 0,
         loss: 0,
@@ -170,6 +175,7 @@ fn cfg() -> Cfg {
                 c.events.push((name.to_string(), bytes.unwrap_or_else(|| usage())));
                 c.scripts = true;
             }
+            "--heist" => c.heist = Some(match v.as_str() { "cop" => true, "robber" => false, _ => usage() }),
             "--seconds" => c.seconds = Some(v.parse().unwrap_or_else(|_| usage())),
             "--lag" => c.lag = v.parse().unwrap_or_else(|_| usage()),
             "--loss" => c.loss = v.parse::<u32>().unwrap_or_else(|_| usage()).min(100),
@@ -218,6 +224,7 @@ struct Bot {
     crew_seat: (u16, i8),
     tour: Tour,
     ch: Chauffeur,
+    hs: heist::Heister,
     /// --watch: what this bot has seen of each entity (its kind, node -> version), and when it last listed them.
     seen: BTreeMap<u16, (u8, BTreeMap<u8, u16>)>,
     watch_listed: u64,
@@ -698,6 +705,7 @@ fn main() {
                 crew_seat: (0, 0),
                 tour: Tour::default(),
                 ch: Chauffeur::default(),
+                hs: heist::Heister::new(c.heist == Some(true)),
                 seen: BTreeMap::new(),
                 watch_listed: 0,
                 queue: Vec::new(),
@@ -802,6 +810,10 @@ fn main() {
                             println!("{}: convar {n} = {v}", b.cl.name);
                         }
                     }
+                    blob::KIND_HEIST => {
+                        let name = b.cl.name.clone();
+                        b.hs.on_blob(&name, &body, now);
+                    }
                     k => println!("{}: blob kind {k}, {} bytes", b.cl.name, body.len()),
                 }
             }
@@ -878,6 +890,8 @@ fn main() {
                 }
             } else if c.chauffeur {
                 chauffeur_step(b, id, &c, now);
+            } else if c.heist.is_some() {
+                b.hs.step(&mut b.cl, id, &c.names, &c.prefix, now);
             } else if c.tour {
                 if center.is_none() {
                     // 3 m east of the first player who is not a bot.

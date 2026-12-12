@@ -29,6 +29,8 @@ pub const KIND_CHAT: u8 = 8;
 pub const KIND_HELLO_CHAT: u8 = 9;
 /// Server to client: go there (a chat command, /tp <name>). f32 x, y, z, heading (as the game gives it), string to whom.
 pub const KIND_GOTO: u8 = 10;
+/// Both ways: robberies and the police between players (see `crate::heist`).
+pub const KIND_HEIST: u8 = 11;
 
 /// The longest chat line, in characters; longer ones are cut.
 pub const MAX_CHAT_CHARS: usize = 150;

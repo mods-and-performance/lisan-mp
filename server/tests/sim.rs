@@ -688,3 +688,67 @@ fn tp_sends_you_to_a_player_out_of_range_and_is_not_said_to_all() {
     let l = lines(a, &w);
     assert!(l.iter().any(|l| l == "No player called \"zed\".") && l.iter().any(|l| l == "/tp <name>: Beto"), "{l:?}");
 }
+
+/// A robbery over a lossy network: the other player is asked, goes on duty and arrests the robber.
+#[test]
+fn a_robbery_the_police_and_an_arrest_with_10_percent_loss() {
+    use vimp_proto::{blob, heist::*, vehicle, NODE_VEHICLE};
+    let mut w = World::new(Conditions::bad(0.10), 23);
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    for i in [a, b] {
+        w.cl[i].send_blob(blob::KIND_HELLO_CHAT, &[]);
+        w.cl[i].send_blob(blob::KIND_HEIST, &[ACT_HELLO]);
+    }
+    let view_of = |w: &World, i: usize| {
+        w.cl[i].blobs.iter().rev().filter(|(k, _)| *k == blob::KIND_HEIST).find_map(|(_, b)| read_view(b)).expect("a view")
+    };
+    let lines = |w: &World, i: usize| -> String {
+        let chat = w.cl[i].blobs.iter().filter(|(k, _)| *k == blob::KIND_CHAT).filter_map(|(_, b)| blob::read_chat(b));
+        chat.map(|(_, _, l)| l).collect::<Vec<_>>().join(" | ")
+    };
+    // Beto's car is made the police car, then he leaves it.
+    w.cl[b].claim(1, ENTITY_VEHICLE);
+    w.run(1500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(400.0));
+    });
+    let car = w.cl[b].mine[&1];
+    let idb = w.id(b);
+    w.cl[b].set_node(car, NODE_APPEARANCE, appearance(0xC0FFEE, 0));
+    w.cl[b].set_node(idb, NODE_VEHICLE, vehicle(car, -1));
+    w.cl[b].send_blob(blob::KIND_CHAT, b"/copcar");
+    // Ana is in the street: no robbery; then she saves the store and robs it.
+    w.cl[a].send_blob(blob::KIND_CHAT, b"/rob");
+    w.cl[a].send_blob(blob::KIND_CHAT, b"/store Corner shop");
+    w.run(1500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(400.0));
+    });
+    assert!(w.core.heist.robbers().is_empty());
+    assert!(lines(&w, a).contains("Saved: Corner shop"), "{}", lines(&w, a));
+    w.cl[a].send_blob(blob::KIND_CHAT, b"/rob");
+    w.run(1500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(400.0));
+    });
+    let v = view_of(&w, b);
+    assert_eq!((v.role, v.flags & VF_OFFER, v.title.as_str(), v.police_model), (ROLE_CIV, VF_OFFER, "Corner shop", 0xC0FFEE));
+    w.cl[b].send_blob(blob::KIND_HEIST, &[ACT_COP]);
+    w.cl[a].send_blob(blob::KIND_CHAT, b"/tp Beto");
+    w.run(1500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(400.0));
+    });
+    let v = view_of(&w, b);
+    assert_eq!((v.role, v.suspect, v.title.as_str()), (ROLE_COP, w.id(a), "Ana"));
+    assert!(lines(&w, a).contains("No /tp during a robbery"), "{}", lines(&w, a));
+    w.run(5000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(2.0));
+    });
+    assert!(w.core.heist.robbers().is_empty());
+    assert_eq!(view_of(&w, a).flags & VF_CUFFED, VF_CUFFED);
+    assert!(view_of(&w, b).cash >= 500);
+    // The commands were not said to everyone.
+    assert!(!lines(&w, b).contains("/rob") && !lines(&w, b).contains("/store"));
+}

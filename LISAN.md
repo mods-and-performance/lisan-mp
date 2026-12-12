@@ -46,6 +46,9 @@ found while testing in game.
    - `weapon_lab=1` tries give-item cells on lab peds and logs which ones end up armed.
    - `remote_model`, `collision_fix` and `split_test` are diagnostic settings.
 
+7. **Robberies and police between players.** One player robs a store; the others can help, or respond in a patrol
+   car and arrest them. The server has the rules (`server/src/heist.rs`). How to play: `docs/HEIST.md`.
+
 ## Running it with lisan
 
 The game needs lisan's `mods\` loader, which leaves the `.asi` files beside `ViceHook.dll` to

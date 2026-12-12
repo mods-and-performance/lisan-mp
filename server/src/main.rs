@@ -19,7 +19,7 @@ const STATS_EVERY: Duration = Duration::from_secs(10);
 fn usage() -> ! {
     eprintln!(
         "vimp-server [--bind 127.0.0.1:{DEFAULT_PORT}] [--max 32] [--range 300] [--hz 20] [--name VI:MP] [--spawn x,y,z[,heading]]
-                     [--password P] [--cfg server.cfg] [--resources dir]
+                     [--password P] [--cfg server.cfg] [--resources dir] [--heist heist.txt]
          --range: metres within which players see each other ({MIN_RANGE} to {MAX_RANGE}; cfg: vimp_range).
          --hz: snapshots a second ({MIN_TICK_HZ} to {MAX_TICK_HZ}; cfg: vimp_tick_hz). Clients send 20 a second.
          --bind 0.0.0.0:{DEFAULT_PORT} accepts players from other PCs (open the UDP port in the firewall).
@@ -27,7 +27,8 @@ fn usage() -> ! {
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
          sv_password, endpoint_add_udp, and VI:MP's vimp_spawn and vimp_resources); resources come from
-         --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg."
+         --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
+         --heist: where the stores that can be robbed, the police car and players' money are kept (docs/HEIST.md)."
     );
     std::process::exit(2)
 }
@@ -36,6 +37,7 @@ struct Opts {
     cfg_path: Option<String>,
     cfg: Option<ServerCfg>,
     resources: Option<String>,
+    heist: String,
 }
 
 fn parse_spawn(s: &str) -> Option<[f32; 4]> {
@@ -47,7 +49,7 @@ fn parse_spawn(s: &str) -> Option<[f32; 4]> {
 }
 
 fn config() -> (String, Config, Opts) {
-    let mut o = Opts { cfg_path: None, cfg: None, resources: None };
+    let mut o = Opts { cfg_path: None, cfg: None, resources: None, heist: "heist.txt".into() };
     let mut bind: Option<String> = None;
     let mut c = Config::default();
     let (mut name, mut max, mut spawn, mut password) = (None, None, None, None);
@@ -58,6 +60,7 @@ fn config() -> (String, Config, Opts) {
         match k.as_str() {
             "--bind" => bind = Some(v()),
             "--cfg" => o.cfg_path = Some(v()),
+            "--heist" => o.heist = v(),
             "--resources" => o.resources = Some(v()),
             "--max" => max = Some(v().parse().unwrap_or_else(|_| usage())),
             "--range" => range = Some(v().parse().unwrap_or_else(|_| usage())),
@@ -274,6 +277,12 @@ fn main() {
     let cfg_max = cfg.max;
     let tick_hz = cfg.tick_hz;
     let mut core = Core::new(cfg);
+    // Robberies: the stores, the police car and players' money, kept in a file beside where the server runs.
+    let heist_file = std::path::PathBuf::from(&opts.heist);
+    if let Ok(text) = std::fs::read_to_string(&heist_file) {
+        core.heist.load_text(&text);
+        log(&format!("heist: {} store(s) from {}", core.heist.stores.len(), heist_file.display()));
+    }
     let max = cfg_max;
     let mut public: Vec<(String, String)> = Vec::new();
     let mut rt = load_resources(&opts, &mut core, &mut public);
@@ -344,6 +353,14 @@ fn main() {
                 handle_out(r, &mut core);
             }
             core.step(ms());
+            if std::mem::take(&mut core.heist.dirty) {
+                // Beside it first, then over it: a server stopped in the middle keeps the old one.
+                let tmp = heist_file.with_extension("tmp");
+                let done = std::fs::write(&tmp, core.heist.to_text()).and_then(|_| std::fs::rename(&tmp, &heist_file));
+                if let Err(e) = done {
+                    log(&format!("heist: cannot write {}: {e}", heist_file.display()));
+                }
+            }
             next_tick += period;
             if next_tick < now {
                 next_tick = now + period;

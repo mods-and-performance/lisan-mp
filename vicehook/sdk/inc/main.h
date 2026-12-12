@@ -60,6 +60,7 @@ VH_API void keyboardHandlerUnregister(KeyboardHandler handler);
 #define VH_BLOCK_KEYBOARD 1
 #define VH_BLOCK_PAD_NAV 2
 #define VH_BLOCK_PAD_ENTER 4
+#define VH_BLOCK_PAD_LR 8  // the d-pad's left and right only
 VH_API void blockGameInput(uint32_t what);
 // Every pad ViceHook reads, merged: XInput pads (Xbox pads, and anything
 // DS4Windows or Steam shows as one) and, under a layer that reads controllers

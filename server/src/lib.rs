@@ -7,6 +7,7 @@
 //! nodes that change and the events that happen. It simulates nothing.
 
 pub mod ace;
+pub mod heist;
 pub mod http;
 pub mod ident;
 pub mod luaval;
@@ -18,9 +19,9 @@ use std::net::SocketAddr;
 
 use vimp_proto::blob;
 use vimp_proto::{
-    newer16, read_info_request, Item, Moved, Msg, Pose, RelRecv, RelSend, ServerInfo, DEFAULT_RANGE, DEFAULT_TICK_HZ,
-    ENTITY_PLAYER, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_IDENTITY, RANGE_HYSTERESIS, VA_MUTED, VERSION,
-    VF_PROXIMITY,
+    newer16, read_appearance, read_health, read_info_request, read_vehicle, Item, Moved, Msg, Pose, RelRecv, RelSend, ServerInfo, DEFAULT_RANGE, DEFAULT_TICK_HZ,
+    ENTITY_PLAYER, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY,
+    NODE_VEHICLE, RANGE_HYSTERESIS, VA_MUTED, VERSION, VF_PROXIMITY,
 };
 
 pub const TICK_HZ: u16 = DEFAULT_TICK_HZ;
@@ -169,6 +170,8 @@ pub struct Core {
     script_in: Vec<ScriptIn>,
     /// The time of the datagram or tick being handled.
     now: u64,
+    /// Robberies and the police between players.
+    pub heist: heist::Heist,
 }
 
 impl Core {
@@ -185,6 +188,7 @@ impl Core {
             client_resources: Vec::new(),
             script_in: Vec::new(),
             now: 0,
+            heist: heist::Heist::default(),
         }
     }
 
@@ -540,6 +544,12 @@ impl Core {
                         self.chat_to(id, 0, "", &hi);
                     }
                     blob::KIND_CHAT => self.on_chat(id, &body),
+                    blob::KIND_HEIST => {
+                        if let Some(w) = self.who(id) {
+                            let now = self.now;
+                            self.heist.act(&w, &body, now);
+                        }
+                    }
                     blob::KIND_STATE => {
                         if let Some((bag, key, value)) = blob::read_state(&body) {
                             self.script_in.push(ScriptIn::State { from: id, bag, key, value });
@@ -568,7 +578,14 @@ impl Core {
         p.said.push_back(now);
         let name = p.name.clone();
         if let Some(rest) = command(&line, &["/tp", "/goto"]) {
+            if self.heist.busy(id) {
+                self.chat_to(id, 0, "", "No /tp during a robbery or a chase.");
+                return;
+            }
             self.teleport_to(id, &name, rest);
+            return;
+        }
+        if self.heist_command(id, &line) {
             return;
         }
         self.log.push(format!("chat: {name}: {line}"));
@@ -612,6 +629,72 @@ impl Core {
         self.chat_to(tid, 0, "", &format!("{name} is coming to you."));
     }
 
+    /// A player as the robbery rules need it.
+    fn who(&self, id: u16) -> Option<heist::Who> {
+        let p = self.players.get(&id)?;
+        let e = self.entities.get(&id)?;
+        Some(heist::Who {
+            id,
+            name: p.name.clone(),
+            account: p.license.clone().unwrap_or_else(|| format!("name:{}", p.name)),
+            pose: e.pose.map(|(_, p)| p),
+            dead: e.nodes.get(&NODE_HEALTH).and_then(|(_, d)| read_health(d)).is_some_and(|(_, dead)| dead),
+        })
+    }
+
+    /// The robbery commands of the chat (the pad does the same: client/heist.h). Whether `line` was one.
+    fn heist_command(&mut self, id: u16, line: &str) -> bool {
+        use vimp_proto::heist::{ACT_COP, ACT_HELP, ACT_QUIT, ACT_ROB, ROLE_COP};
+        let Some(w) = self.who(id) else { return false };
+        let now = self.now;
+        if command(line, &["/rob"]).is_some() {
+            self.heist.act(&w, &[ACT_ROB], now);
+        } else if command(line, &["/join"]).is_some() {
+            self.heist.act(&w, &[ACT_HELP], now);
+        } else if command(line, &["/cop", "/police"]).is_some() {
+            let on = self.heist.role(id) != ROLE_COP;
+            self.heist.act(&w, &[if on { ACT_COP } else { ACT_QUIT }], now);
+        } else if command(line, &["/quit"]).is_some() {
+            self.heist.act(&w, &[ACT_QUIT], now);
+        } else if command(line, &["/cash"]).is_some() {
+            let said = format!("You have {}.", heist::money(self.heist.cash_of(&w.account)));
+            self.chat_to(id, 0, "", &said);
+        } else if let Some(name) = command(line, &["/store"]) {
+            let said = self.heist.save_store(&w, name);
+            self.chat_to(id, 0, "", &said);
+        } else if command(line, &["/copcar"]).is_some() {
+            // The car they sit in becomes the one police get.
+            let car = self.entities.get(&id).and_then(|e| e.nodes.get(&NODE_VEHICLE)).and_then(|(_, d)| read_vehicle(d));
+            let model = car
+                .filter(|(net, _)| *net != 0)
+                .and_then(|(net, _)| self.entities.get(&net))
+                .and_then(|e| e.nodes.get(&NODE_APPEARANCE))
+                .and_then(|(_, d)| read_appearance(d))
+                .map(|(m, _)| m)
+                .filter(|&m| m != 0);
+            let said = match model {
+                Some(m) => {
+                    self.heist.set_police_model(m);
+                    "Saved: police get this car from now on."
+                }
+                None => "Sit in a police car first, then type /copcar.",
+            };
+            self.chat_to(id, 0, "", said);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Robberies, one tick: what each player sees of them, reliably.
+    fn heist_step(&mut self, now: u64) {
+        let who: Vec<heist::Who> = self.players.keys().filter_map(|&id| self.who(id)).collect();
+        for (to, body) in self.heist.step(now, &who) {
+            self.blob_to(to, blob::KIND_HEIST, &body);
+        }
+        self.log.append(&mut self.heist.log);
+    }
+
     /// A line from the server itself (joins, leaves, the console) to every player that shows chat.
     pub fn say(&mut self, line: &str) {
         let Some(line) = blob::clean_chat(line.as_bytes()) else { return };
@@ -648,6 +731,7 @@ impl Core {
     pub fn drop_player(&mut self, id: u16, why: &str) {
         let Some(p) = self.players.remove(&id) else { return };
         self.by_addr.remove(&p.addr);
+        self.heist.gone(id, &p.name);
         self.log.push(format!("leave: {} (id {id}): {why}", p.name));
         self.say(&format!("{} {}", p.name, if why == "timed out" { "lost connection" } else { "left" }));
         self.script_in.push(ScriptIn::Dropped { id, reason: why.to_string() });
@@ -666,6 +750,7 @@ impl Core {
         for id in gone {
             self.drop_player(id, "timed out");
         }
+        self.heist_step(now);
 
         let (rin, rout) = (self.cfg.range_in * self.cfg.range_in, self.cfg.range_out * self.cfg.range_out);
         let ids: Vec<u16> = self.players.keys().copied().collect();

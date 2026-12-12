@@ -674,6 +674,7 @@ void sendBlob(uint8_t kind, const std::vector<uint8_t>& body) {
     } while (off < body.size());
 }
 namespace ui { void onChat(const std::vector<uint8_t>& body); }
+namespace heist { void onBlob(const std::vector<uint8_t>& body); }
 
 
 void onItem(const Item& it, uint64_t now) {
@@ -739,6 +740,7 @@ void onItem(const Item& it, uint64_t now) {
             g_blobKind = 0;
             if (it.blobKind == 8) ui::onChat(body);  // KIND_CHAT
             else if (it.blobKind == 10) goTo(body);  // KIND_GOTO: the answer to our /tp
+            else if (it.blobKind == 11) heist::onBlob(body);  // KIND_HEIST
             else scripts::onBlob(it.blobKind, body);
         }
         break;
@@ -3287,6 +3289,8 @@ void rideStep(Ped me) {
     ui::notice("/ride", "no free seat in that car", kit::kDanger);
 }
 
+#include "heist.h"
+
 // No jacking a friend: getting into the driver's seat of a car another player drives (the game would pull them out,
 // "if he's on my team I don't want to rob him", 2026-12-11) turns into getting in beside them. Every player is a
 // friend for now. no_jack=0: off.
@@ -3835,7 +3839,7 @@ void goTo(const std::vector<uint8_t>& b) {
 
 // A line we typed, to the server (KIND_CHAT); it comes back to us with everyone else's copy.
 void ui::sendChat(const std::string& line) {
-    if (carCommand(line) || rideCommand(line)) return;  // ours, not the server's
+    if (carCommand(line) || rideCommand(line) || heist::command(line)) return;  // ours, not the server's
     if (entsCommand(line) || markCommand(line)) return;
     sendBlob(8, std::vector<uint8_t>(line.begin(), line.end()));
     logf("chat: sent %zu bytes", line.size());
@@ -5540,6 +5544,7 @@ void tickBody() {
     carStep(me);
     rideStep(me);
     noJackStep(me, nowMs());
+    heist::step(me, now);
     pedLab(me, now);
     weaponLab(me, now);
     taskSweep(now);
@@ -5727,6 +5732,7 @@ void tickBody() {
 
     // Name tags, the player list and the connection badge (ui.h).
     ui::draw(me, me.valid(), now);
+    heist::draw(me, now);  // robberies and the police (heist.h)
     // Voice, bottom right: are we talking, does the server pass it on, who else talks (voice_ui.h).
     voiceui::draw(now);
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).

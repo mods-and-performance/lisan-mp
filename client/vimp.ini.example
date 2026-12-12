@@ -56,6 +56,8 @@ freeroam_cars=
 players_only=1
 ; /car [1-4 | 0x<model key>] in the chat: a car in front of you, you at the wheel (car_command=0: off).
 car_command=1
+; Robberies (docs/HEIST.md): the police car's model key (hex) while the server knows none (/copcar saves one).
+; police_car=0x...
 ; A remote player's car that will not load here is made as this model instead (0: none; its driver is hidden).
 car_fallback=0xAB8A9425D879B1C4
 ; Metres of the game's own cars cleared where a remote player's car appears (0: off).

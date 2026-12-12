@@ -106,6 +106,18 @@ int wmain(int argc, wchar_t** argv) {
             notices();
             chat(true, "give me 2 min");
             badge({1, "Leonida Roleplay", "Alex", "", 38});
+        } else if (scene == 8 || scene == 9) {  // robberies: asked (8), police (9)
+            badge({1, "Leonida Roleplay", "Alex", "", 38});
+            HeistView v;
+            v.head = scene == 8 ? "ROBBERY IN PROGRESS" : "POLICE";
+            v.line = scene == 8 ? "Corner shop" : "Rosa is on the run: catch them";
+            v.right = scene == 8 ? "$1,240" : "$12,500";
+            v.colour = scene == 8 ? kWarn : 0x5AA2FFu;
+            v.bar = scene == 8 ? 0.62f : 0.3f;
+            heistPanel(v);
+            heistMark(0.7f, 0.4f, scene == 8 ? 0 : 1, "320 m", v.colour);
+            float used = heistPrompt(0, "HOLD D-PAD RIGHT", "HELP THEM ROB", 0.5f, kFlamingo);
+            heistPrompt(used, "HOLD D-PAD LEFT", "RESPOND AS POLICE", 0, 0x5AA2FFu);
         } else if (scene == 4) {
             // The settings menu (settings.h) over the badge and the list.
             playerList({{"Alex", "you", kSun, false, true, 1.0f, -1}}, 0, "PLAYERS", "0 near", "F3");
