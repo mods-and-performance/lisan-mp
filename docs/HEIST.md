@@ -2,7 +2,7 @@
 
 You rob a store with your own hands, as in the game itself. Everyone else is told, and can help or respond as police.
 The server has the rules (`server/src/heist.rs`); the client says what its player does and shows the rest
-(`client/heist.h`).
+(`client/heist.h`). The panel at the top (the money, what to do) is off unless `heist_panel=1` in `vimp.ini`.
 
 ## Playing
 

@@ -89,7 +89,8 @@ struct Settings {
     float voiceVolume = 1.f, micGain = 1.f;  // voice_volume, mic_gain
     float vadLevel = 0.02f;                  // voice_vad: the loudness that opens the microphone (RMS 0..1)
     std::string voiceIn, voiceOut;           // voice_input_device, voice_output_device: Windows endpoint ids ("": default)
-    bool voiceHud = true;                    // voice_hud=0: no voice chip and talkers, bottom right
+    bool voiceHud = false;                   // voice_hud=1: the voice chip and the talkers, bottom right
+    bool heistPanel = false;                 // heist_panel=1: the robbery panel at the top (the money, what to do)
     bool voiceTestTone = false;              // voice_test_tone=1 (dev): a tone instead of the microphone, talking 3 s of 5
     bool scripts = true;                     // scripts=0: do not run the server's resources (no HELLO_SCRIPTS)
     bool observe = false;                    // observe=1: measure remote players as the mirror is measured, and go near them
@@ -274,7 +275,8 @@ void loadSettings() {
     g_cfg.vadLevel = static_cast<float>(atof(iniString("voice_vad", "0.02").c_str()));
     g_cfg.voiceIn = iniString("voice_input_device", "");
     g_cfg.voiceOut = iniString("voice_output_device", "");
-    g_cfg.voiceHud = iniString("voice_hud", "1") != "0";
+    g_cfg.voiceHud = iniString("voice_hud", "0") == "1";
+    g_cfg.heistPanel = iniString("heist_panel", "0") == "1";
     g_cfg.voiceTestTone = iniString("voice_test_tone", "0") == "1";
     g_cfg.autotest = iniString("autotest", "0") == "1";
     g_cfg.observe = iniString("observe", "0") == "1";
@@ -524,12 +526,41 @@ struct Remote {
     bool engineNearWoke = false;
     bool carParked = false;
     float carPrevH = 0, carPrevFwd = 0, carSmoothFwd = 0, carYawRate = 0, carAccel = 0, carRestAgl = 0, carDriveHeading = 0;
+    float carRide = 0;         // Ride, as its owner sent it (0: not told; then learned from its poses)
+    float carSunk = 0;         // how far under that the copy is now
     int carDriveAct = 0, carDriveLogN = 0;
     uint64_t carDriveAt = 0, carAccelAt = 0;
 };
 
 // Our own vehicles: one we drive (or drove) gets a network id from the server and we send its pose.
+// How high a car's middle sits over the ground on its wheels, measured on the real car by the game that has it, and
+// sent with its model (APPEARANCE, bytes 10-11, cm). The others put their copy that high over THEIR ground: the two
+// games' floors are not always at the same height (2026-12-12: wheels sunk in the ground).
+constexpr uint8_t kCarOnGround = 1;  // a car's pose flags, bit 0: on its wheels (its height is the ground's, not a jump's)
+struct Ride {
+    float m = 0;       // 0: not known yet
+    int n = 0;
+    uint16_t told = 0;  // cm, as last sent
+    // One look at the real car. True: on its wheels.
+    bool look(float agl, float vz, float pitch, float roll) {
+        bool upright = std::fabs(pitch) < 0.4f && std::fabs(roll) < 0.4f;
+        if (agl > 0.15f && agl < 3.0f && std::fabs(vz) < 0.15f && std::fabs(pitch) < 0.1f && std::fabs(roll) < 0.1f &&
+            (n < 10 || std::fabs(agl - m) < 0.3f)) {
+            m = n ? m + (agl - m) / static_cast<float>(std::min(n + 1, 40)) : agl;
+            ++n;
+        }
+        return n >= 10 && upright && agl > 0.0f && agl < m + 0.25f;
+    }
+    bool news() const { return n >= 10 && std::abs(static_cast<int>(m * 100.0f + 0.5f) - told) >= 3; }
+    void put(std::vector<uint8_t>& d) {
+        if (n < 10) return;
+        told = static_cast<uint16_t>(m * 100.0f + 0.5f);
+        d[10] = static_cast<uint8_t>(told & 0xFF), d[11] = static_cast<uint8_t>(told >> 8);
+    }
+};
+
 struct MyVehicle {
+    Ride ride;
     Vehicle veh;
     uint16_t net = 0;
     uint64_t model = 0;
@@ -726,6 +757,7 @@ void onItem(const Item& it, uint64_t now) {
             uint64_t model;
             std::memcpy(&model, it.data.data(), 8);
             if (it.data.size() >= 16 && it.data[8] == 1) rm.crowd = true;
+            if (it.data.size() >= 16) rm.carRide = static_cast<float>(it.data[10] | it.data[11] << 8) / 100.0f;
             if (!rm.crowd) logf("entity %u (%s): model 0x%016llX", it.net, rm.name.c_str(), (unsigned long long)model);
             // A new model on a ped already made: make it again.
             if (rm.spawned && model != rm.spawnedModel && !(badModel(model) && rm.spawnedModel == g_cfg.model)) {
@@ -1610,7 +1642,9 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     // Measure ground clearance so the car's wheels cannot sink into the map floor.
     float agl = ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(rm.ped, FALSE);
     bool haveGround = agl > -5.0f && agl < 5.0f;
-    if (haveGround && std::fabs(p.vel[2]) < 0.5f) {
+    if (rm.carRide > 0.1f && rm.carRide < 3.0f) {
+        rm.carRestAgl = rm.carRide;
+    } else if (haveGround && std::fabs(p.vel[2]) < 0.5f) {
         float poseAgl = agl + dz;
         if (poseAgl >= 0.25f && poseAgl <= 2.0f) {
             if (rm.carRestAgl <= 0.0f) rm.carRestAgl = poseAgl;
@@ -1619,9 +1653,16 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     }
     float floorZ = (haveGround && rm.carRestAgl > 0.0f) ? (cur.z - agl + rm.carRestAgl) : -1e9f;
     float targetZ = std::max(p.pos[2], floorZ);
+    // On its wheels there: on its wheels here, on our own floor, be it higher or lower than theirs. More than 1.5 m
+    // apart it is another floor (a bridge ours has not loaded): the pose's height then.
+    if (floorZ > -1e8f && rm.carRide > 0.1f) {
+        if (std::fabs(p.pos[2] - floorZ) > 1.5f) floorZ = -1e9f, targetZ = p.pos[2];
+        else if (p.flags & kCarOnGround) targetZ = floorZ;
+    }
 
     float poseSpeed = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
-    bool parked = rm.carPlaced && poseSpeed < 0.2f && errH < 1.5f && std::fabs(targetZ - cur.z) < 1.5f;
+    bool parked = rm.carPlaced && poseSpeed < 0.2f && errH < 1.5f &&
+                  std::fabs(targetZ - cur.z) < (rm.carRide > 0.1f ? 0.2f : 1.5f);  // in the ground: lifted out first
     if (parked) {
         // Parked: do not overwrite rotation/velocity every frame (that made the wheels/suspension twitch upward
         // while stationary). Let the car rest naturally on its 4 wheels with handbrake on.
@@ -1683,6 +1724,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     if (errH > cs.errMax) cs.errMax = errH;
     cs.aglSum += agl;
     if (agl > cs.aglMax) cs.aglMax = agl;
+    rm.carSunk = rm.carRestAgl > 0 && haveGround ? rm.carRestAgl - agl : 0;
     cs.poseAglSum += agl + dz;  // the pose's height above our ground here (near enough over a metre or two)
     // A car someone drives: friend-driver flags and door locks refreshed every 2 s. Engine is turned on once above.
     if (now - rm.engineAt > 2000) {
@@ -4065,10 +4107,12 @@ void sendStage2(Ped me, uint64_t now) {
         std::memcpy(mv.prev, vp.pos, sizeof mv.prev);
         mv.prevT = now;
         if (inVeh && mv.veh == vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE)) vp.flags = F_VEHICLE;
+        if (mv.ride.look(ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(mv.veh, FALSE), vp.vel[2], r.x, r.y)) vp.flags |= kCarOnGround;
         if (connected && mv.net) {
-            if (!mv.modelSent) {
+            if (!mv.modelSent || mv.ride.news()) {
                 std::vector<uint8_t> d(16, 0);
                 std::memcpy(d.data(), &mv.model, 8);
+                mv.ride.put(d);
                 pushNode(mv.net, NODE_APPEARANCE, d);
                 mv.modelSent = true;
             }

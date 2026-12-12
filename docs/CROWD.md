@@ -16,6 +16,8 @@ Only one player should be the host: two would each show the other their own traf
 second word 1: the crowd's), VEHICLE for drivers, and 20 poses a second. Shared from 110 m of any player, let go past
 150 m. Left out: the dead, people indoors, birds in the air, and what the game or a script keeps for itself (clerks,
 a story's people, players' cars). A car a player gets into becomes that player's. A server takes 128 claims a player.
+A car's height over the ground on its wheels is measured by the game that has it and sent with its model (APPEARANCE,
+bytes 10-11, cm); pose flag bit 0 says it is on them. Copies, players' cars too, sit that high on the viewer's own floor.
 Copies are made by a script of their own, one at a time, nearest first, so the main one never waits for them.
 
 **Not yet.** Copies cannot be hurt, robbed or stolen (their doors are locked). Passengers, clothes and paint are not

@@ -26,6 +26,7 @@ struct Mine {
     int32_t sentCar = -1;   // the VEHICLE node last sent (its car's net)
     float prev[3] = {};
     uint64_t prevT = 0;
+    Ride ride;              // a car: how high it sits
     float dist = 0;         // to the nearest player, at the last look
 };
 std::map<uint16_t, Mine> g_mine;
@@ -279,10 +280,11 @@ void hostStep(Ped me, uint64_t now) {
     }
     for (auto& [local, m] : g_mine) {
         if (!m.net || !ENTITY::DOES_ENTITY_EXIST(m.e)) continue;
-        if (!m.told) {
+        if (!m.told || (m.kind == ENTITY_VEHICLE && m.ride.news())) {
             std::vector<uint8_t> d(16, 0);
             std::memcpy(d.data(), &m.model, 8);
             d[8] = 1;  // APPEARANCE's second word: 1, the crowd's
+            m.ride.put(d);
             pushNode(m.net, NODE_APPEARANCE, d);
             m.told = true;
         }
@@ -309,6 +311,8 @@ void hostStep(Ped me, uint64_t now) {
             for (int k = 0; k < 3; ++k) p.vel[k] = (p.pos[k] - m.prev[k]) / dt;
             if (p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1] > 100.f * 100.f) p.vel[0] = p.vel[1] = p.vel[2] = 0;
         }
+        if (m.kind == ENTITY_VEHICLE && m.ride.look(ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(m.e, FALSE), p.vel[2], p.rot[0], p.rot[1]))
+            p.flags |= kCarOnGround;
         std::memcpy(m.prev, p.pos, sizeof m.prev);
         m.prevT = now;
         Writer w(MOVE);
@@ -471,19 +475,26 @@ void report(uint64_t now) {
     if (now - at < 10000) return;
     at = now;
     int cars = 0, carsUp = 0, peds = 0, pedsUp = 0;
-    double err = 0, worst = 0;
+    double err = 0, worst = 0, sunk = 0;
+    int low = 0, rideKnown = 0;
     for (auto& [id, rm] : g_remotes) {
         if (!rm.crowd || rm.left) continue;
         (rm.kind == ENTITY_VEHICLE ? cars : peds)++;
         if (!rm.spawned) continue;
         (rm.kind == ENTITY_VEHICLE ? carsUp : pedsUp)++;
+        if (rm.kind == ENTITY_VEHICLE) {
+            rideKnown += rm.carRide > 0.1f;
+            low += rm.carSunk > 0.08f;
+            sunk = std::max(sunk, static_cast<double>(rm.carSunk));
+        }
         err += rm.lastErr;
         worst = std::max(worst, static_cast<double>(rm.lastErr));
     }
     if (!cars && !peds) return;
     int up = carsUp + pedsUp;
-    logf("crowd: copies: %d of %d cars, %d of %d people | %.2f m off on average, worst %.2f | %d made, %llu ms each, %d failed", carsUp, cars,
-         pedsUp, peds, up ? err / up : 0.0, worst, g_made, (unsigned long long)(g_made ? g_madeMs / g_made : 0), g_failed);
+    logf("crowd: copies: %d of %d cars, %d of %d people | %.2f m off on average, worst %.2f | %d made, %llu ms each, %d failed | "
+         "ride height told for %d, %d more than 8 cm low, the lowest %.2f m", carsUp, cars,
+         pedsUp, peds, up ? err / up : 0.0, worst, g_made, (unsigned long long)(g_made ? g_madeMs / g_made : 0), g_failed, rideKnown, low, sunk);
 }
 
 }  // namespace crowd

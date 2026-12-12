@@ -492,7 +492,7 @@ void draw(Ped me, uint64_t now) {
         h.head = "YOUR MONEY";
         h.right = dollars(v.cash);
     }
-    if (!h.head.empty()) kit::heistPanel(h);
+    if (g_cfg.heistPanel && !h.head.empty()) kit::heistPanel(h);
 
     // Where to go: the store, or the suspect (their own ped when it is here: smoother than what the server says).
     if (v.flags & VF_PLACE) {

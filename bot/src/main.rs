@@ -314,8 +314,11 @@ fn crowd_step(b: &mut Bot, id: u16, c: &Cfg, ctr: [f32; 3], now: u64) {
         let p = round(25.0, 8.0, tau * l as f32 / CARS as f32, F_VEHICLE);
         let (car, driver) = (b.cl.mine.get(&(1000 + l)).copied(), b.cl.mine.get(&(2000 + l)).copied());
         if let Some(car) = car {
-            b.cl.set_node(car, NODE_APPEARANCE, appearance(CAR_MODEL, 1));
-            b.cl.send_move(car, p, now);
+            b.cl.set_node(car, NODE_APPEARANCE, appearance(CAR_MODEL, 1 | 47 << 16)); // 0.47 m, measured in the game
+            // Bit 0: on its wheels, as high as its ground (a player's middle is about 1 m up).
+            let mut q = Pose { flags: F_VEHICLE | 1, ..p };
+            q.pos[2] -= 0.5;
+            b.cl.send_move(car, q, now);
         }
         if let (Some(car), Some(driver)) = (car, driver) {
             b.cl.set_node(driver, NODE_APPEARANCE, appearance(c.model, 1));
