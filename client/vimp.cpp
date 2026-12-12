@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "natives.h"
+#include "ride.h"
 #include "wire.h"
 #include "follow.h"
 #include "ui_kit.h"
@@ -533,32 +534,6 @@ struct Remote {
 };
 
 // Our own vehicles: one we drive (or drove) gets a network id from the server and we send its pose.
-// How high a car's middle sits over the ground on its wheels, measured on the real car by the game that has it, and
-// sent with its model (APPEARANCE, bytes 10-11, cm). The others put their copy that high over THEIR ground: the two
-// games' floors are not always at the same height (2026-12-12: wheels sunk in the ground).
-constexpr uint8_t kCarOnGround = 1;  // a car's pose flags, bit 0: on its wheels (its height is the ground's, not a jump's)
-struct Ride {
-    float m = 0;       // 0: not known yet
-    int n = 0;
-    uint16_t told = 0;  // cm, as last sent
-    // One look at the real car. True: on its wheels.
-    bool look(float agl, float vz, float pitch, float roll) {
-        bool upright = std::fabs(pitch) < 0.4f && std::fabs(roll) < 0.4f;
-        if (agl > 0.15f && agl < 3.0f && std::fabs(vz) < 0.15f && std::fabs(pitch) < 0.1f && std::fabs(roll) < 0.1f &&
-            (n < 10 || std::fabs(agl - m) < 0.3f)) {
-            m = n ? m + (agl - m) / static_cast<float>(std::min(n + 1, 40)) : agl;
-            ++n;
-        }
-        return n >= 10 && upright && agl > 0.0f && agl < m + 0.25f;
-    }
-    bool news() const { return n >= 10 && std::abs(static_cast<int>(m * 100.0f + 0.5f) - told) >= 3; }
-    void put(std::vector<uint8_t>& d) {
-        if (n < 10) return;
-        told = static_cast<uint16_t>(m * 100.0f + 0.5f);
-        d[10] = static_cast<uint8_t>(told & 0xFF), d[11] = static_cast<uint8_t>(told >> 8);
-    }
-};
-
 struct MyVehicle {
     Ride ride;
     Vehicle veh;
@@ -5588,8 +5563,37 @@ void combatLab(Ped me, uint64_t now) {
     }
 }
 
+// How smooth the game runs here and how much of it is ours, every 10 s: "perf: ..." (a friend's game was "not smooth
+// with the mods", 2026-12-12, and the log could not say whose time it was). Our script runs once a frame.
+void perf(double passMs) {
+    static LARGE_INTEGER freq{}, last{}, since{};
+    static int n = 0, slow = 0;
+    static double sum = 0, most = 0, longest = 0;
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq), last = since = t;
+    double gap = static_cast<double>(t.QuadPart - last.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
+    last = t;
+    ++n;
+    sum += passMs;
+    most = std::max(most, passMs);
+    longest = std::max(longest, gap);
+    slow += gap > 100.0;
+    double span = static_cast<double>(t.QuadPart - since.QuadPart) / static_cast<double>(freq.QuadPart);
+    if (span < 10.0) return;
+    int copies = 0;
+    for (auto& [id, rm] : g_remotes) copies += rm.spawned;
+    logf("perf: %.1f frames a second, longest %.0f ms, %d over 100 ms | our part %.2f ms a frame, most %.1f | %s, %d copies", n / span,
+         longest, slow, sum / n, most, !g_online ? "single player" : g_myId >= 0 ? "joined" : "joining", copies);
+    n = slow = 0;
+    sum = most = longest = 0;
+    since = t;
+}
+
 uint64_t g_prevTick = 0;
 void tick() {
+    LARGE_INTEGER p0, p1, pf;
+    QueryPerformanceCounter(&p0);
     uint64_t t0 = nowMs();
     // Our own script stalled (the pause menu, a long load): the server's silence over that time is not its own.
     // Without this, coming back from the pause menu (55 s, 2026-12-11 10:36) rejoined us as a new player (id 1 -> 4);
@@ -5603,6 +5607,9 @@ void tick() {
     tickBody();
     uint64_t took = nowMs() - t0;
     if (took > 500) logf("pause: our pass took %llu ms (%s)", (unsigned long long)took, *g_step ? g_step : "-");
+    QueryPerformanceCounter(&p1);
+    QueryPerformanceFrequency(&pf);
+    perf(static_cast<double>(p1.QuadPart - p0.QuadPart) * 1000.0 / static_cast<double>(pf.QuadPart));
 }
 
 // Join and Leave, from the settings menu.

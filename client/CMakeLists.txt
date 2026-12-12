@@ -96,6 +96,10 @@ add_executable(wire_test wire_test.cpp)
 target_link_libraries(wire_test PRIVATE ws2_32)
 target_compile_options(wire_test PRIVATE /W4 /EHsc /utf-8)
 
+# ride_test: how a car's height over the ground is learned (ride.h), no game.
+add_executable(ride_test ride_test.cpp)
+target_compile_options(ride_test PRIVATE /W4 /EHsc /utf-8)
+
 # follow_test: replays a recording through follow.h (how a remote ped follows its poses), no game.
 add_executable(follow_test follow_test.cpp)
 target_compile_options(follow_test PRIVATE /W4 /EHsc /utf-8)
