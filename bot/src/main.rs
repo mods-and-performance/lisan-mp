@@ -774,7 +774,7 @@ fn main() {
                 crew_seat: (0, 0),
                 tour: Tour::default(),
                 ch: Chauffeur::default(),
-                hs: heist::Heister::new(c.heist.as_deref().unwrap_or("")),
+                hs: heist::Heister::new(c.heist.as_deref().unwrap_or(""), c.center),
                 seen: BTreeMap::new(),
                 watch_listed: 0,
                 crowd_at: None,

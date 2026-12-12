@@ -6,13 +6,14 @@
 //! helper: the same help, but it never robs by itself and stays close to the player all the time, the getaway too.
 //! Its wanted level is made up: a star from what it does until it has run for a while.
 //! holdup: stays with the player; where they stand still for HOLDUP_WAIT_MS it draws a pistol and holds whoever is in
-//! front of them for HOLDUP_MS, then lets go. No robbery: it shows that their clerk gives up for someone else.
+//! front of them for HOLDUP_MS, then lets go. With --center x,y,z it waits there (outside a store: /tp <its name>)
+//! until the player comes, and it holds nobody up near there. No robbery: it shows that their clerk gives up for someone else.
 //! cop: goes on duty when the player robs, and runs after them.
 
 use vimp_proto::blob;
 use vimp_proto::client::Client;
 use vimp_proto::heist::*;
-use vimp_proto::{Pose, ENTITY_PLAYER, NODE_IDENTITY, NODE_WEAPON};
+use vimp_proto::{Pose, ENTITY_PLAYER, F_VEHICLE, NODE_IDENTITY, NODE_WEAPON};
 
 use crate::{gait, heading_of, shot, weapon, PISTOL, SEND_HZ};
 
@@ -42,6 +43,9 @@ pub struct Heister {
     still: ([f32; 3], u64),
     held: Option<(Held, u64, u64)>,
     tokens: u16,
+    /// holdup: where it waits for the player; None once they came.
+    post: Option<[f32; 3]>,
+    posted: Option<[f32; 3]>,
     hello: bool,
     told: bool,
     trail: Vec<[f32; 3]>,
@@ -69,8 +73,9 @@ fn gap(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 impl Heister {
     /// `what`: "helper", "robber", "cop" or "holdup" (a helper that also holds people up by itself).
-    pub fn new(what: &str) -> Heister {
-        Heister { cop: what == "cop", helper: what == "helper" || what == "holdup", holdup: what == "holdup", ..Default::default() }
+    pub fn new(what: &str, center: Option<[f32; 3]>) -> Heister {
+        let post = center.filter(|_| what == "holdup");
+        Heister { post, posted: post, trail: post.into_iter().collect(), cop: what == "cop", helper: what == "helper" || what == "holdup", holdup: what == "holdup", ..Default::default() }
     }
 
     pub fn on_blob(&mut self, name: &str, body: &[u8], now: u64) {
@@ -97,6 +102,7 @@ impl Heister {
             if now - since >= HOLDUP_MS {
                 cl.send_blob(blob::KIND_HEIST, &hold(&Held { state: HELD_FREE, ..h }));
                 println!("{s:7.1} holdup: lets go of person {}", h.token);
+                cl.send_blob(blob::KIND_CHAT, b"I let them go now. Again in about 25 s if you stay.");
                 self.held = None;
                 self.still = (h.at, now + 20_000);
                 return None;
@@ -111,7 +117,8 @@ impl Heister {
         if gap(p.pos, self.still.0) > 1.0 && now >= self.still.1 {
             self.still = (p.pos, now);
         }
-        if now < self.still.1 + HOLDUP_WAIT_MS {
+        let outside = self.post.is_some() || self.posted.is_some_and(|q| gap(p.pos, q) < 6.0);
+        if outside || p.flags & F_VEHICLE != 0 || now < self.still.1 + HOLDUP_WAIT_MS {
             return None;
         }
         self.tokens += 1;
@@ -119,6 +126,7 @@ impl Heister {
         let h = Held { state: HELD_HELD, token: self.tokens, model: 0, at };
         println!("{s:7.1} holdup: holds whoever is near {:.1} {:.1} {:.1} (person {})", at[0], at[1], at[2], h.token);
         cl.send_blob(blob::KIND_HEIST, &hold(&h));
+        cl.send_blob(blob::KIND_CHAT, b"I hold them up now, for 15 s: watch the clerk.");
         self.held = Some((h, now, now));
         Some(at)
     }
@@ -183,16 +191,22 @@ impl Heister {
             let human = r.kind == ENTITY_PLAYER && !name.starts_with(prefix) && !names.contains(&name);
             human.then(|| r.timeline.last_t().and_then(|t| r.timeline.at(t))).flatten()
         });
-        if let Some(p) = player {
+        if let (Some(post), Some(p)) = (self.post, player) {
+            if gap(post, p.pos) < 15.0 {
+                println!("{:7.1} holdup: the player is here", now as f32 / 1000.0);
+                self.post = None;
+            }
+        }
+        if let Some(p) = player.filter(|_| self.post.is_none()) {
             self.follow(p.pos);
         }
         if self.trail.is_empty() {
             return;
         }
-        if !self.told {
+        if !self.told && self.post.is_none() {
             self.told = true;
             let line = if self.holdup {
-                "Stand still in front of a clerk, gun away. After 6 s I hold them up, and they should put their hands up."
+                "Go in and stand still in front of the clerk, gun away. After 6 s I hold them up: they should give up."
             } else if self.helper {
                 "I am with you. Rob a store: I hold the people there, you take the cash."
             } else if self.cop {
@@ -220,7 +234,11 @@ impl Heister {
         }
         // Behind the player, up to 2 m, at a run or faster when far off.
         let away = player.map_or(0.0, |q| gap(was, q.pos));
-        let follow = if away > 2.0 { if away > 25.0 { CATCH_UP } else { RUN + 1.0 } } else { 0.0 };
+        if self.holdup && away > 25.0 && self.post.is_none() && player.is_some_and(|q| q.flags & F_VEHICLE == 0) {
+            self.at = (end - 4.0).max(0.0); // put there, not gliding after a car at 100 km/h
+        }
+        let chase = if self.holdup { RUN + 1.0 } else { CATCH_UP };
+        let follow = if away > 2.0 { if away > 25.0 { chase } else { RUN + 1.0 } } else { 0.0 };
         match (v.role, v.phase) {
             _ if v.flags & VF_CUFFED != 0 => self.next = now + 130_000,
             (ROLE_COP, p) => {
