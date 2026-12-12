@@ -32,6 +32,8 @@ const MAX_TAKE: u32 = 50_000;
 /// What was taken stays gone this long: its spot pays nobody again, and who comes later is told.
 const GONE_MS: u64 = 600_000;
 const SPOT_M: f32 = 0.2;
+/// Nobody holds a gun on someone further off than this.
+const HOLD_M: f32 = 30.0;
 /// Cash of one who went down: it lies there for DROP_MS, for the crew to pick up.
 const DROP_MS: u64 = 120_000;
 const DROP_M: f32 = 2.5;
@@ -338,6 +340,13 @@ impl Heist {
                 if model != 0 && self.police_model == 0 {
                     self.set_police_model(model);
                 }
+            }
+            ACT_HOLD => {
+                // To who is in a building: it is up to their game whether that is the same one.
+                let near = |h: &Held| w.pose.is_some_and(|p| dist(p.pos, h.at) < HOLD_M);
+                let Some(h) = read_hold(body).filter(|h| h.state == HELD_FREE || near(h)) else { return };
+                let to = self.all.iter().filter(|(id, o)| **id != w.id && o.shows && o.inside).map(|(&id, _)| id);
+                self.out.extend(to.map(|id| (id, held(w.id, &h))));
             }
             ACT_HELP => self.help(w, now),
             ACT_COP => self.duty(w, true),
@@ -859,6 +868,22 @@ mod tests {
             let mine = self.got.iter().filter(|(id, _)| *id == i as u16 + 1);
             mine.filter_map(|(_, b)| read_note(b)).map(|(_, a, b)| format!("{a} {b}")).collect::<Vec<_>>().join(" | ")
         }
+    }
+
+    #[test]
+    fn who_one_holds_is_told_to_the_others_in_a_building() {
+        let mut t = T::new(&["Ana", "Beto", "Carla"]);
+        t.threaten(0);
+        t.act(1, &[ACT_INSIDE, 1]);
+        t.run(300);
+        t.got.clear();
+        let h = Held { state: HELD_HELD, token: 1, model: 9, at: [3.0, 1.0, 0.0] };
+        t.act(0, &hold(&h));
+        t.act(0, &hold(&Held { at: [500.0, 0.0, 0.0], ..h }));
+        t.act(0, &hold(&Held { state: HELD_FREE, at: [500.0, 0.0, 0.0], ..h }));
+        t.run(100);
+        let got: Vec<_> = t.got.iter().filter_map(|(to, b)| read_held(b).map(|(by, h)| (*to, by, h.state))).collect();
+        assert_eq!(got, [(2, 1, HELD_HELD), (2, 1, HELD_FREE)], "not to the holder, nor to who is in the street");
     }
 
     #[test]

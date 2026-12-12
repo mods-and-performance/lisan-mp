@@ -2,7 +2,7 @@
 //! as blobs of `blob::KIND_HEIST`. The server decides everything (server/src/heist.rs); the client shows its view.
 //!
 //! Client to server: u8 action, then what that action says below.
-//! Server to client: u8 sort (MSG_VIEW, MSG_NOTE or MSG_GONE), then the body. A client that never sent ACT_HELLO gets none.
+//! Server to client: u8 sort (MSG_VIEW, MSG_NOTE, MSG_GONE or MSG_HELD), then the body. A client that never sent ACT_HELLO gets none.
 
 use crate::blob::{put_str, take_str};
 
@@ -26,11 +26,19 @@ pub const ACT_TAKE: u8 = 7;
 pub const ACT_WANTED: u8 = 8;
 /// A police car of the game's own, seen: u64 model key. Kept if the server knows none yet.
 pub const ACT_POLICE_CAR: u8 = 9;
+/// Someone of the game's own people we hold at gunpoint: `Held`. Said again every 2 s while it lasts.
+pub const ACT_HOLD: u8 = 10;
 
 pub const MSG_VIEW: u8 = 0;
 pub const MSG_NOTE: u8 = 1;
 /// What someone took: `spots`, to be gone in everyone's game.
 pub const MSG_GONE: u8 = 2;
+/// Who another player holds at gunpoint: their id (u16), then `Held`. The one like it gives up in our game too.
+pub const MSG_HELD: u8 = 3;
+
+pub const HELD_FREE: u8 = 0;
+pub const HELD_HELD: u8 = 1;
+pub const HELD_DEAD: u8 = 2;
 
 pub const ROLE_CIV: u8 = 0;
 pub const ROLE_ROBBER: u8 = 1;
@@ -204,6 +212,68 @@ pub fn read_gone(b: &[u8]) -> Option<Vec<Spot>> {
     take_spots(&b[1..])
 }
 
+/// One of the game's own people, held by a player.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Held {
+    /// HELD_*.
+    pub state: u8,
+    /// The player's own number for this person.
+    pub token: u16,
+    /// 0: whoever is nearest (a bot has no people).
+    pub model: u64,
+    pub at: [f32; 3],
+}
+
+fn put_held(b: &mut Vec<u8>, h: &Held) {
+    b.push(h.state);
+    b.extend_from_slice(&h.token.to_le_bytes());
+    b.extend_from_slice(&h.model.to_le_bytes());
+    for f in h.at {
+        b.extend_from_slice(&f.to_le_bytes());
+    }
+}
+
+fn take_held(b: &[u8]) -> Option<Held> {
+    if b.len() != 23 || b[0] > HELD_DEAD {
+        return None;
+    }
+    let f = |i: usize| f32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+    let h = Held {
+        state: b[0],
+        token: u16::from_le_bytes([b[1], b[2]]),
+        model: u64::from_le_bytes(b[3..11].try_into().unwrap()),
+        at: [f(11), f(15), f(19)],
+    };
+    h.at.iter().all(|f| f.is_finite()).then_some(h)
+}
+
+pub fn hold(h: &Held) -> Vec<u8> {
+    let mut b = vec![ACT_HOLD];
+    put_held(&mut b, h);
+    b
+}
+
+pub fn read_hold(b: &[u8]) -> Option<Held> {
+    if b.first() != Some(&ACT_HOLD) {
+        return None;
+    }
+    take_held(&b[1..])
+}
+
+pub fn held(by: u16, h: &Held) -> Vec<u8> {
+    let mut b = vec![MSG_HELD];
+    b.extend_from_slice(&by.to_le_bytes());
+    put_held(&mut b, h);
+    b
+}
+
+pub fn read_held(b: &[u8]) -> Option<(u16, Held)> {
+    if b.len() < 3 || b[0] != MSG_HELD {
+        return None;
+    }
+    Some((u16::from_le_bytes([b[1], b[2]]), take_held(&b[3..])?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +310,13 @@ mod tests {
         for n in 0..t.len() {
             assert_eq!(read_take(&t[..n]), None, "cut at {n}");
         }
+        let h = Held { state: HELD_HELD, token: 513, model: 0x0BDD_FF4B, at: [-621.5, 1640.0, 3.0] };
+        assert_eq!(read_hold(&hold(&h)), Some(h));
+        assert_eq!(read_held(&held(4, &h)), Some((4, h)));
+        for n in 0..hold(&h).len() {
+            assert_eq!(read_hold(&hold(&h)[..n]), None, "cut at {n}");
+        }
+        assert_eq!(read_hold(&hold(&Held { at: [0.0, f32::INFINITY, 0.0], ..h })), None);
         let odd = take(1, &[Spot { model: 1, at: [f32::NAN, 0.0, 0.0] }]);
         assert_eq!(read_take(&odd), None);
     }

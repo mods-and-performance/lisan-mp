@@ -38,8 +38,10 @@ The server has the rules (`server/src/heist.rs`); the client says what its playe
 
 ## Not shared yet
 
-Each game has its own clerks, customers and police. A helper sees their own clerk, and only the one who did something
-in their own game gets stars.
+Each game has its own clerks, customers and police, and only the one who did something in their own game gets stars.
+Who one player holds at gunpoint gives up in the others' games too: each picks its own person at that spot
+(`client/held.h`), and lets them go when the holder does. One who is killed goes down everywhere. A customer whom only
+one of the games has is not shown in the other.
 
 ## The police car
 
@@ -54,6 +56,7 @@ Stores, the police car and players' money are in `heist.txt` where the server ru
 
 `vimp-bot --names Rosa --count 1 --heist robber` robs where you started once you walked 60 m. When you rob, it comes and
 holds the people there while you take the cash, and gets its part.
+`--heist holdup` stays with you and holds up the clerk in front of you once you stand still for 6 s: yours should give up.
 `--heist helper` stays with you from the start and only helps. `--heist cop` comes after you when you rob. All only walk where you walked.
 
 ## The wire

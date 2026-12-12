@@ -61,7 +61,7 @@ struct Cfg {
     /// they get out), brings a car to where that drive started, waits for them to sit beside it, then drives
     /// their route: real roads, so no walls in the way.
     chauffeur: bool,
-    /// --heist helper|robber|cop: robs, helps and runs, or comes as the police (heist.rs).
+    /// --heist helper|robber|cop|holdup: robs, helps and runs, or comes as the police (heist.rs).
     heist: Option<String>,
     /// --crowd: the host's part of docs/CROWD.md with no game: 4 cars with drivers and 8 people on foot, going in
     /// circles round the first real player (or --center). To see the copies alone, with one PC.
@@ -81,7 +81,7 @@ fn usage() -> ! {
     eprintln!(
         "vimp-bot [--server 127.0.0.1:{DEFAULT_PORT}] [--count 3] [--prefix bot] [--radius 5] [--speed 1.4]\n\
          \x20        [--center x,y,z] [--model 0x32EDCFD0174003E8] [--wander] [--seconds N] [--names Ana,Mateo] [--showcase] [--crew]\n\
-         \x20        [--tour] [--heist helper|robber|cop] [--watch] [--crowd] [--lag ms [--loss percent]]\n\
+         \x20        [--tour] [--heist helper|robber|cop|holdup] [--watch] [--crowd] [--lag ms [--loss percent]]\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
 \n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)"
     );
@@ -185,7 +185,7 @@ fn cfg() -> Cfg {
                 c.scripts = true;
             }
             "--heist" => {
-                if !["helper", "robber", "cop"].contains(&v.as_str()) {
+                if !["helper", "robber", "cop", "holdup"].contains(&v.as_str()) {
                     usage();
                 }
                 c.heist = Some(v);

@@ -5,10 +5,11 @@
 // /patrol (here).
 // Included by vimp.cpp inside its anonymous namespace, after ui.h and the car command.
 #pragma once
+#include "held.h"
 
 namespace heist {
 
-enum : uint8_t { ACT_HELLO, ACT_HELP = 2, ACT_COP, ACT_QUIT, ACT_INSIDE, ACT_THREATEN, ACT_TAKE, ACT_WANTED, ACT_POLICE_CAR };
+enum : uint8_t { ACT_HELLO, ACT_HELP = 2, ACT_COP, ACT_QUIT, ACT_INSIDE, ACT_THREATEN, ACT_TAKE, ACT_WANTED, ACT_POLICE_CAR, ACT_HOLD };
 enum : uint8_t { ROLE_CIV, ROLE_ROBBER, ROLE_COP };
 enum : uint8_t { PHASE_NONE, PHASE_ROBBING, PHASE_GETAWAY };
 enum : uint8_t { VF_SAFE = 1, VF_OFFER = 2, VF_CUFFED = 4, VF_PLACE = 8, VF_HEAT = 16 };
@@ -80,6 +81,35 @@ void onGone(const std::vector<uint8_t>& b) {
     }
 }
 
+// Who another player holds, and who of ours that is (held.h).
+struct Theirs {
+    uint8_t state = held::FREE;
+    uint64_t model = 0, heardAt = 0, firstAt = 0;
+    float at[3] = {};
+    Ped ped;
+    held::Theirs how;
+    bool given = false, done = false, saidNone = false;
+};
+std::map<uint32_t, Theirs> g_theirs;  // by the player's id and their number for the person
+std::string nameOfRemote(uint16_t id) {
+    auto f = g_remotes.find(id);
+    return f != g_remotes.end() ? f->second.name : std::string("?");
+}
+void onHeld(const std::vector<uint8_t>& b) {
+    if (b.size() != 26) return;
+    uint16_t by = static_cast<uint16_t>(b[1] | (b[2] << 8)), token = static_cast<uint16_t>(b[4] | (b[5] << 8));
+    Theirs& t = g_theirs[(static_cast<uint32_t>(by) << 16) | token];
+    t.heardAt = nowMs();
+    if (!t.firstAt) {
+        t.firstAt = t.heardAt;
+        std::memcpy(&t.model, &b[6], 8);
+    }
+    if (t.state != b[3]) logf("heist: held: player %u (%s) says their person %u is %s", by, nameOfRemote(by).c_str(), token,
+                              b[3] == held::DEAD ? "dead" : b[3] == held::HELD ? "at gunpoint" : "let go");
+    t.state = b[3];
+    std::memcpy(t.at, &b[14], 12);
+}
+
 void onBlob(const std::vector<uint8_t>& b) {
     size_t at = 0;
     auto str = [&](std::string& out) {
@@ -100,6 +130,7 @@ void onBlob(const std::vector<uint8_t>& b) {
         return;
     }
     if (!b.empty() && b[0] == 2) { onGone(b); return; }
+    if (!b.empty() && b[0] == 3) { onHeld(b); return; }
     if (b.size() < 41 || b[0] != 0) return;
     View v;
     v.role = b[1]; v.phase = b[2]; v.flags = b[3]; v.progress = b[4]; v.crew = b[5]; v.cops = b[6];
@@ -244,6 +275,168 @@ uint64_t entityKey(uintptr_t e) {
     return key;
 }
 
+// ---- the same people at gunpoint in every game (held.h) ------------------------------------------------------------
+struct Mine { Ped ped; uint16_t token = 0; uint64_t model = 0; held::Ours say; };
+std::vector<Mine> g_held;
+
+bool guardedGives(Ped p) {
+    return guardedInt([&] { return PED::_IS_PED_INTIMIDATED(p); }, 0) != 0;
+}
+bool guardedDead(Entity e) {
+    return guardedInt([&] { return ENTITY::IS_ENTITY_DEAD(e); }, 0) != 0;
+}
+bool guardedThere(Entity e) {
+    return e.valid() && guardedInt([&] { return ENTITY::DOES_ENTITY_EXIST(e); }, 0) != 0;
+}
+uint64_t personModel(Ped p) {
+    uint64_t m = modelOf(p);
+    return m ? m : modelKeyOf(p);
+}
+bool byOthers(Ped p) {
+    for (auto& [k, t] : g_theirs)
+        if (t.given && t.state == held::HELD && t.ped == p) return true;
+    return false;
+}
+bool byUs(Ped p, uint64_t now) {
+    for (auto& m : g_held)
+        if (m.ped == p) return now - m.say.aimedAt < held::kAimedMs;
+    return false;
+}
+void weHold(Ped p, uint64_t now) {
+    for (auto& m : g_held)
+        if (m.ped == p) { m.say.aimedAt = now; return; }
+    if (g_held.size() >= 8) return;
+    static uint16_t token = 0;
+    Mine m;
+    m.ped = p, m.token = ++token, m.model = personModel(p);
+    m.say.aimedAt = now;
+    g_held.push_back(m);
+}
+// Tells the others whom we hold, while it lasts.
+void sayHeld(uint64_t now) {
+    static uint64_t next = 0;
+    if (now < next) return;
+    next = now + 250;
+    for (size_t i = 0; i < g_held.size();) {
+        Mine& m = g_held[i];
+        bool there = guardedThere(m.ped), dead = there && guardedDead(m.ped);
+        if (!there || g_inside != 1) m.say.aimedAt = 0;
+        if (held::say(m.say, dead, there && g_inside == 1 && guardedGives(m.ped) && !byOthers(m.ped), now)) {
+            Vector3 at = there ? ENTITY::GET_ENTITY_COORDS(m.ped, FALSE) : Vector3{};
+            std::vector<uint8_t> b(24);
+            b[0] = ACT_HOLD;
+            b[1] = m.say.said;
+            std::memcpy(&b[2], &m.token, 2);
+            std::memcpy(&b[4], &m.model, 8);
+            float xyz[3] = {at.x, at.y, at.z};
+            std::memcpy(&b[12], xyz, 12);
+            sendBlob(11, b);
+            static uint8_t said = 255;
+            static uint16_t of = 0;
+            if (said != m.say.said || of != m.token)
+                logf("heist: held: our person %u (0x%016llX) at %.1f %.1f %.1f: %s", m.token, (unsigned long long)m.model, at.x, at.y, at.z,
+                     m.say.said == held::DEAD ? "dead" : m.say.said == held::HELD ? "at gunpoint, told" : "let go, told");
+            said = m.say.said, of = m.token;
+        }
+        if (m.say.said != held::HELD) g_held.erase(g_held.begin() + static_cast<ptrdiff_t>(i));
+        else ++i;
+    }
+}
+
+bool guardedGiveUp(Ped p, Entity to, held::What how) {
+    __try {
+        // Who, towards whom, then an int and five switches: 0, as ReVIved-MP found to work in this build.
+        if (how == held::GIVE_UP) TASK::_TASK_INTIMIDATED_2(p, to, 0, FALSE, FALSE, FALSE, FALSE, FALSE);
+        else TASK::TASK_HANDS_UP(p, 4500, to, -1, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool guardedFall(Ped p) {
+    __try { ENTITY::SET_ENTITY_HEALTH(p, 0, Entity{}, FALSE, FALSE); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedLetGo(Ped p) {
+    __try { TASK::CLEAR_PED_TASKS(p, FALSE, FALSE); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// The game's own people round us: no players' copies.
+std::vector<Ped> peopleHere(Ped me) {
+    Ped around[96];
+    int n = guardedNearbyPeds(me, around, 96);
+    std::vector<Ped> out;
+    for (int i = 0; i < n; ++i) {
+        Ped p = around[i];
+        bool copy = p == me;
+        for (auto& [id, rm] : g_remotes) copy = copy || (rm.spawned && rm.ped == p);
+        if (!copy && guardedThere(p) && guardedInt([&] { return PED::IS_PED_HUMAN(p); }, 0)) out.push_back(p);
+    }
+    return out;
+}
+// Whom the others hold gives up here too.
+void showHeld(Ped me, uint64_t now) {
+    static uint64_t next = 0;
+    if (now < next) return;
+    next = now + 250;
+    for (auto it = g_theirs.begin(); it != g_theirs.end();) {
+        Theirs& t = it->second;
+        uint16_t by = static_cast<uint16_t>(it->first >> 16), token = static_cast<uint16_t>(it->first);
+        if (t.state == held::HELD && now - t.heardAt > held::kSilentMs) t.state = held::FREE;
+        bool there = guardedThere(t.ped);
+        if (t.state == held::FREE || (t.state == held::DEAD && (t.done || now - t.heardAt > held::kSilentMs))) {
+            if (t.state == held::FREE && t.given && there && !guardedDead(t.ped) && !byUs(t.ped, now))
+                logf("heist: held: ours for player %u's %u is let go%s", by, token, guardedLetGo(t.ped) ? "" : " (refused)");
+            it = g_theirs.erase(it);
+            continue;
+        }
+        ++it;
+        if (g_inside != 1) continue;
+        if (!there) {
+            t.ped = Ped{};
+            t.given = false;
+            t.how = held::Theirs{};
+            std::vector<Ped> who = peopleHere(me);
+            std::vector<held::Person> all;
+            for (Ped p : who) {
+                held::Person o;
+                Vector3 at = ENTITY::GET_ENTITY_COORDS(p, FALSE);
+                o.model = personModel(p), o.at[0] = at.x, o.at[1] = at.y, o.at[2] = at.z;
+                o.taken = guardedDead(p);
+                for (auto& [k, x] : g_theirs) o.taken = o.taken || (x.ped.valid() && x.ped == p);
+                all.push_back(o);
+            }
+            int i = held::pick(all, t.model, t.at);
+            if (i < 0) {
+                if (!t.saidNone) logf("heist: held: player %u (%s) holds 0x%016llX at %.1f %.1f %.1f: none of our %zu people here fits", by,
+                                      nameOfRemote(by).c_str(), (unsigned long long)t.model, t.at[0], t.at[1], t.at[2], who.size());
+                t.saidNone = true;
+                continue;
+            }
+            t.ped = who[i];
+            logf("heist: held: player %u (%s) holds 0x%016llX: ours is 0x%016llX, %.1f m from there (%zu people here)", by, nameOfRemote(by).c_str(),
+                 (unsigned long long)t.model, (unsigned long long)all[i].model, std::hypot(all[i].at[0] - t.at[0], all[i].at[1] - t.at[1]), who.size());
+        }
+        if (t.state == held::DEAD) {
+            t.done = true;
+            if (!guardedDead(t.ped)) logf("heist: held: ours goes down too%s", guardedFall(t.ped) ? "" : " (refused)");
+            continue;
+        }
+        if (guardedDead(t.ped)) continue;  // ours is, theirs is not: as it is
+        bool gives = guardedGives(t.ped);
+        if (gives && t.given && !t.done) {
+            t.done = true;
+            logf("heist: held: ours gives up too, %llu ms after we heard (try %d)", (unsigned long long)(now - t.firstAt), t.how.tries);
+        }
+        if (byUs(t.ped, now)) continue;  // we hold them ourselves: the game does it
+        held::What w = held::next(t.how, gives, now);
+        if (w == held::NOTHING) continue;
+        auto f = g_remotes.find(by);
+        Entity to = f != g_remotes.end() && f->second.spawned && guardedThere(f->second.ped) ? Entity(f->second.ped) : Entity(me);
+        bool ok = guardedGiveUp(t.ped, to, w);
+        t.given = true;
+        if (t.how.tries <= 4) logf("heist: held: ours is told to %s (try %d)%s", w == held::GIVE_UP ? "give up" : "put their hands up", t.how.tries, ok ? "" : ": CRASHED (guarded)");
+    }
+}
+
 // A gun held on one of the game's own people for a moment.
 void threats(Ped me, uint64_t now) {
     static uint64_t since = 0, said = 0;
@@ -256,7 +449,9 @@ void threats(Ped me, uint64_t now) {
     }
     if (!on) { since = 0; return; }
     if (!since) since = now;
-    if (now - since < 400 || now - said < 5000) return;
+    if (now - since < 400) return;
+    weHold(t, now);
+    if (now - said < 5000) return;
     said = now;
     if (g_view.role != ROLE_ROBBER) logf("heist: we hold a gun on someone in here");
     act(ACT_THREATEN);
@@ -383,6 +578,8 @@ void step(Ped me, uint64_t now) {
         g_patrolAsk = false;
         g_law = false;
         g_starsSaid = 0;
+        g_held.clear();
+        g_theirs.clear();
         if (g_myId >= 0) act(ACT_HELLO);
     }
     if (g_myId < 0 || !me.valid()) return;
@@ -393,6 +590,7 @@ void step(Ped me, uint64_t now) {
             if (!in) sayTaken(now, true);
             g_inside = in;
             logf("heist: we are %s a building", in ? "in" : "out of");
+            if (in) logf("heist: %zu of the game's people round here", peopleHere(me).size());
             act(ACT_INSIDE, static_cast<uint8_t>(in));
         }
     }
@@ -402,6 +600,8 @@ void step(Ped me, uint64_t now) {
         threats(me, now);
         takings(me, now);
     }
+    sayHeld(now);
+    showHeld(me, now);
     while (!g_gone.empty() && now - g_gone.front().when > kGoneMs) {  // the store has stocked up
         guardedHide(g_gone.front(), false);
         g_gone.erase(g_gone.begin());
