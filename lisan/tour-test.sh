@@ -10,7 +10,7 @@ mkdir -p $I/mods && cp $D/stage/mods/* $I/mods/
 $D/src/target/release/vimp-server.exe --bind 127.0.0.1:7788 > $D/server-ingame.log 2>&1 &
 sleep 1
 # ROSA_LATER=1: no Rosa yet (start her by hand once the player stands outside: she tours where she first sees them).
-[ -z "$ROSA_LATER" ] && $D/src/target/release/vimp-bot.exe --server 127.0.0.1:7788 --names Rosa --count 1 --tour --lag 120 --loss 3 > $D/bot-ingame.log 2>&1 &
+[ -z "$ROSA_LATER" ] && $D/src/target/release/vimp-bot.exe --server 127.0.0.1:7788 --names Rosa --count 1 ${ROSA_DOES:---tour} --lag 120 --loss 3 > $D/bot-ingame.log 2>&1 &
 # TOUR_FG_OFF=1: no frame generation (its start at the world entry took the card down twice in a row, 2026-12-11).
 if [ -n "$TOUR_FG_OFF" ]; then export LAUNCH_ENV="LARP_FRAME_GENERATION=off"; else unset LAUNCH_ENV; fi
 # TOUR_DRED=1: the card's crash recorder on (LARP_D3D12_DRED=1, options.ini gpu_debug): 0 of 15 world-entry hangs
