@@ -8,6 +8,10 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+# No path of this PC in what we hand out: __FILE__ (asserts, libopus) starts at the repository.
+get_filename_component(VIMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+file(TO_NATIVE_PATH "${VIMP_ROOT}/" VIMP_ROOT_NATIVE)
+add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${VIMP_ROOT_NATIVE}>")
 # The commit this vimp.asi comes from, for its log's first lines (taken when cmake configures).
 execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
                 OUTPUT_VARIABLE VIMP_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
