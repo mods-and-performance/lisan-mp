@@ -100,6 +100,10 @@ target_compile_options(wire_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(ride_test ride_test.cpp)
 target_compile_options(ride_test PRIVATE /W4 /EHsc /utf-8)
 
+# aim_order_test: when a copy is told to raise its gun (aim_order.h), no game.
+add_executable(aim_order_test aim_order_test.cpp)
+target_compile_options(aim_order_test PRIVATE /W4 /EHsc /utf-8)
+
 # follow_test: replays a recording through follow.h (how a remote ped follows its poses), no game.
 add_executable(follow_test follow_test.cpp)
 target_compile_options(follow_test PRIVATE /W4 /EHsc /utf-8)

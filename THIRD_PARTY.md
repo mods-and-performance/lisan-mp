@@ -25,6 +25,13 @@ VI:MP's own code is MIT (`LICENSE`). It includes or builds on the following.
 | libopus 1.5.2 (Xiph.Org Foundation and contributors), https://opus-codec.org | BSD-3-Clause | The voice chat's codec, built into `vimp.asi` from source. `tools/fetch-opus.ps1` downloads it into `third_party/opus` and checks its SHA-256. |
 | pma-voice (AvarianKnight), https://github.com/AvarianKnight/pma-voice | MIT | Not copied. `testdata/example/resources/pma-test` is our own test resource that calls its exports; get pma-voice from its repository. |
 
+## Findings used, our own code
+
+| What | Licence | What we took |
+|---|---|---|
+| VI-MP (bcortezf), https://github.com/bcortezf/VI-MP, the later versions than the one this is based on; parts of them ported from vimp (gecko-vimp, Geckomacabre), commit c4a47fe | GPL-3.0-or-later | How `TASK_SHOOT_WITH_WEAPON` is told to aim and hold (`client/aim_order.h`), and the marker style and arguments for a player on the map (`mapFriendsStep` in `client/vimp.cpp`). |
+| ReVIved-MP, https://github.com/ReVIvedMP/ReVIved-MP | GPL-3.0 | Their test that a standing copy holds its aim when its goal is a few metres ahead at speed 0 (`standGoal` in `client/aim_order.h`). |
+
 ## Reference only, no code taken
 
 FiveM / OneSync (citizenfx/fivem), alt:V, gta6-coop (MIT), and RAGEngineer's GTAVI-Native-Database (MIT) and

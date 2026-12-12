@@ -163,6 +163,7 @@ std::vector<Opt>& opts() {
     o.push_back(toggle("debug", "Interface", "Debug panel", "The network and sync panel, top left, and the world marks.",
                        &g_cfg.debug, [](bool on) { if (on) g_debugShown = true; }));
     o.push_back(toggle("tags", "Interface", "Name tags", "Names, health and state over other players.", &g_cfg.tags));
+    o.push_back(toggle("map_friends", "Interface", "Friends on the map", "A marker on the minimap and the map for players near you.", &g_cfg.mapFriends));
     o.push_back(number("tag_range", "Interface", "Name tag distance", "Players further away get no tag.", &ui::s.tagRange,
                        numbers({50, 100, 150, 250, 500}, metresLabel)));
     o.push_back(number("tag_lead_ms", "Interface", "Name tag timing",

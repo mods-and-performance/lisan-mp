@@ -25,6 +25,11 @@ debug_key=F11
 
 ; Interface (client\ui.h). Name tags show up to tag_range metres away, smaller and fainter further off.
 tag_range=150
+; Other players near you are marked on the minimap and the map (0: no).
+map_friends=1
+; Another player who aims raises the gun here too (0: no). aim_way: auto, or 1 / 2 to force one way (see the log, "aim").
+;aim_pose=1
+;aim_way=auto
 ; Name tag timing in ms (-200 to 200). Turning the camera, tags that trail their players need more, tags that
 ; run ahead less; 0 draws them with the camera as the game reports it. The settings menu changes it live.
 tag_lead_ms=33

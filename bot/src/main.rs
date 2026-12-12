@@ -614,7 +614,7 @@ fn tour_step(b: &mut Bot, id: u16, ctr: [f32; 3], now: u64) -> Option<bool> {
     let still = |p: [f32; 3]| Pose { pos: p, heading: 0.0, vel: [0.0; 3], flags: 0, rot: [0.0; 2] };
     let mut hp = (164i16, false);
     let mut weap = weapon(0, false);
-    let pose;
+    let mut pose;
     if t < 12.0 {
         enter(b, "walk", "runs in circles, jumps at 4 s and 9 s", now);
         let p = at(t);
@@ -637,7 +637,7 @@ fn tour_step(b: &mut Bot, id: u16, ctr: [f32; 3], now: u64) -> Option<bool> {
         }
         pose = Pose { pos: p, heading: heading_of(vel[0], vel[1]), vel, flags, rot: [0.0; 2] };
     } else if t < 24.0 {
-        enter(b, "shoot", "pistol out, aims 12 m north, a shot every 0.6 s", now);
+        enter(b, "shoot", "pistol out, aims 12 m north, a shot every 0.6 s, walks to the side and back", now);
         // The aim point again every 200 ms, as a player's game sends it (the copy lets go of an aim 1 s old); a
         // hand's sway of 2 cm makes each a change (set_node sends only changes).
         let sway = if (now / 200) % 2 == 0 { 0.0 } else { 0.02 };
@@ -648,7 +648,13 @@ fn tour_step(b: &mut Bot, id: u16, ctr: [f32; 3], now: u64) -> Option<bool> {
             b.tour.last_shot = now;
             b.cl.event(id, EVENT_SHOOT, shot(target), now);
         }
+        // Standing for 7 s, then 2.5 s of walking to the side and back, the gun still up.
         pose = still(stand);
+        if t >= 19.0 {
+            let out = t < 21.5;
+            pose.pos[0] += 1.4 * if out { t - 19.0 } else { 24.0 - t };
+            pose.vel = [if out { 1.4 } else { -1.4 }, 0.0, 0.0];
+        }
     } else if t < 36.0 {
         enter(b, "hurt", "health 164 down to 64, dead for 4 s, back at 164", now);
         hp = if t < 30.0 {

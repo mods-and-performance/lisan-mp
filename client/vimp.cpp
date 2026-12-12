@@ -29,6 +29,7 @@
 #include "ride.h"
 #include "wire.h"
 #include "follow.h"
+#include "aim_order.h"
 #include "ui_kit.h"
 #include "scripts.h"
 #include "voice.h"
@@ -104,7 +105,8 @@ struct Settings {
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
     int noJack = 3;                          // no_jack: 0 off; 1 doors locked + put beside; 2 GTA V ped flags; 3 block
                                              // Triangle/F near a friend's car and seat beside them (+ slide/seat guards)
-    int aimWay = 0;                          // aim_way: 0-3 (see guardedAimAt; none raised the gun, 3 walked off 9 m); test (-1): 2 and 3
+    int aimWay = 0;                          // aim_way: auto (0), 1 or 2 (guardedAimStand), test (-1): both in turn
+    bool mapFriends = true;                  // map_friends=0: no marker for other players on the minimap and the map
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
     bool shotFx = true;                      // shot_fx=0: another player's shots are not shown
     bool aimPose = true;                     // aim_pose=0: an aiming copy keeps its gun lowered
@@ -328,11 +330,12 @@ void loadSettings() {
     g_cfg.aimFace = iniString("aim_face", "1") != "0";
     {
         g_cfg.noJack = std::clamp(std::atoi(iniString("no_jack", "3").c_str()), 0, 3);
-        std::string aw = iniString("aim_way", "0");
-        g_cfg.aimWay = aw == "test" ? -1 : std::atoi(aw.c_str()) % 4;
+        std::string aw = iniString("aim_way", "auto");
+        g_cfg.aimWay = aw == "test" ? -1 : std::clamp(std::atoi(aw.c_str()), 0, 2);
     }
     g_cfg.shotFx = iniString("shot_fx", "1") != "0";
     g_cfg.aimPose = iniString("aim_pose", "1") != "0";
+    g_cfg.mapFriends = iniString("map_friends", "1") != "0";
     g_cfg.shotDamage = std::atoi(iniString("shot_damage", "0").c_str());
     g_cfg.placeClear = iniString("place_clear", "0") == "1";
     g_cfg.blendAsSpeed = iniString("blend_as", "gait") == "speed";
@@ -477,6 +480,8 @@ struct Remote {
     uint64_t floatSince = 0, floorOkSince = 0, lastFloatEnd = 0;
     uint32_t floatMinMs = 4000;
     int floatCount = 0;
+    int blip = 0;              // map_friends: its marker, and the copy it is on (mapFriendsStep)
+    Entity blipOn{};
     bool hiddenNoCar = false;  // in a vehicle we have no copy of: hidden, not walking in the air (seatPed)
     uint64_t weapon = 0;
     bool aiming = false;
@@ -495,9 +500,10 @@ struct Remote {
     bool dead = false, haveHealth = false;
     uint64_t lastShot = 0;
     int shotsLogged = 0, shotsShown = 0;
-    bool aimTasked = false;    // aim_pose: the aim order is on
-    float aimTaskAt[3] = {};   // where it was aimed
-    uint64_t aimTaskWhen = 0;
+    aimorder::State aimOrder;  // aim_pose: its gun raised (aim_order.h)
+    int aimMisses = 0, aimMeasures = 0;
+    float shotAt[3] = {};      // where its last shot went
+    bool shotAtSet = false;
     int aimLogged = 0, aimSelfShots = 0;
     int jumpWay = -1;          // the way of the jump playing now
     follow::State follow;      // walk orders and standing (follow.h)
@@ -1228,8 +1234,64 @@ void feedMirror(uint64_t now, Pose p, uint64_t model) {
     rm.lastSeen = now;
 }
 
+// ---- other players on the map -------------------------------------------------------------------
+// The game's own marker for a companion, attached to the copy, so it moves with it and with the car it sits in. Only
+// for players near enough to have a copy here. The game names markers after its own players only: the name tag and
+// the player list say who it is.
+bool guardedBlipAdd(Ped p, int& out) {
+    __try {
+        // BLIP_ADD_FOR_ENTITY(blip_style_buddy, ped, the modifier the game's own scripts give with it, 0, no offset, TRUE)
+        out = vh::invoke<int>(0x2591839EDC08B3D0ull, static_cast<Hash>(0x811F9939u), p, static_cast<Hash>(0xEA2BE367u), 0, Vector3{}, TRUE);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool guardedBlipExists(int blip, bool& out) {
+    __try {
+        out = vh::invoke<BOOL>(0xBF7F4C4E327D05E8ull, blip) != 0;  // DOES_BLIP_EXIST
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void dropBlip(Remote& rm) {
+    if (!rm.blip) return;
+    int ref = rm.blip;  // REMOVE_BLIP takes the address of the number
+    rm.blip = 0;
+    rm.blipOn = Entity{};
+    __try {
+        vh::invoke<void>(0xB8555AB50D3C3625ull, reinterpret_cast<Any>(&ref));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+// Twice a second: a marker on each player's copy that has none.
+void mapFriendsStep(uint64_t now) {
+    static uint64_t next = 0;
+    static int made = 0, failed = 0;
+    if (now < next) return;
+    next = now + 500;
+    for (auto& [id, rm] : g_remotes) {
+        if (rm.kind != ENTITY_PLAYER || id == kMirrorId) continue;
+        bool here = g_cfg.mapFriends && rm.spawned && ENTITY::DOES_ENTITY_EXIST(rm.ped);
+        bool exists = false;
+        if (rm.blip && (!here || !(rm.blipOn == rm.ped) || (guardedBlipExists(rm.blip, exists) && !exists))) dropBlip(rm);
+        if (!here || rm.blip || failed >= 10) continue;
+        int b = 0;
+        if (guardedBlipAdd(rm.ped, b) && b) {
+            rm.blip = b;
+            rm.blipOn = rm.ped;
+            if (++made <= 10) logf("map: player %u (%s) is marked on the map (marker %d)", id, rm.name.c_str(), b);
+        } else {
+            logf("map: player %u (%s): the game made no marker (%d of 10 tries)", id, rm.name.c_str(), ++failed);
+        }
+    }
+}
+
 // ---- remote peds --------------------------------------------------------------------------------
 void deletePed(Remote& rm) {
+    dropBlip(rm);
+    rm.aimOrder = aimorder::State{};
     if (rm.pinnedInterior) INTERIOR::UNPIN_INTERIOR(rm.pinnedInterior), rm.pinnedInterior = 0;
     rm.floating = false;
     if (!rm.spawned) return;
@@ -2198,7 +2260,6 @@ const char* kJumpWays[kJumpWayCount] = {"TASK_JUMP(ped,0)", "TASK_JUMP(ped,1)", 
                                         "_TASK_JUMP_2 ahead, run kept", "TASK_JUMP(ped,1), run kept"};
 struct JumpStats { int tried = 0, jumped = 0, anim = 0; } g_jumps[kJumpWayCount];
 uint32_t g_jumpTurn = 0;
-uint32_t g_aimTurn = 0;
 
 void doJump(Ped ped, int way, const Pose& p) {
     if (way == 4) {
@@ -2391,27 +2452,105 @@ bool guardedRegroup(Ped p, Ped me) {
         return false;
     }
 }
-// Aim, standing where the sender stands: the walk-while-aiming task to the sender's spot. Not firing (p5 0): with
-// p5 1 the crew lab's bots fired (2026-12-10). To its own spot, renewed every 2 s, the copy crept 4 m toward the
-// aim point in 6 s (2026-12-11).
-// The copy at its spot already, the order may end at once and the gun stay down ("still not raising her arm",
-// 2026-12-11), so aim_way tries: 0 as above; 1 firing on (p5 1, which aimed and fired in the crew lab) with the
-// shoot rate 0; 2 speed and arrival radius 0. None raised the gun in game (2026-12-11, 10:32-10:35). 3: to a spot
-// 40 m past the aim point at speed 0, so the order never arrives (the default now). aim_way=test: 2 and 3 in turn.
-bool guardedAimAt(Ped p, const float stand[3], const float at[3], int way) {
+// A copy raises its gun (aim_order.h says when). Two ways to hold it up standing: 1 the game's weapon task, told to
+// aim and not fire; 2 the walk-while-aiming task at speed 0 toward a goal it never reaches. Walking, always the
+// walk-while-aiming task. None fires by itself (the shots are the sender's, shown by shot_fx).
+bool guardedAimStand(Ped p, const float cur[3], const float at[3], int way) {
     __try {
-        if (way == 1) PED::SET_PED_SHOOT_RATE(p, 0);
-        Vector3 go = vec(stand[0], stand[1], stand[2]);
-        if (way == 3) {
-            float dx = at[0] - stand[0], dy = at[1] - stand[1], d = std::sqrt(dx * dx + dy * dy);
-            if (d > 0.1f) go = vec(stand[0] + dx / d * (d + 40.0f), stand[1] + dy / d * (d + 40.0f), at[2]);
+        if (way == 1) {
+            aimorder::WeaponTask block(at);
+            vh::invoke<void>(0xD675188DF7556A17ull, p, static_cast<Any>(reinterpret_cast<uintptr_t>(block.b)));  // TASK_SHOOT_WITH_WEAPON
+        } else {
+            float go[3];
+            aimorder::standGoal(cur, at, go);
+            TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(p, vec(go[0], go[1], go[2]), vec(at[0], at[1], at[2]), 0.0f, 0.5f, 0, 0, 0, Entity{});
         }
-        TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(p, go, vec(at[0], at[1], at[2]), way >= 2 ? 0.0f : 1.0f, way == 2 ? 0.0f : 0.5f,
-                                                     way == 1 ? 1 : 0, 0, 0, Entity{});
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+bool guardedAimWalk(Ped p, const float goal[3], const float at[3], float blend) {
+    __try {
+        TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(p, vec(goal[0], goal[1], goal[2]), vec(at[0], at[1], at[2]), blend, 0.5f, 0, 0, 0, Entity{});
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// How high the right hand is: metres under the head (a gun aimed is held near the shoulder, ~0.3; a lowered one near
+// the hip, ~0.8) and ahead of the body. By bone name: GET_PED_BONE_COORDS gave 0 for every bone in this build.
+bool guardedHand(Ped p, float& under, float& ahead) {
+    __try {
+        int hand = vh::invoke<int>(0x3893EDB145357016ull, p, static_cast<int>(0xB35ABA83u));  // GET_ENTITY_BONE_INDEX_BY_NAME, skel_r_hand
+        int head = vh::invoke<int>(0x3893EDB145357016ull, p, static_cast<int>(0x34C53E77u));  // skel_head
+        if (hand < 0 || head < 0) return false;
+        Vector3 h = vh::invoke<Vector3>(0xCB97E35A7D305AF1ull, p, hand), t = vh::invoke<Vector3>(0xCB97E35A7D305AF1ull, p, head);
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(p, FALSE);
+        float hd = ENTITY::GET_ENTITY_HEADING(p);
+        under = t.z - h.z;
+        ahead = (h.x - c.x) * -std::sin(hd) + (h.y - c.y) * std::cos(hd);
+        return std::fabs(h.x - c.x) < 3.0f && std::fabs(t.z - c.z) < 3.0f;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+int g_aimWay = 1;         // the way in use: changes to the other when the game does not take it up (aim_way=auto)
+int g_aimWaySwaps = 0;
+uint32_t g_aimTurn = 0;
+// One frame of a copy that may aim. True: it has an aim order, so the walk and stand orders must not be given.
+bool aimStep(uint16_t id, Remote& rm, const Pose& p, const float cur[3], float blend, uint64_t now) {
+    aimorder::In in;
+    bool fresh = (rm.aiming && now - rm.aimAtWhen < 1000) || (rm.lastShot && now - rm.lastShot < 800 && rm.shotAtSet);
+    in.want = g_cfg.aimPose && rm.kind == ENTITY_PLAYER && fresh && rm.weapon && !rm.weaponHandAt && !(p.flags & F_VEHICLE) && !rm.dead;
+    bool byAim = rm.aiming && now - rm.aimAtWhen < 1000;
+    for (int i = 0; i < 3; ++i) in.cur[i] = cur[i], in.pos[i] = p.pos[i], in.vel[i] = p.vel[i], in.at[i] = byAim || !rm.shotAtSet ? rm.aimAt[i] : rm.shotAt[i];
+    if (!in.want)
+        for (int i = 0; i < 3; ++i) in.at[i] = rm.aimOrder.at[i];  // held up a moment longer, where it was
+    bool was = rm.aimOrder.on;
+    aimorder::What w = aimorder::step(rm.aimOrder, in, now);
+    if (w == aimorder::END) {
+        TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        rm.follow.lastIssued = rm.follow.lastTask = 0;  // follow.h's orders again, from the next frame
+        rm.follow.standing = false;
+        if (rm.aimLogged <= 8) logf("aim: player %u (%s): lowers its gun", id, rm.name.c_str());
+        return true;
+    }
+    if (w == aimorder::STAND || w == aimorder::WALK) {
+        if (!was) {
+            rm.aimWay = g_cfg.aimWay == 1 || g_cfg.aimWay == 2 ? g_cfg.aimWay : g_cfg.aimWay < 0 ? static_cast<int>(1 + g_aimTurn++ % 2) : g_aimWay;
+            rm.aimMeasureAt = now;
+        }
+        bool ok = w == aimorder::STAND ? guardedAimStand(rm.ped, cur, rm.aimOrder.at, rm.aimWay)
+                                       : guardedAimWalk(rm.ped, rm.aimOrder.goal, rm.aimOrder.at, blend);
+        if (rm.aimLogged++ < 8 || !ok)
+            logf("aim: player %u (%s) aims at %.1f %.1f %.1f, %s: %s", id, rm.name.c_str(), rm.aimOrder.at[0], rm.aimOrder.at[1], rm.aimOrder.at[2],
+                 w == aimorder::WALK ? "walking" : rm.aimWay == 1 ? "standing (way 1)" : "standing (way 2)", ok ? "ordered" : "CRASHED (guarded)");
+    }
+    if (!rm.aimOrder.on) return false;
+    if (now - rm.aimMeasureAt >= 1000) {  // did it take? the game's gun task (0x152), and where the hand is
+        rm.aimMeasureAt = now;
+        BOOL gun = TASK::GET_IS_TASK_ACTIVE(rm.ped, 0x152);
+        float under = 0, ahead = 0;
+        bool hand = guardedHand(rm.ped, under, ahead);
+        if (rm.aimMeasures++ < 60)
+            logf("aim measure: player %u %s%s: gun task %s; right hand %s%.2f m under the head, %.2f m ahead; %.2f m off its spot", id,
+                 rm.aimOrder.walking ? "walking" : "way ", rm.aimOrder.walking ? "" : rm.aimWay == 1 ? "1" : "2", gun ? "ON" : "off",
+                 hand ? "" : "(not read) ", under, ahead, std::hypot(p.pos[0] - cur[0], p.pos[1] - cur[1]));
+        if (!gun) {
+            rm.aimOrder.on = false;  // given again in the next frame
+            if (!rm.aimOrder.walking && ++rm.aimMisses >= 2 && !g_cfg.aimWay && rm.aimWay == g_aimWay && g_aimWaySwaps < 4) {
+                rm.aimMisses = 0;
+                g_aimWay = 3 - g_aimWay;
+                ++g_aimWaySwaps;
+                logf("aim: the game does not take up way %d: way %d from now on", 3 - g_aimWay, g_aimWay);
+            }
+        } else if (!rm.aimOrder.walking) {
+            rm.aimMisses = 0;
+        }
+    }
+    if (PED::IS_PED_SHOOTING(rm.ped) && rm.aimSelfShots++ < 5) logf("aim: player %u (%s): the aiming copy FIRES by itself", id, rm.name.c_str());
+    return true;
 }
 bool guardedFight(Ped p, Ped target) {
     __try {
@@ -2811,6 +2950,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 std::memcpy(at, ev.data.data(), 12);
                 logf("player %u (%s) shoots at %.1f %.1f %.1f", id, rm.name.c_str(), at[0], at[1], at[2]);
             }
+            if (ev.data.size() >= 12) {
+                std::memcpy(rm.shotAt, ev.data.data(), 12);
+                rm.shotAtSet = true;
+            }
             if (g_cfg.shotFx && rm.spawned && ev.data.size() >= 12) {
                 float at[3];
                 std::memcpy(at, ev.data.data(), 12);
@@ -2918,6 +3061,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     }
     float curA[3] = {cur.x, cur.y, cur.z}, curV[3] = {0, 0, zVel};
     follow::Step o = follow::step(g_cfg.move, fk, rm.follow, tg, curA, curV, now);
+    if (rm.aimOrder.on && o.err < 1.0f) o.place = o.heading = false;  // aiming: its order keeps it there, a nudge would fight it
     if (o.place) {
         bool full = o.err > fk.teleportM || g_cfg.move == follow::SET;
         bool fromFar = o.err > fk.teleportM;
@@ -2941,7 +3085,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
         float want = std::atan2(-(rm.aimAt[0] - c.x), rm.aimAt[1] - c.y);
         float speedNow = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
-        if (g_cfg.aimFace && speedNow < 0.5f) ENTITY::SET_ENTITY_HEADING(rm.ped, want < 0 ? want + 6.2831853f : want);
+        if (g_cfg.aimFace && speedNow < 0.5f && !rm.aimOrder.on) ENTITY::SET_ENTITY_HEADING(rm.ped, want < 0 ? want + 6.2831853f : want);
         if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) {
             float d = std::fmod(std::fabs(ENTITY::GET_ENTITY_HEADING(rm.ped) - want) * 57.29578f + 720.0f, 360.0f);
             if (d > 180.0f) d = 360.0f - d;
@@ -2991,6 +3135,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             rm.follow.lastIssued = 0;  // the next frame gives the real order
         }
     }
+    if (aimStep(id, rm, p, curA, o.blend, now)) o.task = o.stand = false;  // it aims: its aim order walks it, or holds it
     if (o.task) {
         // blend_as=speed: give the walk order the speed itself (m/s, a little more while behind), in case
         // this build reads that argument as a speed; gait (default): 1 walk, 2 run, 3 sprint as in GTA V.
@@ -3006,52 +3151,6 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         bb(id, "stand");
         TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
         TASK::TASK_STAND_STILL(rm.ped, -1);
-    }
-    // Aiming, standing: the copy raises its gun at the aim point (it held it lowered: "her hands and gun didn't move",
-    // 2026-12-11). Again when the aim point moves 0.5 m, after a stand order (it clears tasks), or every 2 s; when the
-    // aiming ends the follow orders come back. aim_pose=0: off.
-    {
-        float sp = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
-        bool want = g_cfg.aimPose && rm.kind == ENTITY_PLAYER && rm.aiming && rm.weapon && now - rm.aimAtWhen < 1000 &&
-                    sp < 0.5f && !(p.flags & F_VEHICLE) && !rm.dead;
-        if (want) {
-            float moved = std::hypot(rm.aimAt[0] - rm.aimTaskAt[0], rm.aimAt[1] - rm.aimTaskAt[1]);
-            if (!rm.aimTasked || o.stand || moved > 0.5f) {  // not every 2 s: a renewal may restart the gun's raise
-                if (!rm.aimTasked) PED::SET_PED_USING_ACTION_MODE(rm.ped, TRUE, -1);  // weapon held ready
-                if (!rm.aimTasked) rm.aimWay = g_cfg.aimWay >= 0 ? g_cfg.aimWay : static_cast<int>(2 + g_aimTurn++ % 2);
-                bool ok = guardedAimAt(rm.ped, p.pos, rm.aimAt, rm.aimWay);
-                if (!rm.aimTasked && rm.aimLogged++ < 5)
-                    logf("player %u (%s): aims at %.1f %.1f %.1f (pose, way %d): %s", id, rm.name.c_str(), rm.aimAt[0], rm.aimAt[1],
-                         rm.aimAt[2], rm.aimWay, ok ? "ordered" : "CRASHED (guarded)");
-                rm.aimTasked = true;
-                std::memcpy(rm.aimTaskAt, rm.aimAt, sizeof rm.aimTaskAt);
-                rm.aimTaskWhen = now;
-            }
-            // How high the right hand is (SKEL_R_Hand 57005, under the head SKEL_Head 31086): a gun aimed is held
-            // near shoulder height, a lowered one near the hip. Once a second.
-            if (now - rm.aimMeasureAt >= 1000) {
-                rm.aimMeasureAt = now;
-                Vector3 hand = PED::GET_PED_BONE_COORDS(rm.ped, 57005, Vector3{});
-                Vector3 head = PED::GET_PED_BONE_COORDS(rm.ped, 31086, Vector3{});
-                Vector3 root = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
-                float hd = ENTITY::GET_ENTITY_HEADING(rm.ped);
-                float fwd = (hand.x - root.x) * -std::sin(hd) + (hand.y - root.y) * std::cos(hd);
-                float want = std::atan2(-(rm.aimAt[0] - root.x), rm.aimAt[1] - root.y);
-                float off = std::fmod(std::fabs(hd - want) * 57.29578f + 720.0f, 360.0f);
-                if (off > 180.0f) off = 360.0f - off;
-                logf("aim measure: player %u way %d: right hand %.2f m under the head, %.2f m ahead; facing %.0f deg off the aim; "
-                     "holds 0x%llX", id, rm.aimWay, head.z - hand.z, fwd, off, (unsigned long long)currentWeapon(rm.ped));
-            }
-            // The order must not fire by itself (the shots are the sender's, shown by shot_fx).
-            if (PED::IS_PED_SHOOTING(rm.ped) && rm.aimSelfShots++ < 5)
-                logf("player %u (%s): the aiming copy FIRES by itself", id, rm.name.c_str());
-        } else if (rm.aimTasked) {
-            rm.aimTasked = false;
-            PED::SET_PED_USING_ACTION_MODE(rm.ped, FALSE, -1);
-            TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
-            rm.follow.lastIssued = 0;
-            if (rm.aimLogged <= 5) logf("player %u (%s): stops aiming", id, rm.name.c_str());
-        }
     }
     if (o.moveRate > 0 && !g_cfg.noRate) {
         PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, o.moveRate);
@@ -5670,6 +5769,7 @@ void tickBody() {
     carStep(me);
     rideStep(me);
     noJackStep(me, nowMs());
+    mapFriendsStep(now);
     heist::step(me, now);
     pedLab(me, now);
     weaponLab(me, now);
