@@ -1,15 +1,15 @@
 //! Robberies and the police between players (docs/HEIST.md): what the client asks and what the server shows it,
 //! as blobs of `blob::KIND_HEIST`. The server decides everything (server/src/heist.rs); the client shows its view.
 //!
-//! Client to server: u8 action, then for ROB and INSIDE a u8 (1: the game says we are inside a building).
-//! Server to client: u8 sort (MSG_VIEW or MSG_NOTE), then the body. A client that never sent ACT_HELLO gets none.
+//! Client to server: u8 action, then what that action says below.
+//! Server to client: u8 sort (MSG_VIEW, MSG_NOTE or MSG_GONE), then the body. A client that never sent ACT_HELLO gets none.
 
 use crate::blob::{put_str, take_str};
 
 /// "I show robberies": from then on the server sends this client its view.
 pub const ACT_HELLO: u8 = 0;
 /// Rob the place we are in.
-pub const ACT_ROB: u8 = 1;
+// 1 was "rob the place we are in".
 /// Join the robbery going on.
 pub const ACT_HELP: u8 = 2;
 /// Go on duty as police.
@@ -18,9 +18,19 @@ pub const ACT_COP: u8 = 3;
 pub const ACT_QUIT: u8 = 4;
 /// We went into a building (u8 1) or out of one (0): where robbing is possible.
 pub const ACT_INSIDE: u8 = 5;
+/// We hold a gun on someone of the game's own people in a building: that is how a robbery starts, or one joins it.
+pub const ACT_THREATEN: u8 = 6;
+/// We took something in a building: u32 dollars our game gave us for it, then `spots` (what is gone there now).
+pub const ACT_TAKE: u8 = 7;
+/// Our game's wanted level: u8 stars.
+pub const ACT_WANTED: u8 = 8;
+/// A police car of the game's own, seen: u64 model key. Kept if the server knows none yet.
+pub const ACT_POLICE_CAR: u8 = 9;
 
 pub const MSG_VIEW: u8 = 0;
 pub const MSG_NOTE: u8 = 1;
+/// What someone took: `spots`, to be gone in everyone's game.
+pub const MSG_GONE: u8 = 2;
 
 pub const ROLE_CIV: u8 = 0;
 pub const ROLE_ROBBER: u8 = 1;
@@ -33,8 +43,8 @@ pub const PHASE_ROBBING: u8 = 1;
 /// The robbers run: we are one of them, or police after them.
 pub const PHASE_GETAWAY: u8 = 2;
 
-/// We could rob the place we are in.
-pub const VF_CAN_ROB: u8 = 1;
+/// We lost the police: our cash is safe, and shared out once the rest of the crew are clear too (`title`: who is not).
+pub const VF_SAFE: u8 = 1;
 /// A robbery is going on and we may help or respond.
 pub const VF_OFFER: u8 = 2;
 /// We were just arrested: hands up.
@@ -56,14 +66,16 @@ pub struct View {
     pub role: u8,
     pub phase: u8,
     pub flags: u8,
-    /// 0..100: the till (robbing), getting away (robbers running), the arrest (police).
+    /// 0..100: getting away (robbers running), the arrest (police).
     pub progress: u8,
     pub crew: u8,
     pub cops: u8,
     /// The player's money.
     pub cash: u32,
-    /// What the robbery has taken so far; once running, our own share of it.
+    /// What the whole crew has taken, less what was lost.
     pub take: u32,
+    /// What we carry of it ourselves (robbers), or our suspect does (police).
+    pub carry: u32,
     /// The place to go: the store, or where the police last saw the suspect.
     pub at: [f32; 3],
     /// The suspect's network id (police), 0 for none.
@@ -75,7 +87,7 @@ pub struct View {
 }
 
 /// The fixed part of a view, before its title.
-const VIEW_HEAD: usize = 37;
+const VIEW_HEAD: usize = 41;
 
 pub fn view(v: &View) -> Vec<u8> {
     let mut b = vec![MSG_VIEW, v.role, v.phase, v.flags, v.progress, v.crew, v.cops];
@@ -86,6 +98,7 @@ pub fn view(v: &View) -> Vec<u8> {
     }
     b.extend_from_slice(&v.suspect.to_le_bytes());
     b.extend_from_slice(&v.police_model.to_le_bytes());
+    b.extend_from_slice(&v.carry.to_le_bytes());
     put_str(&mut b, &v.title);
     b
 }
@@ -109,6 +122,7 @@ pub fn read_view(b: &[u8]) -> Option<View> {
         at: [f32_at(15), f32_at(19), f32_at(23)],
         suspect: u16::from_le_bytes([b[27], b[28]]),
         police_model: u64::from_le_bytes(b[29..37].try_into().unwrap()),
+        carry: u32_at(37),
         title: take_str(&mut rest)?.to_string(),
     })
 }
@@ -129,6 +143,67 @@ pub fn read_note(b: &[u8]) -> Option<(u8, String, String)> {
     Some((b[1], take_str(&mut rest)?.to_string(), take_str(&mut rest)?.to_string()))
 }
 
+/// A thing of the game's own world that is gone: its model key and where it was.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    pub model: u64,
+    pub at: [f32; 3],
+}
+
+/// At most this many spots in one message.
+pub const MAX_SPOTS: usize = 32;
+
+fn put_spots(b: &mut Vec<u8>, spots: &[Spot]) {
+    let spots = &spots[..spots.len().min(MAX_SPOTS)];
+    b.push(spots.len() as u8);
+    for s in spots {
+        b.extend_from_slice(&s.model.to_le_bytes());
+        for f in s.at {
+            b.extend_from_slice(&f.to_le_bytes());
+        }
+    }
+}
+
+fn take_spots(b: &[u8]) -> Option<Vec<Spot>> {
+    let n = *b.first()? as usize;
+    if n > MAX_SPOTS || b.len() != 1 + n * 20 {
+        return None;
+    }
+    let one = |c: &[u8]| {
+        let f = |i: usize| f32::from_le_bytes(c[i..i + 4].try_into().unwrap());
+        Spot { model: u64::from_le_bytes(c[..8].try_into().unwrap()), at: [f(8), f(12), f(16)] }
+    };
+    let all: Vec<Spot> = b[1..].chunks_exact(20).map(one).collect();
+    all.iter().all(|s| s.at.iter().all(|f| f.is_finite())).then_some(all)
+}
+
+pub fn take(dollars: u32, spots: &[Spot]) -> Vec<u8> {
+    let mut b = vec![ACT_TAKE];
+    b.extend_from_slice(&dollars.to_le_bytes());
+    put_spots(&mut b, spots);
+    b
+}
+
+pub fn read_take(b: &[u8]) -> Option<(u32, Vec<Spot>)> {
+    if b.len() < 6 || b[0] != ACT_TAKE {
+        return None;
+    }
+    Some((u32::from_le_bytes(b[1..5].try_into().unwrap()), take_spots(&b[5..])?))
+}
+
+pub fn gone(spots: &[Spot]) -> Vec<u8> {
+    let mut b = vec![MSG_GONE];
+    put_spots(&mut b, spots);
+    b
+}
+
+pub fn read_gone(b: &[u8]) -> Option<Vec<Spot>> {
+    if b.first() != Some(&MSG_GONE) {
+        return None;
+    }
+    take_spots(&b[1..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,6 +219,7 @@ mod tests {
             cops: 1,
             cash: 123_456,
             take: 2_500,
+            carry: 700,
             at: [-1192.5, 102.25, 0.5],
             suspect: 7,
             police_model: 0xAB8A_9425_D879_B1C4,
@@ -157,5 +233,14 @@ mod tests {
         let n = note(TONE_BAD, "Rosa", "was arrested");
         assert_eq!(read_note(&n), Some((TONE_BAD, "Rosa".into(), "was arrested".into())));
         assert_eq!(read_note(&b), None);
+        let spots = [Spot { model: 0xBE5D_F690_1672_317A, at: [-670.0, 1177.47, 3.03] }; 3];
+        let t = take(420, &spots);
+        assert_eq!(read_take(&t), Some((420, spots.to_vec())));
+        assert_eq!(read_gone(&gone(&spots)), Some(spots.to_vec()));
+        for n in 0..t.len() {
+            assert_eq!(read_take(&t[..n]), None, "cut at {n}");
+        }
+        let odd = take(1, &[Spot { model: 1, at: [f32::NAN, 0.0, 0.0] }]);
+        assert_eq!(read_take(&odd), None);
     }
 }

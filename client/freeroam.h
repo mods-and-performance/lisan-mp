@@ -4,7 +4,8 @@
 // What it does, once the world is up:
 // - Asks the server where players start (INFO; the server's --spawn) and puts us there, once per start.
 //   freeroam_spawn=x,y,z[,heading] in vimp.ini wins over the server's.
-// - No police: wanted level capped at 0 and cleared every second (freeroam_wanted=1 leaves it alone).
+// - No police: wanted level capped at 0 and cleared every second (freeroam_wanted=1 leaves it alone), except while
+//   we rob a store and until we have lost them (heist.h, g_law).
 // - Lists the game's script threads (hash of each) in vimp.log at start and whenever the list changes, so
 //   the story's scripts can be named; freeroam_kill=hash,hash,... ends those threads whenever they run.
 // - freeroam_peds / freeroam_cars (0..1): how many people and cars the game puts around (default: as is).
@@ -15,6 +16,8 @@ namespace freeroam {
 struct State {
     bool loaded = false, on = false;
     bool wanted = false;               // freeroam_wanted=1: keep the police
+    int law = -1;                      // the police as last set: 0 off, 1 on
+    int mostStars = 0;                 // the game's own limit, read before we first cap it
     float peds = -1.0f, cars = -1.0f;  // density multipliers, -1: leave the game's
     std::vector<uint32_t> kill;        // script hashes to end
     bool haveLocalSpawn = false;
@@ -203,10 +206,18 @@ void step(Ped me, uint64_t now) {
     if (now - g.readySince < 3000) return;
     if (now - g.lastScan >= 1000) {
         scanScripts(now);
-        if (!g.wanted) {
+        if (!g.wanted && !heist::g_law) {
+            if (g.law < 0) g.mostStars = PLAYER::GET_MAX_WANTED_LEVEL();
+            g.law = 0;
             PLAYER::SET_MAX_WANTED_LEVEL(0);
             PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
         }
+    }
+    if (!g.wanted && heist::g_law && g.law == 0) {
+        g.law = 1;
+        int most = g.mostStars > 0 ? g.mostStars : 5;
+        PLAYER::SET_MAX_WANTED_LEVEL(most);
+        logf("freeroam: the police are on for a robbery, up to %d stars (the game said %d)", most, g.mostStars);
     }
     // A story script we ended may leave its cameras on and the player held: drop them, then place us again.
     if (g.release && now - g.lastScan < 50) {

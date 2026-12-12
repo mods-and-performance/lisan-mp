@@ -1,7 +1,9 @@
 //! `--heist robber|cop`: someone to rob with, chase, or be chased by, for trying robberies with one game.
 //!
 //! The bot only goes where the player has been (their trail), so it needs no map: no walls in the way.
-//! robber: robs where the player started, 60 m of trail later, then runs along the trail; helps when the player robs.
+//! robber: robs where the player started, 60 m of trail later (a threat, then $150 at a time), and runs along the
+//! trail; when the player robs, it comes to help: it holds the people there while the player takes the cash.
+//! Its wanted level is made up: a star from what it does until it has run for a while.
 //! cop: goes on duty when the player robs, and runs after them.
 
 use vimp_proto::blob;
@@ -15,6 +17,12 @@ const POINT_M: f32 = 0.5;
 const KEEP: usize = 4000;
 /// Slower than a player's sprint: someone who runs after the bot catches it.
 const RUN: f32 = 4.5;
+/// What it takes from a register, each TAKE_MS, so many times.
+const EACH: u32 = 150;
+const TAKE_MS: u64 = 4_000;
+const TAKES: u32 = 5;
+/// It loses its star after running this long.
+const HUNTED_MS: u64 = 15_000;
 
 #[derive(Default)]
 pub struct Heister {
@@ -30,6 +38,14 @@ pub struct Heister {
     quiet_since: Option<u64>,
     /// No robbery of our own before this.
     next: u64,
+    /// The robbery is our own idea, not the player's.
+    mine: bool,
+    /// We have left the store.
+    out: bool,
+    takes: u32,
+    deed_at: u64,
+    star: bool,
+    ran_at: u64,
 }
 
 fn gap(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -49,7 +65,7 @@ impl Heister {
             if (v.role, v.phase) != (self.view.role, self.view.phase) {
                 let role = ["civilian", "robber", "police"][v.role.min(2) as usize];
                 let phase = ["nothing on", "robbing", "getaway"][v.phase.min(2) as usize];
-                println!("{s:7.1} {name}: now {role}, {phase} (${} in the bag, ${} of its own)", v.take, v.cash);
+                println!("{s:7.1} {name}: now {role}, {phase} (${} taken, it carries ${}, ${} of its own)", v.take, v.carry, v.cash);
             }
             self.view = v;
         }
@@ -140,6 +156,12 @@ impl Heister {
             cl.send_blob(blob::KIND_HEIST, &[if self.cop { ACT_COP } else { ACT_HELP }]);
         }
         let dt = 1.0 / SEND_HZ as f32;
+        if v.role != ROLE_ROBBER && (self.out || self.star) {
+            // Over, one way or another: as at the start.
+            (self.out, self.star, self.mine, self.takes) = (false, false, false, 0);
+            cl.send_blob(blob::KIND_HEIST, &[ACT_WANTED, 0]);
+            cl.send_blob(blob::KIND_HEIST, &[ACT_INSIDE, 1]);
+        }
         match (v.role, v.phase) {
             _ if v.flags & VF_CUFFED != 0 => self.next = now + 130_000,
             (ROLE_COP, p) => {
@@ -154,12 +176,42 @@ impl Heister {
                     self.quiet_since = None;
                 }
             }
-            (ROLE_ROBBER, PHASE_ROBBING) => {
+            (ROLE_ROBBER, PHASE_ROBBING) if !self.out => {
                 let store = self.nearest(v.at);
                 self.go(store, RUN * dt);
                 self.back = false;
+                let there = gap(self.here(), v.at) < 6.0;
+                if there && now >= self.deed_at + TAKE_MS {
+                    self.deed_at = now;
+                    if self.mine && self.takes < TAKES {
+                        self.takes += 1;
+                        cl.send_blob(blob::KIND_HEIST, &take(EACH, &[]));
+                    } else {
+                        cl.send_blob(blob::KIND_HEIST, &[ACT_THREATEN]);
+                    }
+                    if !self.star {
+                        self.star = true;
+                        cl.send_blob(blob::KIND_HEIST, &[ACT_WANTED, 1]);
+                    }
+                }
+                // Out when the registers are empty; as a helper, when the player has left.
+                let left = player.is_some_and(|q| gap(q.pos, v.at) > 20.0);
+                if if self.mine { self.takes >= TAKES } else { there && left } {
+                    self.out = true;
+                    self.ran_at = now;
+                    cl.send_blob(blob::KIND_HEIST, &[ACT_INSIDE, 0]);
+                }
             }
             (ROLE_ROBBER, _) => {
+                if !self.out {
+                    self.out = true;
+                    self.ran_at = now;
+                    cl.send_blob(blob::KIND_HEIST, &[ACT_INSIDE, 0]);
+                }
+                if self.star && now > self.ran_at + HUNTED_MS {
+                    self.star = false;
+                    cl.send_blob(blob::KIND_HEIST, &[ACT_WANTED, 0]);
+                }
                 // Away along the trail; at its end (the player), the other way.
                 if self.at >= end || player.is_some_and(|q| !self.back && gap(was, q.pos) < 6.0) {
                     self.back = true;
@@ -176,7 +228,8 @@ impl Heister {
                     self.go(0.0, RUN * dt);
                 } else {
                     self.next = now + 5000;
-                    cl.send_blob(blob::KIND_HEIST, &[ACT_ROB, 1]);
+                    self.mine = true;
+                    cl.send_blob(blob::KIND_HEIST, &[ACT_THREATEN]);
                 }
             }
             _ => {}

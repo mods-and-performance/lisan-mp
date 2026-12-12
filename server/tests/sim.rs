@@ -717,8 +717,8 @@ fn a_robbery_the_police_and_an_arrest_with_10_percent_loss() {
     w.cl[b].set_node(car, NODE_APPEARANCE, appearance(0xC0FFEE, 0));
     w.cl[b].set_node(idb, NODE_VEHICLE, vehicle(car, -1));
     w.cl[b].send_blob(blob::KIND_CHAT, b"/copcar");
-    // Ana is in the street: no robbery; then she saves the store and robs it.
-    w.cl[a].send_blob(blob::KIND_CHAT, b"/rob");
+    // Ana is in the street: no robbery; then the store is saved, and robbed by hand.
+    w.cl[a].send_blob(blob::KIND_HEIST, &[ACT_THREATEN]);
     w.cl[a].send_blob(blob::KIND_CHAT, b"/store Corner shop");
     w.run(1500, |w| {
         w.walk(a, at(0.0));
@@ -726,11 +726,13 @@ fn a_robbery_the_police_and_an_arrest_with_10_percent_loss() {
     });
     assert!(w.core.heist.robbers().is_empty());
     assert!(lines(&w, a).contains("Saved: Corner shop"), "{}", lines(&w, a));
-    w.cl[a].send_blob(blob::KIND_CHAT, b"/rob");
+    w.cl[a].send_blob(blob::KIND_HEIST, &[ACT_THREATEN]);
+    w.cl[a].send_blob(blob::KIND_HEIST, &take(1200, &[Spot { model: 9, at: [1.0, 0.0, 0.0] }]));
     w.run(1500, |w| {
         w.walk(a, at(0.0));
         w.walk(b, at(400.0));
     });
+    assert!(w.cl[b].blobs.iter().any(|(k, b)| *k == blob::KIND_HEIST && read_gone(b).is_some_and(|s| s.len() == 1)));
     let v = view_of(&w, b);
     assert_eq!((v.role, v.flags & VF_OFFER, v.title.as_str(), v.police_model), (ROLE_CIV, VF_OFFER, "Corner shop", 0xC0FFEE));
     w.cl[b].send_blob(blob::KIND_HEIST, &[ACT_COP]);
@@ -748,7 +750,7 @@ fn a_robbery_the_police_and_an_arrest_with_10_percent_loss() {
     });
     assert!(w.core.heist.robbers().is_empty());
     assert_eq!(view_of(&w, a).flags & VF_CUFFED, VF_CUFFED);
-    assert!(view_of(&w, b).cash >= 500);
+    assert_eq!(view_of(&w, b).cash, 600);
     // The commands were not said to everyone.
     assert!(!lines(&w, b).contains("/rob") && !lines(&w, b).contains("/store"));
 }

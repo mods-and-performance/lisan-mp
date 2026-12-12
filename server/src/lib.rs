@@ -644,11 +644,11 @@ impl Core {
 
     /// The robbery commands of the chat (the pad does the same: client/heist.h). Whether `line` was one.
     fn heist_command(&mut self, id: u16, line: &str) -> bool {
-        use vimp_proto::heist::{ACT_COP, ACT_HELP, ACT_QUIT, ACT_ROB, ROLE_COP};
+        use vimp_proto::heist::{ACT_COP, ACT_HELP, ACT_QUIT, ROLE_COP};
         let Some(w) = self.who(id) else { return false };
         let now = self.now;
         if command(line, &["/rob"]).is_some() {
-            self.heist.act(&w, &[ACT_ROB], now);
+            self.chat_to(id, 0, "", "Rob a store by hand: go in, hold your gun on someone, and empty the registers.");
         } else if command(line, &["/join"]).is_some() {
             self.heist.act(&w, &[ACT_HELP], now);
         } else if command(line, &["/cop", "/police"]).is_some() {

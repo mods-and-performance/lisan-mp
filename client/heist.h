@@ -1,21 +1,23 @@
 // Robberies and the police between players, our side (docs/HEIST.md). The server has the rules and sends what we see
-// (proto/src/heist.rs, KIND_HEIST); this shows it and sends what we ask for. On a pad: hold the d-pad's right or left
-// while a prompt is up. In the chat: /rob, /join, /cop, /quit (the server's) and /patrol (here).
+// (proto/src/heist.rs, KIND_HEIST); this shows it, and tells the server what we do: hold a gun on someone in a store,
+// empty a register (our cash goes up; what went from within reach goes from everyone's game), and our wanted level.
+// On a pad: hold the d-pad's right or left while a prompt is up. In the chat: /join, /cop, /quit (the server's) and
+// /patrol (here).
 // Included by vimp.cpp inside its anonymous namespace, after ui.h and the car command.
 #pragma once
 
 namespace heist {
 
-enum : uint8_t { ACT_HELLO, ACT_ROB, ACT_HELP, ACT_COP, ACT_QUIT, ACT_INSIDE };
+enum : uint8_t { ACT_HELLO, ACT_HELP = 2, ACT_COP, ACT_QUIT, ACT_INSIDE, ACT_THREATEN, ACT_TAKE, ACT_WANTED, ACT_POLICE_CAR };
 enum : uint8_t { ROLE_CIV, ROLE_ROBBER, ROLE_COP };
 enum : uint8_t { PHASE_NONE, PHASE_ROBBING, PHASE_GETAWAY };
-enum : uint8_t { VF_CAN_ROB = 1, VF_OFFER = 2, VF_CUFFED = 4, VF_PLACE = 8, VF_HEAT = 16 };
+enum : uint8_t { VF_SAFE = 1, VF_OFFER = 2, VF_CUFFED = 4, VF_PLACE = 8, VF_HEAT = 16 };
 constexpr uint32_t kPolice = 0x5AA2FF;
 constexpr uint64_t kHoldMs = 600;
 
 struct View {
     uint8_t role = 0, phase = 0, flags = 0, progress = 0, crew = 0, cops = 0;
-    uint32_t cash = 0, take = 0;
+    uint32_t cash = 0, take = 0, carry = 0;
     float at[3] = {};
     uint16_t suspect = 0;
     uint64_t policeModel = 0;
@@ -36,10 +38,46 @@ bool g_patrolAsk = false;   // a patrol car as soon as we are outside
 Vehicle g_patrol{};
 uint64_t g_cuffedSeen = 0;
 
-void act(uint8_t action) {
-    std::vector<uint8_t> b{action};
-    if (action == ACT_ROB || action == ACT_INSIDE) b.push_back(g_inside == 1 ? 1 : 0);
-    sendBlob(11, b);
+// The game's own police are after us as in the story (freeroam.h): while we rob, and until we have lost them.
+bool g_law = false;
+int g_stars = 0, g_starsSaid = 0;
+
+// A thing of the game's world, taken by someone.
+struct Spot { uint64_t model; float at[3]; uint64_t when; };
+std::vector<Spot> g_gone;  // hidden here: others took it
+std::vector<Spot> g_lost;  // went from within our own reach just now
+constexpr uint64_t kGoneMs = 600000;
+
+void act(uint8_t action) { sendBlob(11, {action}); }
+void act(uint8_t action, uint8_t value) { sendBlob(11, {action, value}); }
+
+float gap(const float* a, const float* b) { return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])); }
+bool same(const Spot& a, const Spot& b) { return a.model == b.model && gap(a.at, b.at) < 0.2f; }
+
+// The game does this itself with things that were taken (its calls in the recordings have 0.5 m; two piles lie closer).
+bool guardedHide(const Spot& s, bool hide) {
+    __try {
+        Vector3 at = vec(s.at[0], s.at[1], s.at[2]);
+        // The natives' own wrappers cut the 64-bit model key to 32.
+        if (hide) vh::invoke<void>(0x04C3BBD9F967B74Cull, at, 0.15f, s.model, TRUE, FALSE);  // CREATE_MODEL_HIDE
+        else vh::invoke<void>(0x8909DEC5C0C7567Aull, at, 0.15f, s.model, FALSE);             // REMOVE_MODEL_HIDE
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void onGone(const std::vector<uint8_t>& b) {
+    if (b.size() < 2 || b.size() != 2 + b[1] * 20u) return;
+    for (size_t i = 0; i < b[1]; ++i) {
+        Spot s;
+        std::memcpy(&s.model, &b[2 + i * 20], 8);
+        std::memcpy(s.at, &b[10 + i * 20], 12);
+        s.when = nowMs();
+        if (std::any_of(g_gone.begin(), g_gone.end(), [&](const Spot& o) { return same(o, s); })) continue;
+        logf("heist: 0x%016llX at %.2f %.2f %.2f was taken by someone%s", (unsigned long long)s.model, s.at[0], s.at[1], s.at[2],
+             guardedHide(s, true) ? "" : " (the game would not hide it)");
+        g_gone.push_back(s);
+    }
 }
 
 void onBlob(const std::vector<uint8_t>& b) {
@@ -61,7 +99,8 @@ void onBlob(const std::vector<uint8_t>& b) {
         ui::notice(strong, rest, tones[b[1] & 3]);
         return;
     }
-    if (b.size() < 37 || b[0] != 0) return;
+    if (!b.empty() && b[0] == 2) { onGone(b); return; }
+    if (b.size() < 41 || b[0] != 0) return;
     View v;
     v.role = b[1]; v.phase = b[2]; v.flags = b[3]; v.progress = b[4]; v.crew = b[5]; v.cops = b[6];
     std::memcpy(&v.cash, &b[7], 4);
@@ -69,10 +108,11 @@ void onBlob(const std::vector<uint8_t>& b) {
     std::memcpy(v.at, &b[15], 12);
     std::memcpy(&v.suspect, &b[27], 2);
     std::memcpy(&v.policeModel, &b[29], 8);
-    at = 37;
+    std::memcpy(&v.carry, &b[37], 4);
+    at = 41;
     if (!str(v.title)) return;
-    if (v.role != g_view.role || v.phase != g_view.phase || (v.flags & (VF_OFFER | VF_CAN_ROB)) != (g_view.flags & (VF_OFFER | VF_CAN_ROB)))
-        logf("heist: role %d phase %d flags %02x, %s, $%u", v.role, v.phase, v.flags, v.title.c_str(), v.cash);
+    if (v.role != g_view.role || v.phase != g_view.phase || (v.flags & (VF_OFFER | VF_SAFE)) != (g_view.flags & (VF_OFFER | VF_SAFE)) || v.take != g_view.take)
+        logf("heist: role %d phase %d flags %02x, %s, taken $%u, we carry $%u, ours $%u", v.role, v.phase, v.flags, v.title.c_str(), v.take, v.carry, v.cash);
     if (v.cash != g_view.cash) g_cashAt = nowMs();
     g_view = v;
 }
@@ -173,6 +213,165 @@ void hold(Button& b, uint8_t does, uint64_t now) {
     if (does == ACT_COP) g_patrolAsk = true;
 }
 
+// ---- what we do in a store ---------------------------------------------------------------------------------------
+
+template <typename F>
+int guardedInt(F f, int bad) {
+    __try { return f(); } __except (EXCEPTION_EXECUTE_HANDLER) { return bad; }
+}
+uint64_t guardedWeapon(Ped p) {
+    alignas(16) uint64_t out[4] = {};
+    __try { WEAPON::GET_CURRENT_PED_WEAPON(p, reinterpret_cast<Any>(out), 0, TRUE); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    return out[0];
+}
+// Our cash in the game (its item CURRENCY_CASH), -1: not to be read.
+int wallet(Ped me) {
+    constexpr uint32_t kCash = 0x7C407083;
+    int inv = guardedInt([&] { return INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED(me); }, 0);
+    if (!inv) return -1;
+    int n = guardedInt([&] { return INVENTORY::_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID(inv, kCash, FALSE); }, -1);
+    return n > 0 ? n : guardedInt([&] { return INVENTORY::_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID(inv, kCash, TRUE); }, -1);
+}
+bool entityAt(uintptr_t e, float* out) {
+    uint64_t q = 0;
+    return readU64(e + 0x38, q) && q > 0x10000 && readF32(static_cast<uintptr_t>(q) + 0x90, out[0]) && readF32(static_cast<uintptr_t>(q) + 0x94, out[1]) &&
+           readF32(static_cast<uintptr_t>(q) + 0x98, out[2]) && std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+}
+uint64_t entityKey(uintptr_t e) {
+    uint64_t dyn = 0, mi = 0, key = 0;
+    uint32_t idx = 0;
+    if (!readU64(e + 0x20, dyn) || !dyn || !readU32(dyn + 0x5C, idx) || !(mi = modelInfoOf(idx)) || !readU64(mi + 0x60, key)) return 0;
+    return key;
+}
+
+// A gun held on one of the game's own people for a moment.
+void threats(Ped me, uint64_t now) {
+    static uint64_t since = 0, said = 0;
+    Entity t;
+    bool on = guardedMyAimTarget(t) && guardedIsGun(guardedWeapon(me)) && guardedInt([&] { return PED::IS_PED_HUMAN(t); }, 0);
+    for (auto& [id, rm] : g_remotes) on = on && !(rm.spawned && rm.ped == t);
+    if (on) {
+        Vector3 a = ENTITY::GET_ENTITY_COORDS(me, FALSE), b = ENTITY::GET_ENTITY_COORDS(t, FALSE);
+        on = far2(a, b.x, b.y) < 15.0f && std::fabs(a.z - b.z) < 3.0f;
+    }
+    if (!on) { since = 0; return; }
+    if (!since) since = now;
+    if (now - since < 400 || now - said < 5000) return;
+    said = now;
+    if (g_view.role != ROLE_ROBBER) logf("heist: we hold a gun on someone in here");
+    act(ACT_THREATEN);
+}
+
+// What we took and have not said yet; it waits a moment for the rest of it, unless `all` (we are leaving).
+int g_gain = 0;
+uint64_t g_gainAt = 0;
+void sayTaken(uint64_t now, bool all) {
+    if (!g_gain || (!all && now - g_gainAt <= 800)) return;
+    uint32_t dollars = static_cast<uint32_t>(g_gain);
+    g_gain = 0;
+    // Cash can come from elsewhere too (a sale, a reward): not a theft unless something went with it.
+    if (g_lost.empty() && g_view.role != ROLE_ROBBER) {
+        logf("heist: $%u came from nothing in here: no theft", dollars);
+        return;
+    }
+    size_t n = std::min<size_t>(g_lost.size(), 32);
+    std::vector<uint8_t> b(6 + n * 20);
+    b[0] = ACT_TAKE;
+    std::memcpy(&b[1], &dollars, 4);
+    b[5] = static_cast<uint8_t>(n);
+    for (size_t i = 0; i < n; ++i) {
+        std::memcpy(&b[6 + i * 20], &g_lost[i].model, 8);
+        std::memcpy(&b[14 + i * 20], g_lost[i].at, 12);
+    }
+    logf("heist: we took $%u, %zu things went with it", dollars, n);
+    sendBlob(11, b);
+    g_lost.clear();
+}
+
+// What went from within reach while we stood still, and whether our cash went up with it. Only the cash makes it a
+// theft: in the recording half of what "went" was not taken by us at all.
+void takings(Ped me, uint64_t now) {
+    static uint64_t next = 0, whose = 0;
+    static std::map<uintptr_t, Spot> were;
+    static float was[3] = {};
+    static int had = -1;
+    if (now < next) return;
+    if (now - next > 2000) were.clear(), had = -1;  // the first look in here
+    next = now + 200;
+    Vector3 mp = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    float at[3] = {mp.x, mp.y, mp.z};
+    bool still = gap(at, was) < 0.3f;
+    std::memcpy(was, at, sizeof was);
+    std::map<uintptr_t, Spot> are;
+    for (uintptr_t e : poolEntries(4, 16384)) {
+        Spot s{0, {}, now};
+        if (entityAt(e, s.at) && gap(s.at, at) < 3.0f && (s.model = entityKey(e)) != 0) are[e] = s;
+    }
+    for (auto& [e, s] : were) {
+        if (are.count(e) || !still || gap(s.at, at) > 1.7f) continue;
+        if (std::any_of(g_gone.begin(), g_gone.end(), [&](const Spot& o) { return same(o, s); })) continue;  // hidden, not taken
+        g_lost.push_back(s);
+        logf("heist: 0x%016llX went from %.2f %.2f %.2f, within reach", (unsigned long long)s.model, s.at[0], s.at[1], s.at[2]);
+    }
+    were.swap(are);
+
+    int has = wallet(me);
+    if (me.b != whose || has < 0) whose = me.b, had = -1;  // another character's pockets
+    if (has != had) {
+        logf("heist: our cash in the game: %d -> %d", had, has);
+        if (had >= 0 && has > had) g_gain += has - had, g_gainAt = now;
+        had = has;
+    }
+    // A game whose cash is not to be read: what went during a robbery is worth something.
+    constexpr int kEach = 120;
+    if (has <= 0 && !g_gain && g_view.role == ROLE_ROBBER && !g_lost.empty() && now - g_lost.back().when > 600) {
+        g_gain = kEach * static_cast<int>(g_lost.size());
+        g_gainAt = g_lost.back().when;
+        logf("heist: no cash to be read: %zu things at $%d each", g_lost.size(), kEach);
+    }
+    sayTaken(now, false);
+    g_lost.erase(std::remove_if(g_lost.begin(), g_lost.end(), [&](const Spot& s) { return now - s.when > 4000; }), g_lost.end());
+}
+
+// The game's own wanted level: the server hears of every change, and the police stay off outside of a robbery.
+void stars(Ped me, uint64_t now) {
+    static uint64_t next = 0, carAt = 0;
+    if (now < next) return;
+    next = now + 200;
+    g_stars = std::clamp(guardedInt([&] { return PLAYER::GET_PLAYER_WANTED_LEVEL(me); }, 0), 0, 6);
+    bool mayRob = g_view.role == ROLE_CIV && !(g_view.flags & VF_CUFFED);
+    bool law = g_view.role == ROLE_ROBBER || (mayRob && (g_inside == 1 || (g_law && g_stars > 0)));
+    if (law != g_law) logf("heist: the game's police are %s", law ? "on" : "off");
+    g_law = law;
+    if (g_stars != g_starsSaid) {
+        logf("heist: wanted level %d -> %d", g_starsSaid, g_stars);
+        g_starsSaid = g_stars;
+        act(ACT_WANTED, static_cast<uint8_t>(g_stars));
+    }
+    // The police's own car, for the players' police: the first one seen while they are after us.
+    if (!g_stars || g_view.policeModel || now - carAt < 1000) return;
+    carAt = now;
+    Ped around[48];
+    int n = guardedNearbyPeds(me, around, 48);
+    for (int i = 0; i < n; ++i) {
+        constexpr uint32_t kCop = 0xA49E591C;  // joaat("COP"), seen in the recording
+        if (static_cast<uint32_t>(guardedInt([&] { return static_cast<int>(PED::GET_PED_RELATIONSHIP_GROUP_HASH(around[i])); }, 0)) != kCop) continue;
+        Entity car;
+        guardedInt([&] { car = PED::GET_VEHICLE_PED_IS_USING(around[i], FALSE); return 0; }, 0);
+        if (!car.valid()) continue;
+        uint64_t model = modelOf(car);
+        // The game has no "is a car": one near our own height is no helicopter.
+        if (!model || std::fabs(ENTITY::GET_ENTITY_COORDS(car, FALSE).z - ENTITY::GET_ENTITY_COORDS(me, FALSE).z) > 6.0f) continue;
+        logf("heist: the police drive 0x%016llX", (unsigned long long)model);
+        std::vector<uint8_t> b(9);
+        b[0] = ACT_POLICE_CAR;
+        std::memcpy(&b[1], &model, 8);
+        sendBlob(11, b);
+        carAt = now + 10000;
+        return;
+    }
+}
+
 // Every frame, before anything is drawn.
 void step(Ped me, uint64_t now) {
     static bool keyReg = false;
@@ -182,6 +381,8 @@ void step(Ped me, uint64_t now) {
         g_view = View{};
         g_inside = -1;
         g_patrolAsk = false;
+        g_law = false;
+        g_starsSaid = 0;
         if (g_myId >= 0) act(ACT_HELLO);
     }
     if (g_myId < 0 || !me.valid()) return;
@@ -189,12 +390,22 @@ void step(Ped me, uint64_t now) {
         g_insideLook = now;
         int in = guardedInterior(ENTITY::GET_ENTITY_COORDS(me, FALSE)) ? 1 : 0;
         if (in != g_inside) {
+            if (!in) sayTaken(now, true);
             g_inside = in;
             logf("heist: we are %s a building", in ? "in" : "out of");
-            act(ACT_INSIDE);
+            act(ACT_INSIDE, static_cast<uint8_t>(in));
         }
     }
     bool inCar = PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
+    stars(me, now);
+    if (g_inside == 1 && !inCar && g_view.role != ROLE_COP && !(g_view.flags & VF_CUFFED) && !ENTITY::IS_ENTITY_DEAD(me)) {
+        threats(me, now);
+        takings(me, now);
+    }
+    while (!g_gone.empty() && now - g_gone.front().when > kGoneMs) {  // the store has stocked up
+        guardedHide(g_gone.front(), false);
+        g_gone.erase(g_gone.begin());
+    }
     uint8_t right = 0, left = 0;
     if (g_view.role == ROLE_COP) {
         bool carNear = g_patrol.valid() && ENTITY::DOES_ENTITY_EXIST(g_patrol) &&
@@ -204,7 +415,6 @@ void step(Ped me, uint64_t now) {
         if (!inCar && !g_view.suspect) left = ACT_QUIT;
     } else if (g_view.role == ROLE_CIV && !(g_view.flags & VF_CUFFED)) {
         if (g_view.flags & VF_OFFER) right = ACT_HELP, left = ACT_COP;
-        else if (g_view.flags & VF_CAN_ROB) right = ACT_ROB;
     }
     if (ui::g_menuOpen || ui::g_typing) right = left = 0;
     if (right || left) blockGameInput(VH_BLOCK_PAD_LR);
@@ -232,7 +442,6 @@ std::string dollars(uint32_t n) {
 
 const char* label(uint8_t does) {
     switch (does) {
-        case ACT_ROB: return "ROB THIS PLACE";
         case ACT_HELP: return "HELP THEM ROB";
         case ACT_COP: return "RESPOND AS POLICE";
         case ACT_QUIT: return "GO OFF DUTY";
@@ -247,16 +456,19 @@ void draw(Ped me, uint64_t now) {
     const View& v = g_view;
     kit::HeistView h;
     bool offer = v.flags & VF_OFFER;
-    char b[96];
     if (v.role == ROLE_ROBBER) {
         h.colour = v.phase == PHASE_GETAWAY ? kit::kSunset : kit::kFlamingo;
         h.head = v.phase == PHASE_GETAWAY ? "GET AWAY" : "ROBBERY";
         h.right = dollars(v.take);
-        h.bar = v.progress / 100.0f;
-        if (v.phase == PHASE_GETAWAY) h.line = v.flags & VF_HEAT ? "Police are close: lose them" : "Get far from the store and keep going";
-        else if (v.crew > 1) { snprintf(b, sizeof b, "%s, %d of you: stay inside", v.title.c_str(), v.crew); h.line = b; }
-        else h.line = v.title + ": stay inside";
-        if (v.phase == PHASE_ROBBING && (v.flags & VF_HEAT)) h.line = "Police are outside!";
+        bool away = v.phase == PHASE_GETAWAY;
+        if (away) h.bar = v.progress / 100.0f;
+        if (v.flags & VF_SAFE) h.line = v.title.empty() ? "You lost them" : "You lost them: waiting for " + v.title;
+        else if (away && (v.flags & VF_PLACE)) h.line = "Your partner's cash is on the ground: get it";
+        else if (g_stars) h.line = away ? "Lose the police" : "The police are coming";
+        else if (v.flags & VF_HEAT) h.line = away ? "Police are close: lose them" : "Police are outside!";
+        else if (away) h.line = v.progress ? "Stay out of sight" : "Get far away before they come";
+        else h.line = v.take ? "Get the rest, or get out" : "Hold them up and empty the registers";
+        if (v.crew > 1 && v.take && !(v.flags & VF_SAFE)) h.right += "  you: " + dollars(v.carry);
     } else if (v.role == ROLE_COP) {
         h.colour = kPolice;
         h.head = "POLICE";
@@ -266,6 +478,7 @@ void draw(Ped me, uint64_t now) {
                      : v.phase == PHASE_GETAWAY ? v.title + " is on the run: catch them"
                                                 : v.title + " is robbing a store: go there";
             h.bar = v.progress / 100.0f;
+            if (v.carry) h.right = "carries " + dollars(v.carry);
         } else {
             h.line = g_patrolAsk ? "Go outside: your car waits there" : "On duty: no robberies now";
         }
@@ -273,8 +486,7 @@ void draw(Ped me, uint64_t now) {
         h.colour = kit::kWarn;
         h.head = "ROBBERY IN PROGRESS";
         h.line = v.title;
-        h.right = dollars(v.take);
-        h.bar = v.progress / 100.0f;
+        if (v.take) h.right = dollars(v.take);
     } else if (g_cashAt && now - g_cashAt < 8000 && v.cash) {
         h.colour = kit::kOk;
         h.head = "YOUR MONEY";

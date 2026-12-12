@@ -113,7 +113,7 @@ int wmain(int argc, wchar_t** argv) {
             v.line = scene == 8 ? "Corner shop" : "Rosa is on the run: catch them";
             v.right = scene == 8 ? "$1,240" : "$12,500";
             v.colour = scene == 8 ? kWarn : 0x5AA2FFu;
-            v.bar = scene == 8 ? 0.62f : 0.3f;
+            v.bar = scene == 8 ? -1.0f : 0.3f;
             heistPanel(v);
             heistMark(0.7f, 0.4f, scene == 8 ? 0 : 1, "320 m", v.colour);
             float used = heistPrompt(0, "HOLD D-PAD RIGHT", "HELP THEM ROB", 0.5f, kFlamingo);
