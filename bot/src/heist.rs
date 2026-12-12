@@ -1,8 +1,9 @@
-//! `--heist robber|cop`: someone to rob with, chase, or be chased by, for trying robberies with one game.
+//! `--heist helper|robber|cop`: someone to rob with, chase, or be chased by, for trying robberies with one game.
 //!
 //! The bot only goes where the player has been (their trail), so it needs no map: no walls in the way.
 //! robber: robs where the player started, 60 m of trail later (a threat, then $150 at a time), and runs along the
 //! trail; when the player robs, it comes to help: it holds the people there while the player takes the cash.
+//! helper: the same help, but it never robs by itself and stays close to the player all the time, the getaway too.
 //! Its wanted level is made up: a star from what it does until it has run for a while.
 //! cop: goes on duty when the player robs, and runs after them.
 
@@ -24,9 +25,13 @@ const TAKES: u32 = 5;
 /// It loses its star after running this long.
 const HUNTED_MS: u64 = 15_000;
 
+/// The helper catches up this fast when it is far behind (the player drives).
+const CATCH_UP: f32 = 30.0;
+
 #[derive(Default)]
 pub struct Heister {
     cop: bool,
+    helper: bool,
     hello: bool,
     told: bool,
     trail: Vec<[f32; 3]>,
@@ -53,8 +58,9 @@ fn gap(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 impl Heister {
-    pub fn new(cop: bool) -> Heister {
-        Heister { cop, ..Default::default() }
+    /// `what`: "helper", "robber" or "cop".
+    pub fn new(what: &str) -> Heister {
+        Heister { cop: what == "cop", helper: what == "helper", ..Default::default() }
     }
 
     pub fn on_blob(&mut self, name: &str, body: &[u8], now: u64) {
@@ -139,7 +145,9 @@ impl Heister {
         }
         if !self.told {
             self.told = true;
-            let line = if self.cop {
+            let line = if self.helper {
+                "I am with you. Rob a store: I hold the people there, you take the cash."
+            } else if self.cop {
                 "I am police today. Rob a store and I come after you."
             } else {
                 "Walk 60 m away from here. Then I rob the place where you started: help me, or catch me."
@@ -162,6 +170,9 @@ impl Heister {
             cl.send_blob(blob::KIND_HEIST, &[ACT_WANTED, 0]);
             cl.send_blob(blob::KIND_HEIST, &[ACT_INSIDE, 1]);
         }
+        // Behind the player, up to 2 m, at a run or faster when far off.
+        let away = player.map_or(0.0, |q| gap(was, q.pos));
+        let follow = if away > 2.0 { if away > 25.0 { CATCH_UP } else { RUN + 1.0 } } else { 0.0 };
         match (v.role, v.phase) {
             _ if v.flags & VF_CUFFED != 0 => self.next = now + 130_000,
             (ROLE_COP, p) => {
@@ -178,7 +189,7 @@ impl Heister {
             }
             (ROLE_ROBBER, PHASE_ROBBING) if !self.out => {
                 let store = self.nearest(v.at);
-                self.go(store, RUN * dt);
+                self.go(store, follow.max(RUN) * dt);
                 self.back = false;
                 let there = gap(self.here(), v.at) < 6.0;
                 if there && now >= self.deed_at + TAKE_MS {
@@ -212,16 +223,21 @@ impl Heister {
                     self.star = false;
                     cl.send_blob(blob::KIND_HEIST, &[ACT_WANTED, 0]);
                 }
-                // Away along the trail; at its end (the player), the other way.
-                if self.at >= end || player.is_some_and(|q| !self.back && gap(was, q.pos) < 6.0) {
-                    self.back = true;
-                } else if self.at <= 0.0 {
-                    self.back = false;
+                if self.helper {
+                    self.go(end, follow * dt);
+                } else {
+                    // Away along the trail; at its end (the player), the other way.
+                    if self.at >= end || player.is_some_and(|q| !self.back && gap(was, q.pos) < 6.0) {
+                        self.back = true;
+                    } else if self.at <= 0.0 {
+                        self.back = false;
+                    }
+                    let to = if self.back { 0.0 } else { end };
+                    self.go(to, RUN * dt);
+                    self.next = now + 130_000;
                 }
-                let to = if self.back { 0.0 } else { end };
-                self.go(to, RUN * dt);
-                self.next = now + 130_000;
             }
+            _ if self.helper => self.go(end, follow * dt),
             _ if !self.cop && !offer && now >= self.next && self.trail.len() as f32 * POINT_M >= 60.0 => {
                 // Back to where the player started, then rob it.
                 if self.at > 0.0 {

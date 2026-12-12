@@ -8,7 +8,8 @@
 //   (freeroam_peds / freeroam_cars, when freeroam=1 sets them, win).
 // - Once: no random trains, boats or police cars.
 // - Once the world is up, then every 60 s: CLEAR_AREA around us (the game's own people and cars; mission entities,
-//   which our copies of players and their cars and the cars we drive are, stay).
+//   which our copies of players and their cars and the cars we drive are, stay). Not during a robbery (heist.h, g_law)
+//   and 30 s after it.
 // - Also every frame the ambient traffic's range at 0, and once DISABLE_AMBIENT_ROAD_POPULATION (VI's own
 //   natives; guarded, their arguments are a guess). The density natives alone did not lower anything in the test
 //   of 2026-12-10 (52 people and 42 vehicles in the pools at the start, 191 and 278 an hour later).
@@ -170,6 +171,8 @@ void step(Ped me, uint64_t now) {
     }
     if (!g.upSince) g.upSince = now;
     if (now - g.upSince < 3000) return;
+    // Not while we rob or the police are after us: the clerk, the customers and the police are the game's own people.
+    if (heist::g_law && g.lastClear) g.lastClear = std::max(g.lastClear, now - 30000);
     if (!g.lastClear || now - g.lastClear >= 60000) {
         count(me, g.lastClear ? "before clearing again" : "world up, before clearing");
         clearAround(me);

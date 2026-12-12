@@ -54,7 +54,7 @@ Stores, the police car and players' money are in `heist.txt` where the server ru
 
 `vimp-bot --names Rosa --count 1 --heist robber` robs where you started once you walked 60 m. When you rob, it comes and
 holds the people there while you take the cash, and gets its part.
-`--heist cop` comes after you when you rob. Both only walk where you walked.
+`--heist helper` stays with you from the start and only helps. `--heist cop` comes after you when you rob. All only walk where you walked.
 
 ## The wire
 
