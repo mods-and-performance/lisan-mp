@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use vimp_proto::client::Client;
 use vimp_proto::{
     appearance, health, read_appearance, read_health, read_shot, read_vehicle, read_weapon, rec, shot, vehicle, weapon, Pose,
-    DEFAULT_PORT, ENTITY_PLAYER, ENTITY_VEHICLE, EVENT_ENTER_VEHICLE, EVENT_JUMP, EVENT_LEAVE_VEHICLE, EVENT_SHOOT, F_JUMP,
+    DEFAULT_PORT, ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE, EVENT_ENTER_VEHICLE, EVENT_JUMP, EVENT_LEAVE_VEHICLE, EVENT_SHOOT, F_JUMP,
     F_VEHICLE, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY, NODE_VEHICLE, NODE_WEAPON,
 };
 
@@ -63,6 +63,9 @@ struct Cfg {
     chauffeur: bool,
     /// --heist helper|robber|cop: robs, helps and runs, or comes as the police (heist.rs).
     heist: Option<String>,
+    /// --crowd: the host's part of docs/CROWD.md with no game: 4 cars with drivers and 8 people on foot, going in
+    /// circles round the first real player (or --center). To see the copies alone, with one PC.
+    crowd: bool,
     /// --watch: print what this bot sees of the others (who appears and goes, every node change, every event).
     watch: bool,
     /// --lag ms [--loss percent]: what this bot sends goes that much later (give or take a third), some of it lost.
@@ -78,7 +81,7 @@ fn usage() -> ! {
     eprintln!(
         "vimp-bot [--server 127.0.0.1:{DEFAULT_PORT}] [--count 3] [--prefix bot] [--radius 5] [--speed 1.4]\n\
          \x20        [--center x,y,z] [--model 0x32EDCFD0174003E8] [--wander] [--seconds N] [--names Ana,Mateo] [--showcase] [--crew]\n\
-         \x20        [--tour] [--heist helper|robber|cop] [--watch] [--lag ms [--loss percent]]\n\
+         \x20        [--tour] [--heist helper|robber|cop] [--watch] [--crowd] [--lag ms [--loss percent]]\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
 \n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)"
     );
@@ -109,6 +112,7 @@ fn cfg() -> Cfg {
         chauffeur: false,
         heist: None,
         watch: false,
+        crowd: false,
         lag: 0,
         loss: 0,
     };
@@ -120,6 +124,11 @@ fn cfg() -> Cfg {
         }
         if k == "--chauffeur" {
             c.chauffeur = true;
+            continue;
+        }
+        if k == "--crowd" {
+            c.crowd = true;
+            c.count = 1;
             continue;
         }
         if k == "--watch" {
@@ -233,6 +242,8 @@ struct Bot {
     /// --watch: what this bot has seen of each entity (its kind, node -> version), and when it last listed them.
     seen: BTreeMap<u16, (u8, BTreeMap<u8, u16>)>,
     watch_listed: u64,
+    /// --crowd: since when.
+    crowd_at: Option<u64>,
     /// --lag: datagrams waiting to go (when, what).
     queue: Vec<(u64, Vec<u8>)>,
 }
@@ -274,6 +285,50 @@ struct Chauffeur {
     told: u8,
     /// The model of the car the player drove (Rosa takes the same, so the two can be held side by side).
     model: Option<u64>,
+}
+
+/// --crowd, a step: see `Cfg::crowd`. Cars claim 1000.., their drivers 2000.., people on foot 3000...
+fn crowd_step(b: &mut Bot, id: u16, c: &Cfg, ctr: [f32; 3], now: u64) {
+    const CARS: u16 = 4;
+    const FEET: u16 = 8;
+    if b.crowd_at.is_none() {
+        b.crowd_at = Some(now);
+        for l in 0..CARS {
+            b.cl.claim(1000 + l, ENTITY_VEHICLE);
+            b.cl.claim(2000 + l, ENTITY_PED);
+        }
+        for l in 0..FEET {
+            b.cl.claim(3000 + l, ENTITY_PED);
+        }
+    }
+    let t = (now - b.crowd_at.unwrap()) as f32 / 1000.0;
+    // Round and round: where, which way and how fast at `r` metres and `v` m/s.
+    let round = |r: f32, v: f32, phase: f32, flags: u8| {
+        let a = phase + v / r * t;
+        let vel = [-v * a.sin(), v * a.cos(), 0.0];
+        Pose { pos: [ctr[0] + r * a.cos(), ctr[1] + r * a.sin(), ctr[2]], heading: heading_of(vel[0], vel[1]), vel, flags, rot: [0.0; 2] }
+    };
+    b.cl.send_move(id, Pose { pos: [ctr[0] + 4.0, ctr[1], ctr[2]], ..Pose::default() }, now);
+    let tau = std::f32::consts::TAU;
+    for l in 0..CARS {
+        let p = round(25.0, 8.0, tau * l as f32 / CARS as f32, F_VEHICLE);
+        let (car, driver) = (b.cl.mine.get(&(1000 + l)).copied(), b.cl.mine.get(&(2000 + l)).copied());
+        if let Some(car) = car {
+            b.cl.set_node(car, NODE_APPEARANCE, appearance(CAR_MODEL, 1));
+            b.cl.send_move(car, p, now);
+        }
+        if let (Some(car), Some(driver)) = (car, driver) {
+            b.cl.set_node(driver, NODE_APPEARANCE, appearance(c.model, 1));
+            b.cl.set_node(driver, NODE_VEHICLE, vehicle(car, -1));
+            b.cl.send_move(driver, p, now);
+        }
+    }
+    for l in 0..FEET {
+        if let Some(net) = b.cl.mine.get(&(3000 + l)).copied() {
+            b.cl.set_node(net, NODE_APPEARANCE, appearance(c.model, 1));
+            b.cl.send_move(net, round(6.0 + l as f32, 1.4, tau * l as f32 / FEET as f32, 1), now);
+        }
+    }
 }
 
 /// The car test, a step: see `Cfg::chauffeur`. Rosa's and the car's poses go out every step.
@@ -713,6 +768,7 @@ fn main() {
                 hs: heist::Heister::new(c.heist.as_deref().unwrap_or("")),
                 seen: BTreeMap::new(),
                 watch_listed: 0,
+                crowd_at: None,
                 queue: Vec::new(),
             }
         })
@@ -892,6 +948,21 @@ fn main() {
                     q.pos[0] += c.offset[0];
                     q.pos[1] += c.offset[1];
                     b.cl.send_move(id, q, now);
+                }
+            } else if c.crowd {
+                if center.is_none() {
+                    let human = b.cl.remotes.iter().find(|(&n, r)| {
+                        r.kind == ENTITY_PLAYER
+                            && !r.timeline.is_empty()
+                            && name_of(&b.cl, n).is_some_and(|s| !s.starts_with(&c.prefix) && !c.names.contains(&s))
+                    });
+                    if let Some((&n, r)) = human {
+                        center = r.timeline.last_t().and_then(|t| r.timeline.at(t)).map(|p| p.pos);
+                        println!("crowd round {} (net {n}) at {:?}", name_of(&b.cl, n).unwrap_or_default(), center);
+                    }
+                }
+                if let Some(ctr) = center {
+                    crowd_step(b, id, &c, ctr, now);
                 }
             } else if c.chauffeur {
                 chauffeur_step(b, id, &c, now);

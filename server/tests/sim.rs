@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 
 use vimp_proto::client::Client;
 use vimp_proto::sim::{Conditions, SimNet};
-use vimp_proto::{rec, read_appearance, appearance, Msg, Pose, ENTITY_VEHICLE, EVENT_JUMP, NODE_APPEARANCE, NODE_IDENTITY};
+use vimp_proto::{rec, read_appearance, appearance, Msg, Pose, ENTITY_PED, ENTITY_VEHICLE, EVENT_JUMP, NODE_APPEARANCE, NODE_IDENTITY};
 use vimp_server::{Config, Core};
 
 const SERVER: usize = 0;
@@ -753,4 +753,60 @@ fn a_robbery_the_police_and_an_arrest_with_10_percent_loss() {
     assert_eq!(view_of(&w, b).cash, 600);
     // The commands were not said to everyone.
     assert!(!lines(&w, b).contains("/rob") && !lines(&w, b).contains("/store"));
+}
+
+/// The host's crowd: 40 cars with their drivers and 40 people on foot, all from one player. The other sees every
+/// one, its model and its car, keeps hearing of them, and a player who joins late does too; let go, they go.
+#[test]
+fn a_hosts_crowd_is_seen_by_the_others() {
+    const N: u16 = 40;
+    for seed in 1..=3 {
+        let mut w = World::new(Conditions::bad(0.20), seed);
+        let (a, b) = (w.add("Host"), w.add("Beto"));
+        for l in 0..N {
+            w.cl[a].claim(1000 + l, ENTITY_VEHICLE);
+            w.cl[a].claim(2000 + l, ENTITY_PED);
+            w.cl[a].claim(3000 + l, ENTITY_PED);
+        }
+        let crowd = |w: &mut World| {
+            w.walk(0, at(0.0));
+            if w.now % 50 == 0 {
+                let l = w.local(0);
+                for net in w.cl[0].mine.values().copied().collect::<Vec<_>>() {
+                    w.cl[0].send_move(net, at(10.0 + (w.now % 10_000) as f32 / 1000.0), l);
+                }
+            }
+        };
+        w.run(5000, |w| { crowd(w); w.walk(b, at(3.0)); });
+        assert_eq!(w.cl[a].mine.len(), 3 * N as usize, "seed {seed}: the server refused some");
+        for l in 0..N {
+            let (car, driver, foot) = (w.cl[a].mine[&(1000 + l)], w.cl[a].mine[&(2000 + l)], w.cl[a].mine[&(3000 + l)]);
+            w.cl[a].set_node(car, NODE_APPEARANCE, appearance(0xCA4, 1));
+            w.cl[a].set_node(driver, NODE_APPEARANCE, appearance(0x9ED, 1));
+            w.cl[a].set_node(foot, NODE_APPEARANCE, appearance(0x9ED, 1));
+            w.cl[a].set_node(driver, NODE_VEHICLE, vehicle(car, -1));
+        }
+        w.run(4000, |w| { crowd(w); w.walk(b, at(3.0)); });
+        let late = w.add("Tarde");
+        w.run(5000, |w| { crowd(w); w.walk(b, at(3.0)); w.walk(late, at(4.0)); });
+        for who in [b, late] {
+            for l in 0..N {
+                let (car, driver) = (w.cl[a].mine[&(1000 + l)], w.cl[a].mine[&(2000 + l)]);
+                let r = w.cl[who].remotes.get(&driver).unwrap_or_else(|| panic!("seed {seed}: {who} misses a driver"));
+                assert_eq!(r.kind, ENTITY_PED);
+                assert_eq!(r.nodes[&NODE_VEHICLE].1, vehicle(car, -1));
+                let c = &w.cl[who].remotes[&car];
+                assert_eq!((c.kind, read_appearance(&c.nodes[&NODE_APPEARANCE].1)), (ENTITY_VEHICLE, Some((0xCA4, 1))));
+                assert!(!c.timeline.is_empty());
+            }
+            assert_eq!(w.cl[who].remotes.values().filter(|r| r.kind == ENTITY_PED).count(), 2 * N as usize);
+        }
+        for l in 0..N {
+            for k in [1000, 2000, 3000] {
+                w.cl[a].release(k + l);
+            }
+        }
+        w.run(4000, |w| { w.walk(a, at(0.0)); w.walk(b, at(3.0)); w.walk(late, at(4.0)); });
+        assert!(w.cl[b].remotes.values().all(|r| r.kind != ENTITY_PED && r.kind != ENTITY_VEHICLE), "seed {seed}: some stayed");
+    }
 }

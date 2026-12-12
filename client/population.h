@@ -133,6 +133,7 @@ void clearAround(Ped me) {
 
 // Every frame, from tick().
 void step(Ped me, uint64_t now) {
+    if (crowd::hosting()) return crowd::density();  // our people and cars are everyone's
     if (!g_cfg.playersOnly) return;
     bool ourPeds = !(freeroam::g.on && freeroam::g.peds >= 0);
     bool ourCars = !(freeroam::g.on && freeroam::g.cars >= 0);

@@ -30,7 +30,7 @@ pub const TIMEOUT_MS: u64 = 20_000;
 /// Entries per snapshot datagram (43 bytes each: under 1200 bytes).
 pub const PER_PACKET: usize = 27;
 /// Entities a player may claim besides its own.
-pub const MAX_CLAIMS: usize = 16;
+pub const MAX_CLAIMS: usize = 128;
 /// Chat: at most this many lines from one player in `CHAT_WINDOW_MS`.
 pub const CHAT_BURST: usize = 5;
 pub const CHAT_WINDOW_MS: u64 = 5_000;

@@ -433,6 +433,7 @@ struct Remote {
     bool haveInfo = false;
     uint16_t owner = 0;
     uint8_t kind = ENTITY_PLAYER;
+    bool crowd = false;        // one of the host's people or cars (crowd.h), no player's
     std::deque<std::pair<uint32_t, Pose>> samples;  // by the time they were taken (shared clock, or ours for the mirror)
     struct Ev { uint32_t t; uint8_t kind; std::vector<uint8_t> data; };
     std::deque<Ev> events;  // played when the timeline reaches their time
@@ -619,7 +620,7 @@ bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
         uint16_t net;
         std::memcpy(&net, d.data(), 2);
         int8_t seat = static_cast<int8_t>(d[2]);
-        if (net != rm.vehNet || seat != rm.seat)
+        if (!rm.crowd && (net != rm.vehNet || seat != rm.seat))
             logf("%s: %s", rm.name.c_str(), net ? ("in vehicle " + std::to_string(net) + ", seat " + std::to_string(seat)).c_str() : "on foot");
         rm.vehNet = net;
         rm.seat = seat;
@@ -675,12 +676,19 @@ void sendBlob(uint8_t kind, const std::vector<uint8_t>& body) {
 }
 namespace ui { void onChat(const std::vector<uint8_t>& body); }
 namespace heist { void onBlob(const std::vector<uint8_t>& body); }
+namespace crowd {
+void newSession();
+bool onMine(uint16_t local, uint16_t net);
+void drivePed(uint16_t id, Remote& rm, uint64_t now);
+void hostStep(Ped me, uint64_t now);
+}  // namespace crowd
 
 
 void onItem(const Item& it, uint64_t now) {
     switch (it.kind) {
     case ITEM_ENTITY: {
         if (it.owner == g_myId && it.local) {
+            if (crowd::onMine(it.local, it.net)) break;
             auto mv = g_myVehicles.find(it.local);
             if (mv != g_myVehicles.end()) {
                 mv->second.net = it.net;
@@ -692,17 +700,18 @@ void onItem(const Item& it, uint64_t now) {
         Remote& rm = g_remotes[it.net];
         rm.owner = it.owner;
         rm.kind = it.entityKind;
+        if (it.entityKind == ENTITY_PED) rm.crowd = true;
         rm.left = false;
         if (!rm.firstSeen) rm.firstSeen = now;
         rm.lastSeen = now;
-        logf("entity %u: kind %u, owner %u", it.net, it.entityKind, it.owner);
+        if (it.entityKind != ENTITY_PED) logf("entity %u: kind %u, owner %u", it.net, it.entityKind, it.owner);
         break;
     }
     case ITEM_GONE: {
         auto f = g_remotes.find(it.net);
         if (f != g_remotes.end() && !f->second.left) {
             f->second.left = true;
-            logf("entity %u (%s) gone", it.net, f->second.name.c_str());
+            if (!f->second.crowd) logf("entity %u (%s) gone", it.net, f->second.name.c_str());
         }
         break;
     }
@@ -716,7 +725,8 @@ void onItem(const Item& it, uint64_t now) {
         } else if (it.node == NODE_APPEARANCE && it.data.size() >= 8) {
             uint64_t model;
             std::memcpy(&model, it.data.data(), 8);
-            logf("entity %u (%s): model 0x%016llX", it.net, rm.name.c_str(), (unsigned long long)model);
+            if (it.data.size() >= 16 && it.data[8] == 1) rm.crowd = true;
+            if (!rm.crowd) logf("entity %u (%s): model 0x%016llX", it.net, rm.name.c_str(), (unsigned long long)model);
             // A new model on a ped already made: make it again.
             if (rm.spawned && model != rm.spawnedModel && !(badModel(model) && rm.spawnedModel == g_cfg.model)) {
                 deletePed(rm);
@@ -893,6 +903,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         g_lastFromServer = now;
         if (g_myId != id) {
             g_myId = id;
+            crowd::newSession();
             // A new session: the server sends the resources again once we say we run scripts.
             scripts::reset();
             g_blob.clear();
@@ -1280,7 +1291,7 @@ void clearForCopy(uint16_t id, const float at[3]) {
 
 void setState(uint16_t id, Remote& rm, const std::string& st, uint64_t now) {
     if (rm.state == st) return;
-    logf("entity %u (%s): %s -> %s", id, rm.kind == ENTITY_VEHICLE ? "car" : rm.name.c_str(), rm.state.c_str(), st.c_str());
+    if (!rm.crowd) logf("entity %u (%s): %s -> %s", id, rm.kind == ENTITY_VEHICLE ? "car" : rm.name.c_str(), rm.state.c_str(), st.c_str());
     rm.state = st;
     rm.stateSince = now;
 }
@@ -1295,11 +1306,31 @@ const char* spotTaken(uint16_t id, const float at[3]) {
     };
     if (near3(ENTITY::GET_ENTITY_COORDS(PLAYER::PLAYER_PED_ID(), FALSE))) return "we stand there";
     for (auto& [oid, o] : g_remotes) {
-        if (oid == id || !o.spawned || !ENTITY::DOES_ENTITY_EXIST(o.ped)) continue;
+        if (oid == id || o.crowd || !o.spawned || !ENTITY::DOES_ENTITY_EXIST(o.ped)) continue;
         if (o.kind == ENTITY_PLAYER && o.vehNet == id) continue;
         if (near3(ENTITY::GET_ENTITY_COORDS(o.ped, FALSE))) return o.kind == ENTITY_VEHICLE ? "another car is there" : "a player stands there";
     }
     return nullptr;
+}
+
+// A remote car's copy, just made.
+void carMade(Remote& rm, Vehicle v, uint64_t model) {
+    rm.ped = v;
+    rm.spawned = true;
+    rm.spawnedModel = model;
+    rm.carPlaced = false;  // put at its pose at once on the first frame (driveVehicle)
+    rm.carPrevT = 0;
+    rm.carRestAgl = 0;
+    rm.engineOn = false;
+    rm.engineNearWoke = false;
+    rm.carParked = false;
+    rm.carDriveAct = 0;
+    rm.carDriveLogN = 0;
+    rm.carDriveHeading = 0;
+    rm.spawnFails = 0;
+    rm.doorLock = 0;
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(v, TRUE, TRUE);
+    ENTITY::SET_ENTITY_INVINCIBLE(v, TRUE);
 }
 
 // The remote's model, then (every third try) car_fallback or, when that is the same model, another of /car's;
@@ -1336,24 +1367,10 @@ bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
         setState(id, rm, st, after);
         return true;
     }
-    rm.ped = v;
-    rm.spawned = true;
-    rm.spawnedModel = model;
-    rm.carPlaced = false;  // put at its pose at once on the first frame (driveVehicle)
-    rm.carPrevT = 0;
-    rm.carRestAgl = 0;
-    rm.engineOn = false;
-    rm.engineNearWoke = false;
-    rm.carParked = false;
-    rm.carDriveAct = 0;
-    rm.carDriveLogN = 0;
-    rm.carDriveHeading = 0;
-    rm.spawnFails = 0;
+    carMade(rm, v, model);
     setState(id, rm, "made", after);
     if (fallback) logf("vehicle %u: its model 0x%016llX would not load; made 0x%016llX instead", id, (unsigned long long)rm.model,
                        (unsigned long long)model);
-    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(v, TRUE, TRUE);
-    ENTITY::SET_ENTITY_INVINCIBLE(v, TRUE);
     // Do NOT call SET_VEHICLE_ENGINE_ON here while the car is empty / far away: in build 1.0.2.1
     // (0x14076792E) setting bit 2 early causes later SET_VEHICLE_ENGINE_ON(..., instantly=FALSE)
     // calls to return early without running the driver check or starting engine audio (0x140768580).
@@ -1483,7 +1500,7 @@ void logVehAudioDiag(const char* tag, Vehicle v) {
 
 void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     if (!ENTITY::DOES_ENTITY_EXIST(rm.ped)) {
-        logf("vehicle %u: the game removed our copy; creating it again", id);
+        if (!rm.crowd) logf("vehicle %u: the game removed our copy; creating it again", id);
         rm.spawned = false;
         rm.ped = Vehicle{};
         rm.nextSpawnTry = now + 1000;
@@ -1551,14 +1568,14 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             float eh = VEHICLE::GET_VEHICLE_ENGINE_HEALTH(rm.ped);
             rm.engineOn = true;
             rm.engineNearWoke = distMe < 45.0f;
-            logf("car %u: engine on (dist %.1f m, health %.2f, active_playback %s)", id, distMe, eh, actOk ? "ok" : "faulted");
+            if (!rm.crowd) logf("car %u: engine on (dist %.1f m, health %.2f, active_playback %s)", id, distMe, eh, actOk ? "ok" : "faulted");
         } else if (!rm.engineNearWoke && distMe < 45.0f) {
             // The car originally started far away (unloaded / out of audio range): cycle OFF->ON once now that it
             // is near us so 0x140767660 actually runs 0x140767D60 + 0x140768580 with audio streamed in.
             VEHICLE::SET_VEHICLE_ENGINE_ON(rm.ped, FALSE, TRUE, TRUE);
             VEHICLE::SET_VEHICLE_ENGINE_ON(rm.ped, TRUE, FALSE, TRUE);
             rm.engineNearWoke = true;
-            logf("car %u: engine re-cranked near us (dist %.1f m)", id, distMe);
+            if (!rm.crowd) logf("car %u: engine re-cranked near us (dist %.1f m)", id, distMe);
         }
         float steer = std::fabs(rm.carSmoothFwd) > 0.5f ? std::clamp(rm.carYawRate * 0.65f, -1.0f, 1.0f) : 0.0f;
         guardedSteerBias(rm.ped, steer);
@@ -1571,7 +1588,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             Vector3 ahead = vec(p.pos[0] + fx * 120.0f, p.pos[1] + fy * 120.0f, p.pos[2]);
             float spd = std::clamp(rm.carSmoothFwd + 12.0f, 15.0f, 80.0f);
             bool ok = guardedVehDriveTo(drvNow, rm.ped, ahead, spd);
-            if (rm.carDriveLogN < 10) {
+            if (!rm.crowd && rm.carDriveLogN < 10) {
                 ++rm.carDriveLogN;
                 logf("car %u: drive_to_coord (spd %.1f m/s, steer %.2f, eng_spd %.1f): %s",
                      id, spd, steer, ENTITY::GET_ENTITY_SPEED(rm.ped), ok ? "ok" : "faulted");
@@ -1679,7 +1696,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             if (pr.kind == ENTITY_PLAYER && pr.spawned && pr.ped == drv) friendDrives = true;
         Ped meNow = PLAYER::PLAYER_PED_ID();
         bool weIn = vh::invoke<Entity>(0xE5D157829F6B52FEull, meNow, FALSE) == rm.ped && PED::IS_PED_IN_ANY_VEHICLE(meNow, FALSE, FALSE, FALSE);
-        int lock = g_cfg.noJack == 1 && friendDrives && !weIn ? 2 : 1;
+        int lock = rm.crowd || (g_cfg.noJack == 1 && friendDrives && !weIn) ? 2 : 1;
         // no_jack=2: the driver copy told the game not to be dragged out and to let a friend in beside it. GTA V's
         // numbers (citizenfx natives, SetPedConfigFlag.md): 26 DontDragMeOutCar, 255 AIDriverAllowFriendlyPassenger-
         // SeatEntry, 398 PlayersDontDragMeOutOfCar. Read back once each, to see they took.
@@ -1715,7 +1732,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     if (!rm.carSince) rm.carSince = now;
     if (now - rm.carSince >= 1000 && cs.n) {
         double speed = cs.speedSum / cs.n;
-        if (speed > 0.5 || cs.snaps || cs.errMax > 0.5 || g_cfg.observe)
+        if (!rm.crowd && (speed > 0.5 || cs.snaps || cs.errMax > 0.5 || g_cfg.observe))
             logf("car %u: off its pose %.2f m (max %.2f) across, %.2f m above our ground (max %.2f), its pose %.2f m (rest %.2f); "
                  "%d put back, %d floor-clamped; %.1f m/s",
                  id, cs.errSum / cs.n, cs.errMax, cs.aglSum / cs.n, cs.aglMax, cs.poseAglSum / cs.n, rm.carRestAgl,
@@ -1730,7 +1747,7 @@ void showAgain(uint16_t id, Remote& rm) {
     rm.hiddenNoCar = false;
     ENTITY::SET_ENTITY_VISIBLE(rm.ped, TRUE);
     ENTITY::SET_ENTITY_COLLISION(rm.ped, TRUE, TRUE, FALSE);
-    logf("player %u (%s): shown again", id, rm.name.c_str());
+    if (!rm.crowd) logf("player %u (%s): shown again", id, rm.name.c_str());
     setState(id, rm, "made", nowMs());
 }
 
@@ -1761,7 +1778,7 @@ bool seatPed(uint16_t id, Remote& rm, uint64_t now) {
             rm.hiddenNoCar = true;
             ENTITY::SET_ENTITY_VISIBLE(rm.ped, FALSE);
             ENTITY::SET_ENTITY_COLLISION(rm.ped, FALSE, FALSE, FALSE);
-            logf("player %u (%s): in vehicle %u, which we have no copy of: hidden until it exists", id, rm.name.c_str(), rm.vehNet);
+            if (!rm.crowd) logf("player %u (%s): in vehicle %u, which we have no copy of: hidden until it exists", id, rm.name.c_str(), rm.vehNet);
             setState(id, rm, "hidden: no copy of car " + std::to_string(rm.vehNet), now);
         }
         if (poseAt(rm, renderTime(rm, now), p))
@@ -1779,10 +1796,10 @@ bool seatPed(uint16_t id, Remote& rm, uint64_t now) {
         bool first = rm.lastSeatTry == 0;
         rm.lastSeatTry = now;
         if (in.valid()) {
-            if (first) logf("player %u (%s): seat %d of vehicle %u is taken", id, rm.name.c_str(), rm.seat, rm.vehNet);
+            if (first && !rm.crowd) logf("player %u (%s): seat %d of vehicle %u is taken", id, rm.name.c_str(), rm.seat, rm.vehNet);
         } else {
             vh::invoke<void>(0x61E3F9C208A4F29Dull, rm.ped, v, static_cast<int>(rm.seat));  // SET_PED_INTO_VEHICLE
-            logf("player %u (%s): put in vehicle %u, seat %d", id, rm.name.c_str(), rm.vehNet, rm.seat);
+            if (!rm.crowd) logf("player %u (%s): put in vehicle %u, seat %d", id, rm.name.c_str(), rm.vehNet, rm.seat);
         }
     }
     return true;
@@ -2072,7 +2089,7 @@ void applyWeapon(uint16_t id, Remote& rm) {
 
 // At most one creation per frame: spawnPed waits a few frames itself.
 bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
-    if (rm.spawned || now < rm.nextSpawnTry) return false;
+    if (rm.spawned || rm.crowd || now < rm.nextSpawnTry) return false;  // the crowd's: crowd::spawnerMain
     if (rm.kind == ENTITY_VEHICLE) return trySpawnVehicle(id, rm, now);
     if (rm.kind != ENTITY_PLAYER) return false;
     // Wait up to 2 s for the name and model; then go with ours.
@@ -2617,6 +2634,10 @@ bool crewStep(uint16_t id, Remote& rm, uint64_t now) {
 void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.kind == ENTITY_VEHICLE) {
         driveVehicle(id, rm, now);
+        return;
+    }
+    if (rm.kind == ENTITY_PED) {
+        crowd::drivePed(id, rm, now);
         return;
     }
     if (!ENTITY::DOES_ENTITY_EXIST(rm.ped)) {
@@ -3270,7 +3291,7 @@ void rideStep(Ped me) {
     Vehicle best{};
     float bestD = 12.0f;
     for (auto& [net, rm] : g_remotes) {
-        if (rm.kind != ENTITY_VEHICLE || !rm.spawned || net >= 0xFF00) continue;
+        if (rm.kind != ENTITY_VEHICLE || rm.crowd || !rm.spawned || net >= 0xFF00) continue;
         Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
         float d = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
         if (d < bestD) { bestD = d; best = rm.ped; }
@@ -3764,7 +3785,7 @@ void diagFrame(Ped me, uint64_t now) {
         g_mePrev[0] = at.x, g_mePrev[1] = at.y, g_mePrev[2] = at.z;
     }
     for (auto& [id, rm] : g_remotes) {
-        if (id == kMirrorId || rm.kind == ENTITY_VEHICLE) continue;
+        if (id == kMirrorId || rm.kind != ENTITY_PLAYER) continue;
         Pose p;
         bool have = poseAt(rm, renderTime(rm, now), p);
         float shown = -1, agl = -1;
@@ -4957,6 +4978,7 @@ void observeStep(Ped me, uint64_t now) {
 
 // ---- the script ---------------------------------------------------------------------------------
 #include "freeroam.h"
+#include "crowd.h"
 #include "population.h"
 
 void tickBody();
@@ -5646,6 +5668,7 @@ void tickBody() {
             if (mirror != g_remotes.end()) mirror->second.events.push_back({static_cast<uint32_t>(now), EVENT_JUMP, {}});
         }
         sendStage2(me, now);
+        crowd::hostStep(me, now);
         recordPose(now, p, myModel);
         feedMirror(now, p, myModel);
     }
@@ -5662,7 +5685,7 @@ void tickBody() {
         Remote& rm = it->second;
         bool stale = it->first != kMirrorId && rm.lastSeen && now - rm.lastSeen > 5000;
         if (rm.left || stale) {
-            if (stale && !rm.left) logf("player %u (%s): no news for 5 s, removed", it->first, rm.name.c_str());
+            if (stale && !rm.left && !rm.crowd) logf("player %u (%s): no news for 5 s, removed", it->first, rm.name.c_str());
             // A car whose owner left while we sit in it stays: deleting it under us would drop us on the road at
             // speed. It is a car of ours from here (sendStage2 claims it on the next tick).
             if (rm.kind == ENTITY_VEHICLE && rm.spawned && me.valid() && ENTITY::DOES_ENTITY_EXIST(rm.ped) &&
@@ -5699,7 +5722,7 @@ void tickBody() {
              (int)ENTITY::IS_ENTITY_VISIBLE(me), (int)ENTITY::IS_ENTITY_ON_SCREEN(me), ENTITY::GET_ENTITY_ALPHA(me),
              cam.x, cam.y, cam.z);
         for (auto& [id, rm] : g_remotes) {
-            if (!rm.spawned) continue;
+            if (!rm.spawned || rm.crowd) continue;
             Vector3 pp = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
             float dx = pp.x - mp.x, dy = pp.y - mp.y, dz = pp.z - mp.z;
             float sx = -1, sy = -1;
@@ -5729,6 +5752,7 @@ void tickBody() {
     entsStep(me, now);
     markStep(me);
     diagFrame(me, now);
+    crowd::report(now);
 
     // Name tags, the player list and the connection badge (ui.h).
     ui::draw(me, me.valid(), now);
@@ -5788,6 +5812,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         g_self = module;
         DisableThreadLibraryCalls(module);
         scriptRegister(module, scriptMain);
+        scriptRegister(module, crowd::spawnerMain);
     } else if (reason == DLL_PROCESS_DETACH) {
         g_keepAlive = false;
         scriptUnregister(module);

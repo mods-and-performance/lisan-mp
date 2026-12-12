@@ -1,0 +1,25 @@
+# The same people and traffic for everyone
+
+One player's game is the host (`crowd=host` in its `vimp.ini`). It keeps its own people and traffic and shares the
+nearest of them; everyone else keeps `players_only=1` and sees copies. Code: `client/crowd.h`.
+
+| vimp.ini (the host's) | Default | |
+|---|---|---|
+| `crowd` | `0` | `host`: share ours (then `players_only` does nothing here) |
+| `crowd_cars` | 12 | cars shared at once, at most 40; each brings its driver |
+| `crowd_peds` | 15 | people on foot shared at once, at most 40 |
+| `crowd_density` | 0.5 | how busy the host's own streets are (0 to 1): what is past the limits only the host sees |
+
+Only one player should be the host: two would each show the other their own traffic, on the same streets.
+
+**How.** The host claims each as an entity (`ENTITY_VEHICLE`, `ENTITY_PED`; numbers from 1000), with APPEARANCE (its
+second word 1: the crowd's), VEHICLE for drivers, and 20 poses a second. Shared from 110 m of any player, let go past
+150 m. Left out: the dead, people indoors, birds in the air, and what the game or a script keeps for itself (clerks,
+a story's people, players' cars). A car a player gets into becomes that player's. A server takes 128 claims a player.
+Copies are made by a script of their own, one at a time, nearest first, so the main one never waits for them.
+
+**Not yet.** Copies cannot be hurt, robbed or stolen (their doors are locked). Passengers, clothes and paint are not
+sent. The host's people are only there where the host's game has them: a player far away sees empty streets.
+
+**Testing.** `vimp-bot --crowd` is a host with no game (4 cars, 8 people, in circles round the first real player).
+In `vimp.log`: `crowd: sharing ...` (host) and `crowd: copies: ...` (the others), every 10 s.
