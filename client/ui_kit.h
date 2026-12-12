@@ -550,7 +550,7 @@ inline void playerList(const std::vector<RowView>& rows, size_t more, const std:
 
 // The connection badge, bottom left: the wordmark on a light block, then the server.
 struct BadgeView {
-    int link = 1;                // 0 joining, 1 connected, 2 no answer, 3 refused
+    int link = 1;                // 0 joining, 1 connected, 2 no answer, 3 refused, 4 not in multiplayer (reason: what to press)
     std::string server, name, reason;
     int ping = 0;
 };
@@ -559,13 +559,14 @@ inline void badge(const BadgeView& v) {
     float h = u(40), x = u(24), y = H - u(24) - h, size = u(19);
     float lw = logoWidth(u(26));
     float logoBox = u(11) + lw + u(10) + lean(h);
-    uint32_t c = v.link == 1 ? kOk : (v.link == 0 ? kWarn : kDanger);
-    float pulse = v.link == 1 ? 1.0f : 0.5f + 0.5f * std::fabs(std::sin(static_cast<float>(g_now % 1600) / 1600.f * 3.14159f));
+    uint32_t c = v.link == 1 ? kOk : (v.link == 0 ? kWarn : v.link == 4 ? kMist : kDanger);
+    float pulse = v.link == 1 || v.link == 4 ? 1.0f : 0.5f + 0.5f * std::fabs(std::sin(static_cast<float>(g_now % 1600) / 1600.f * 3.14159f));
     std::string main, extra, ping;
     switch (v.link) {
         case 0: main = "Connecting to " + v.server; break;
         case 2: main = "No answer from " + v.server; break;
         case 3: main = "Refused: " + v.reason; break;
+        case 4: main = v.reason; break;
         default: main = v.server; extra = v.name; ping = std::to_string(v.ping) + " ms";
     }
     float g = u(14), dotD = u(9);
@@ -874,6 +875,11 @@ inline void menu(const MenuView& v) {
     for (auto& r : v.rows) {
         if (r.group != last) { h += groupH; last = r.group; }
         h += rowH;
+    }
+    if (h > H * 0.94f && !v.rows.empty()) {  // many rows: closer together, so all are on the screen
+        float less = std::min((h - H * 0.94f) / static_cast<float>(v.rows.size()), rowH * 0.4f);
+        rowH -= less;
+        h -= less * static_cast<float>(v.rows.size());
     }
     float x = std::round((W - w) / 2), y = std::round((H - h) / 2);
     rect(x, y, w, h, kNight0, 0.92f);

@@ -110,11 +110,30 @@ bool guardedRoadsOff() {
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+bool guardedRoadsOn() {
+    __try {
+        vh::invoke<void>(0x1ADD715E436F420Bull);  // ENABLE_AMBIENT_ROAD_POPULATION
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 bool guardedVehicleRange() {
     __try {
         vh::invoke<void>(0xFA3FF61B2CBDA50Cull, 0.0f);  // SET_AMBIENT_VEHICLE_RANGE_MULTIPLIER_THIS_FRAME
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// We left the server: the game's own people and traffic again.
+void restore() {
+    if (!g.started) return;
+    vh::invoke<void>(0x817D5675EEA93911ull, TRUE);  // SET_RANDOM_TRAINS
+    vh::invoke<void>(0xB1C924780BB2BB92ull, TRUE);  // SET_RANDOM_BOATS
+    vh::invoke<void>(0xFDB2AC92EFD1974Dull, TRUE);  // SET_CREATE_RANDOM_COPS
+    bool roads = !g.roadsOff || guardedRoadsOn();
+    g.started = g.roadsOff = false;
+    g.upSince = g.lastClear = 0;
+    g.afterLogged = false, g.oneSecLogged = true;
+    logf("population: the game's own people and traffic again%s", roads ? "" : " (the roads' switch failed, guarded)");
 }
 
 void clearAround(Ped me) {
@@ -133,6 +152,7 @@ void clearAround(Ped me) {
 
 // Every frame, from tick().
 void step(Ped me, uint64_t now) {
+    if (g_myId < 0) return;  // not in multiplayer: the story's world as it is
     if (crowd::hosting()) return crowd::density();  // our people and cars are everyone's
     if (!g_cfg.playersOnly) return;
     bool ourPeds = !(freeroam::g.on && freeroam::g.peds >= 0);

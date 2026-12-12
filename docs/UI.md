@@ -44,6 +44,7 @@ without a native that is not tested yet.
 | `notices` | 1 | 0: no notices |
 | `ui_scale` | 1 | everything bigger or smaller (0.5 to 3) |
 | `tags` | 1 | 0: no tags |
+| `autojoin` | 1 | 0: the game starts in single player; Join is the first row of the settings menu (F2), and becomes Leave |
 | `chat` | 1 | 0: no chat lines are shown and T does nothing |
 | `chat_key` | T | the key that opens the chat: a letter, a digit or F1 to F24 |
 | `menu_key` | F2 | the key that opens the settings menu: a letter, a digit or F1 to F24 |

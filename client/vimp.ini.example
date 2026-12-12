@@ -38,6 +38,8 @@ ui_scale=1
 ; The settings menu (a letter or F1-F24). It and the launcher's Settings write the keys above and below here,
 ; and a running game applies a change to this file within a second.
 menu_key=F2
+; autojoin=0: start in single player; join from the settings menu (F2, first row).
+autojoin=1
 
 ; freeroam=1 (`vimp play` sets it unless --story): no police, the server's spawn point, and the game's
 ; scripts listed in vimp.log so the story's can be ended. 0: your save as it is.

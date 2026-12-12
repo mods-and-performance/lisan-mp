@@ -617,6 +617,10 @@ int g_myId = -1;
 // When the server last sent us something of the game (a welcome, a snapshot, a player's details).
 uint64_t g_lastFromServer = 0;
 std::atomic<bool> g_keepAlive{true};
+// In multiplayer, or wanting to be. False: the story as it is, nothing sent, and the settings menu has Join.
+std::atomic<bool> g_online{true};
+int g_onlineAsk = -1;       // the menu's Join (1) or Leave (0), done at the next tick
+bool g_autojoin = true;     // autojoin=0: wait for Join
 std::string g_refused;
 std::map<uint16_t, Remote> g_remotes;
 uint64_t g_lastHello = 0, g_lastPose = 0, g_lastPong = 0;
@@ -1016,7 +1020,7 @@ void receiveAll(uint64_t now) {
         if (n <= 0) break;
         ++g_net.got;
         g_net.gotBytes += static_cast<uint64_t>(n);
-        onDatagram(buf, static_cast<size_t>(n), now);
+        if (g_online) onDatagram(buf, static_cast<size_t>(n), now);  // else the last ones after we left
     }
 }
 
@@ -5601,10 +5605,59 @@ void tick() {
     if (took > 500) logf("pause: our pass took %llu ms (%s)", (unsigned long long)took, *g_step ? g_step : "-");
 }
 
+// Join and Leave, from the settings menu.
+void goOffline(Ped me) {
+    if (g_myId >= 0)
+        for (int i = 0; i < 3; ++i) sendMsg(Writer(BYE));  // one may be lost
+    for (auto it = g_remotes.begin(); it != g_remotes.end();) {
+        Remote& rm = it->second;
+        if (it->first == kMirrorId) { ++it; continue; }
+        // The car we sit in stays (as when its owner leaves, below).
+        if (rm.kind == ENTITY_VEHICLE && rm.spawned && me.valid() && ENTITY::DOES_ENTITY_EXIST(rm.ped) &&
+            vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE) == rm.ped) {  // GET_VEHICLE_PED_IS_USING
+            rm.spawned = false;
+            rm.ped = Ped{};
+        }
+        deletePed(rm);
+        it = g_remotes.erase(it);
+    }
+    crowd::newSession();
+    population::restore();
+    g_online = false;
+    g_myId = -1;
+    g_refused.clear();
+    g_lastFromServer = 0;
+    g_relSend = RelSend{};
+    g_relRecv = RelRecv{};
+    logf("offline: we left the server");
+}
+void goOnline() {
+    // A new socket: the server then sees a new player, even if it never heard us leave.
+    SOCKET old = g_sock;
+    if (!openSocket()) {
+        g_sock = old;
+        ui::notice("Multiplayer", "could not find " + g_cfg.server, kit::kDanger);
+        return;
+    }
+    if (old != INVALID_SOCKET) closesocket(old);
+    g_myId = -1;
+    g_refused.clear();
+    g_lastFromServer = g_lastHello = 0;
+    g_relSend = RelSend{};
+    g_relRecv = RelRecv{};
+    g_online = true;
+    logf("online: joining %s", g_cfg.server.c_str());
+}
+
 void tickBody() {
     uint64_t now = nowMs();
     Ped me = PLAYER::PLAYER_PED_ID();
     receiveAll(now);
+    if (g_onlineAsk >= 0) {
+        bool join = g_onlineAsk == 1;
+        g_onlineAsk = -1;
+        join ? goOnline() : goOffline(me);
+    }
     freeroam::step(me, now);
     population::step(me, now);
     carStep(me);
@@ -5640,7 +5693,7 @@ void tickBody() {
         g_relSend = RelSend{};
         g_relRecv = RelRecv{};
     }
-    if (g_myId < 0 && g_refused.empty() && now - g_lastHello >= 1000) {
+    if (g_online && g_myId < 0 && g_refused.empty() && now - g_lastHello >= 1000) {
         Writer w(HELLO);
         w.put<uint16_t>(kVersion);
         w.str(g_cfg.name);
@@ -5824,6 +5877,9 @@ void scriptMain() {
         };
         scripts::init(env, g_dir);
     }
+    g_autojoin = iniString("autojoin", "1") != "0";
+    g_online = g_autojoin;
+    if (!g_autojoin) logf("offline: autojoin=0, waiting for Join in the settings menu");
     voiceStart();
     logf("VI:MP client up (ViceHook 0x%06X, game build stamp %u)", getHookVersion(), getGameVersion());
     if (getGameVersion() != 1794606036u) logf("warning: this is not game build 1.0.2.1; natives may not match");
@@ -5838,6 +5894,7 @@ void scriptMain() {
     std::thread([] {
         while (g_keepAlive) {
             Sleep(1000);
+            if (!g_online) continue;
             Writer w(PING);
             w.put<uint64_t>(nowMs());
             sendMsg(w);

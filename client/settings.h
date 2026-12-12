@@ -151,6 +151,15 @@ void voiceRows(std::vector<Opt>& o) {
 std::vector<Opt>& opts() {
     static std::vector<Opt> o;
     if (!o.empty()) return o;
+    {
+        Opt j{"online", "Multiplayer", "Multiplayer", "Join your friend's server, or leave it and go on in your own story.", {{"press", "Join"}}, false, false};
+        j.transient = true;
+        j.button = true;
+        j.get = [] { return std::string("press"); };
+        j.set = [](const std::string&) { g_onlineAsk = g_online ? 0 : 1; };
+        o.push_back(j);
+    }
+    o.push_back(toggle("autojoin", "Multiplayer", "Join when the game starts", "Off: the game starts in single player, and you join here.", &g_autojoin));
     o.push_back(toggle("debug", "Interface", "Debug panel", "The network and sync panel, top left, and the world marks.",
                        &g_cfg.debug, [](bool on) { if (on) g_debugShown = true; }));
     o.push_back(toggle("tags", "Interface", "Name tags", "Names, health and state over other players.", &g_cfg.tags));
@@ -345,7 +354,7 @@ void change(int dir) {
     if (o.button) {
         o.set(o.choices[0].value);
         logf("settings: %s", o.key);
-        g_status = "Playing";
+        g_status = std::strcmp(o.key, "online") ? "Playing" : g_onlineAsk == 1 ? "Joining" : "Leaving";
         g_statusAt = g_now;
         return;
     }
@@ -419,6 +428,7 @@ void frame(uint64_t now) {
     v.sel = g_sel;
     if (!g_status.empty() && now - g_statusAt < 2500) v.status = g_status;
     for (auto& o : opts()) {
+        if (!std::strcmp(o.key, "online")) o.choices[0].label = g_online ? "Leave" : "Join";
         kit::MenuRow r;
         r.group = o.group;
         r.label = o.label;

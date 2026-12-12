@@ -79,6 +79,7 @@ int g_maxHealth = 100;  // the largest health seen (ours or anyone's): the full 
 std::map<uint16_t, std::string> g_near;  // players we told the player about
 int g_link = 0;  // 0 joining, 1 connected, 2 no answer, 3 refused (for the notices)
 uint64_t g_linkSince = 0;
+bool g_menuOpen = false;               // the settings menu (settings.h) has the keyboard
 
 // A notice: `strong` (a name) then the rest, with the colour of its slanted edge. Also in vimp.log.
 void notice(const std::string& strong, const std::string& rest, uint32_t colour) {
@@ -267,10 +268,11 @@ void carTag(Vehicle v, int passengers, Vector3 mePos, const Cam& cam) {
 
 // ---- connection badge (bottom left) -------------------------------------------------------------------
 void badge(uint64_t now) {
-    int link = !g_refused.empty() ? 3 : (g_myId < 0 ? 0 : (g_lastPong && now - g_lastPong > 6000 ? 2 : 1));
+    int link = !g_online ? 4 : !g_refused.empty() ? 3 : (g_myId < 0 ? 0 : (g_lastPong && now - g_lastPong > 6000 ? 2 : 1));
     if (link != g_link) {
         if (link == 1 && g_link != 1) notice("", "Connected to " + g_cfg.server, kit::kOk);
         if (link == 2) notice("", "Lost the connection to the server", kit::kDanger);
+        if (link == 4 && g_link == 1) notice("", "You left multiplayer", kit::kMist);
         if (link == 3) notice("", "The server refused the connection", kit::kDanger);
         g_link = link;
         g_linkSince = now;
@@ -280,6 +282,13 @@ void badge(uint64_t now) {
     v.server = g_cfg.server;
     v.name = g_cfg.name;
     v.reason = g_refused;
+    if (link == 4) {  // the story: only a word at first, and while the menu is open
+        static uint64_t shownFor = 0, last = 0;
+        if (PLAYER::PLAYER_PED_ID().valid() && !DLC::GET_IS_LOADING_SCREEN_ACTIVE()) shownFor += std::min<uint64_t>(now - last, 100);
+        last = now;
+        if (shownFor > 25000 && !g_menuOpen) return;
+        v.reason = "Single player. " + iniString("menu_key", "F2") + " to join multiplayer";
+    }
     v.ping = g_clock.rttMs;
     kit::badge(v);
 }
@@ -332,7 +341,6 @@ std::string g_entry;                   // UTF-8
 wchar_t g_dead = 0;                    // a dead key (´ ¨ ` ^ ~) waiting for its letter
 int g_chatKey = 'T';                   // chat_key=T (a letter or F1-F24)
 bool g_chatOn = true;                  // chat=0: no chat at all (the settings menu turns it on and off)
-bool g_menuOpen = false;               // the settings menu (settings.h) has the keyboard
 
 size_t utf8Count(const std::string& s) {
     size_t n = 0;
@@ -574,7 +582,7 @@ int draw(Ped me, bool meValid, uint64_t now) {
         for (auto& [vnet, c] : cars) carTag(vehicleFor(vnet), c.people - (c.driver ? 1 : 0), mePos, cam);
     }
 
-    playerList(rows, meValid);
+    if (g_online) playerList(rows, meValid);
     kit::notices();
     if (g_typing) {
         if (!g_chatOn) g_typing = false;
