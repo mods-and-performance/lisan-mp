@@ -39,6 +39,8 @@ VH_API BOOL releaseTask(uint32_t handle);
 VH_API uint32_t taskToken(uint64_t typeHash);
 // Starts the native call tracer (the console's `trace PATTERN`) into ViceTrace.log.
 VH_API BOOL vhTrace(const char* pattern);
+// Closes or opens its log with the natives left hooked; opening logs each native's distinct calls anew.
+VH_API void vhTraceGate(BOOL open);
 // The type hash behind one of this program's tokens (0 when none), and every token listed for a type hash.
 VH_API uint64_t taskTypeOfToken(uint32_t token);
 VH_API int taskTokens(uint64_t typeHash, uint32_t* out, int max);

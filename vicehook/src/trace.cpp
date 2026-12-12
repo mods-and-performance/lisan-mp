@@ -46,6 +46,7 @@ std::unordered_map<uint64_t, Slot*> g_slots;  // script thread only
 uint8_t* g_thunks;
 size_t g_thunkUsed;
 std::atomic<bool> g_countOnly{false};
+std::atomic<bool> g_gate{true};  // false: the hooks stay, nothing is logged (traceGate)
 ULONGLONG g_countStart, g_countEnd;
 std::mutex g_fileLock;
 FILE* g_file;
@@ -126,6 +127,7 @@ void traceEntry(NativeContext* ctx, Slot* s) {
         s->calls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    if (!g_gate.load(std::memory_order_relaxed)) return s->orig(ctx);
     uint64_t args[32];
     int n = std::min<int>(ctx->argc, 32);
     if (n > 0) memcpy(args, ctx->args, n * sizeof(uint64_t));
@@ -210,12 +212,14 @@ std::string traceNatives(const std::string& pattern) {
     } else {
         std::string p = pattern;
         for (auto& c : p) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+        bool anywhere = !p.empty() && p[0] == '~';
+        if (anywhere) p.erase(0, 1);
         bool prefix = !p.empty() && p.back() == '*';
         if (prefix) p.pop_back();
         size_t count;
         const NativeInfo* t = nativeTable(&count);
         for (size_t i = 0; i < count; i++)
-            if (prefix ? strncmp(t[i].name, p.c_str(), p.size()) == 0 : p == t[i].name) ids.push_back(t[i].id);
+            if (anywhere ? strstr(t[i].name, p.c_str()) != nullptr : prefix ? strncmp(t[i].name, p.c_str(), p.size()) == 0 : p == t[i].name) ids.push_back(t[i].id);
     }
     if (ids.empty()) return "no native matches " + pattern;
     size_t added = 0, skipped = 0;
@@ -240,6 +244,17 @@ std::string traceNatives(const std::string& pattern) {
     if (skipped) r += "; " + std::to_string(skipped) + " skipped (not bound, the tick's own hook, or over " +
                       std::to_string(kMaxTraced) + ")";
     return r;
+}
+
+// Opens or closes the log without touching the hooks; opening starts every native's distinct calls anew.
+void traceGate(bool open) {
+    if (open)
+        for (auto& [id, s] : g_slots) {
+            std::lock_guard<std::mutex> lock(s->seenLock);
+            s->seen.clear();
+            s->logged = 0;
+        }
+    g_gate = open;
 }
 
 std::string traceCountStart(int seconds) {

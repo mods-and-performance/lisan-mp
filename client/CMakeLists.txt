@@ -110,3 +110,10 @@ target_compile_options(scripts_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(voice_test voice_test.cpp voice.cpp)
 target_link_libraries(voice_test PRIVATE ws2_32 opus winmm)
 target_compile_options(voice_test PRIVATE /W4 /EHsc /utf-8)
+
+# heistrec: a recorder for one robbery in the normal game (see heistrec.cpp). Not part of VI:MP: loaded without vimp.asi.
+add_library(heistrec SHARED heistrec.cpp)
+target_include_directories(heistrec PRIVATE "${VICEHOOK_DIR}/sdk/inc")
+target_link_libraries(heistrec PRIVATE "${VICEHOOK_LIB}")
+target_compile_options(heistrec PRIVATE /W4 /EHsc /utf-8)
+set_target_properties(heistrec PROPERTIES SUFFIX ".asi")

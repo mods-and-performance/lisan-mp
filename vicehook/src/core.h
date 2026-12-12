@@ -69,7 +69,8 @@ uint64_t vhScriptProgram();  // the calling script program, or 0
 uint8_t* vhGameBlock();      // the game's TLS block for this thread, or null
 
 // trace.cpp: each returns a line for the console
-std::string traceNatives(const std::string& pattern);  // a NAME, a NAME_PREFIX*, or 0x<id>
+std::string traceNatives(const std::string& pattern);  // a NAME, a NAME_PREFIX*, ~TEXT anywhere in it, or 0x<id>
+void traceGate(bool open);
 std::string traceCountStart(int seconds);
 std::string traceStop();
 std::string traceStatus();

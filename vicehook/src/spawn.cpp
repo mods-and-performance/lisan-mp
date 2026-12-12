@@ -306,6 +306,9 @@ VH_API BOOL vhTrace(const char* pattern) {
     return r.rfind("tracing", 0) == 0;
 }
 
+// Closed: the traced natives stay hooked, nothing is logged. Opening starts each native's distinct calls anew.
+VH_API void vhTraceGate(BOOL open) { traceGate(open != FALSE); }
+
 // The type hash of this program's token (the record's +0x10), 0 when the token is in none of its ranges. A type can
 // be listed under more than one token (the give's 0x8DD851918FCDCCA4: 31552, which the game's own give used, and
 // 44743, which taskToken found first and whose tasks landed in another region; crashes followed), so a plugin can
