@@ -3747,7 +3747,7 @@ void rideStep(Ped me) {
         if (pedInSeat(best, seat).valid()) continue;
         vh::invoke<void>(0x61E3F9C208A4F29Dull, me, best, seat);  // SET_PED_INTO_VEHICLE
         logf("ride: into seat %d of a car %.1f m away", seat, bestD);
-        ui::notice("/ride", "in beside the driver", kit::kAqua);
+        ui::notice("/ride", "in beside the driver", kit::kIce);
         return;
     }
     ui::notice("/ride", "no free seat in that car", kit::kDanger);
@@ -3906,7 +3906,7 @@ void noJackStep(Ped me, uint64_t now) {
                             logf("no jack: %s near %s's car (%.1f m): seated in seat %d (fallback)",
                                  wasPad ? "Triangle" : "F", who->name.c_str(), dist, seat);
                         }
-                        ui::notice("car", "beside " + who->name, kit::kAqua);
+                        ui::notice("car", "beside " + who->name, kit::kIce);
                     }
                     return;
                 }
@@ -3931,7 +3931,7 @@ void noJackStep(Ped me, uint64_t now) {
                     vh::invoke<void>(0x61E3F9C208A4F29Dull, me, car, seat);  // SET_PED_INTO_VEHICLE
                     logf("no jack: stopped far enter into %s's driver seat (%.1f m): seated in seat %d",
                          who->name.c_str(), dist, seat);
-                    ui::notice("car", "beside " + who->name, kit::kAqua);
+                    ui::notice("car", "beside " + who->name, kit::kIce);
                 } else {
                     logf("no jack: stopped far enter into %s's car (%.1f m): no free seat", who->name.c_str(), dist);
                     ui::notice("car", who->name + " drives it: no free seat", kit::kDanger);
@@ -3980,7 +3980,7 @@ void noJackStep(Ped me, uint64_t now) {
                 vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, s);  // SET_PED_INTO_VEHICLE
                 if (who->spawned) vh::invoke<void>(0x61E3F9C208A4F29Dull, who->ped, v, -1);
                 logf("no jack: moved from %s's driver seat to seat %d", who->name.c_str(), s);
-                ui::notice("car", "beside " + who->name, kit::kAqua);
+                ui::notice("car", "beside " + who->name, kit::kIce);
                 return;
             }
         }
@@ -4054,7 +4054,7 @@ void noJackStep(Ped me, uint64_t now) {
             vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, s);  // SET_PED_INTO_VEHICLE
             if (who->spawned) vh::invoke<void>(0x61E3F9C208A4F29Dull, who->ped, v, -1);
             logf("no jack: we sat in %s's seat: moved to seat %d, the seat theirs again", who->name.c_str(), s);
-            ui::notice("car", "beside " + who->name, kit::kAqua);
+            ui::notice("car", "beside " + who->name, kit::kIce);
             return;
         }
         return;
@@ -4107,7 +4107,7 @@ void noJackStep(Ped me, uint64_t now) {
     // driver there: /ride works).
     vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, seat);  // SET_PED_INTO_VEHICLE
     logf("no jack: %s drives it: put in at seat %d instead", who->name.c_str(), seat);
-    ui::notice("car", "beside " + who->name, kit::kAqua);
+    ui::notice("car", "beside " + who->name, kit::kIce);
 }
 
 // ---- ents: what this game makes of the others' entities ---------------------------------------------------
@@ -4298,7 +4298,7 @@ void goTo(const std::vector<uint8_t>& b) {
     PLAYER::START_PLAYER_TELEPORT(PLAYER::GET_PLAYER_INDEX(), vec(f[0], f[1], f[2] + 0.5f), f[3], FALSE, TRUE, TRUE, FALSE, FALSE, FALSE);
     if (inCar) logf("tp: we were in a car: teleported without it");
     logf("tp: to %s at %.1f %.1f %.1f", to.c_str(), f[0], f[1], f[2]);
-    ui::notice("/tp", "to " + to, kit::kAqua);
+    ui::notice("/tp", "to " + to, kit::kIce);
 }
 
 // A line we typed, to the server (KIND_CHAT); it comes back to us with everyone else's copy.

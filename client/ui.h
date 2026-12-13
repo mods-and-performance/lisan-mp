@@ -257,7 +257,7 @@ void carTag(Vehicle v, int passengers, Vector3 mePos, const Cam& cam) {
         return;
     kit::TagView t;
     t.name = std::to_string(passengers) + (passengers == 1 ? " passenger" : " passengers");
-    t.accent = kit::kAqua;
+    t.accent = kit::kIce;
     t.dist = dist;
     t.sx = sx * kit::W;
     t.sy = sy * kit::H;
@@ -529,7 +529,7 @@ int draw(Ped me, bool meValid, uint64_t now) {
         const Remote& rm = g_remotes[id];
         if (rm.name.empty() && now - rm.firstSeen < 3000) continue;
         g_near[id] = name;
-        notice(name, "is near", kit::kAqua);
+        notice(name, "is near", kit::kIce);
     }
     for (auto it = g_near.begin(); it != g_near.end();) {
         if (!seen.count(it->first)) { notice(it->second, "left", kit::kMist); it = g_near.erase(it); }

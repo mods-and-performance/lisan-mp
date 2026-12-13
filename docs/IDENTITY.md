@@ -36,6 +36,10 @@ To redo an image: `sh design/shot.sh banner.html 1280 720`.
 | Mist | `#A99FC2` `#6F668C` | secondary text |
 | OK, Warning, Danger | `#3EE0A1` `#FFC247` `#FF5A3C` | health, ping and connection |
 
+**In the game** (`client/ui_kit.h`) the interface has its own set, so it does not look like the game's: lime `#C6FF00`
+in place of flamingo, ice `#B8E6FF` in place of aqua, graphite `#08090B` behind, dark text on lime. The table above is
+the window's and the covers'.
+
 Flamingo never means an error: the danger red leans orange so the two are not confused.
 
 ## Typography

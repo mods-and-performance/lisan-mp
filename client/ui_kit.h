@@ -31,9 +31,9 @@ namespace Gdiplus { using std::max; using std::min; }
 namespace kit {
 
 // ---- the palette (design/vimp.css), 0xRRGGBB ---------------------------------------------------------
-constexpr uint32_t kNight0 = 0x0B0914, kNight2 = 0x1C1730, kFlamingo = 0xFF4F8B, kSunset = 0xFF9A4D,
-                   kAqua = 0x27D3C3, kSun = 0xFFD166, kSand = 0xFFF3E4, kMist = 0xA99FC2, kMist2 = 0x6F668C,
-                   kOk = 0x3EE0A1, kWarn = 0xFFC247, kDanger = 0xFF5A3C;
+constexpr uint32_t kNight0 = 0x08090B, kNight2 = 0x1B1E22, kLime = 0xC6FF00, kSunset = 0xFF9A4D,
+                   kIce = 0xB8E6FF, kSun = 0xE4FF7A, kSand = 0xF6F8F5, kMist = 0xA3ABB0, kMist2 = 0x687078,
+                   kOk = 0x4BE38A, kWarn = 0xFFC247, kDanger = 0xFF5A3C;
 
 inline uint32_t rgba(uint32_t rgb, float a) {
     return (rgb << 8) | static_cast<uint32_t>(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -328,13 +328,13 @@ inline void plate(float x, float y, float w, float h, uint32_t rgb, float a) {
     drawImage(id, (x + w - l) / W, y / H, l / W, h / H, a);
 }
 
-// The brand's stripe: three slanted bands, flamingo, sunset and aqua (5 : 2 : 1).
+// The brand's stripe: three slanted bands, lime, white and ice (5 : 2 : 1).
 inline void stripe(float x, float y, float w, float h, float a = 1.0f) {
     float gap = u(3), unit = (w - 2 * gap) / 8.0f;
     float w1 = std::round(unit * 5), w2 = std::round(unit * 2), w3 = w - w1 - w2 - 2 * gap;
-    slant(x, y, w1, h, kFlamingo, a);
-    slant(x + w1 + gap, y, w2, h, kSunset, a);
-    slant(x + w1 + w2 + 2 * gap, y, w3, h, kAqua, a);
+    slant(x, y, w1, h, kLime, a);
+    slant(x + w1 + gap, y, w2, h, kSand, a);
+    slant(x + w1 + w2 + 2 * gap, y, w3, h, kIce, a);
 }
 
 // A small slanted square: the dot of a state.
@@ -345,7 +345,7 @@ inline void dot(float cx, float cy, float d, uint32_t rgb, float a = 1.0f) {
 // ---- the wordmark: VI:MP ----------------------------------------------------------------------------------
 inline std::map<uint64_t, Tex> g_logos;
 
-// `size` is the type size; returns the width drawn. The colon is flamingo over aqua unless `mono`.
+// `size` is the type size; returns the width drawn. The colon is lime over ice unless `mono`.
 inline float logo(float x, float y, float size, uint32_t rgb, bool mono, float a = 1.0f) {
     int px = std::max(8, static_cast<int>(size + 0.5f));
     if (!init()) return text("VI:MP", x, y, size, BLACK_IT, rgb, a, 0, false);
@@ -372,7 +372,7 @@ inline float logo(float x, float y, float size, uint32_t rgb, bool mono, float a
         float dx = ox + vi + gapL;
         path.AddString(L"MP", 2, g_family[BLACK_IT], g_style[BLACK_IT], em, Gdiplus::PointF(dx + d + sk + gapR, 0), &fmt);
         auto col = [](uint32_t c) { return Gdiplus::Color(255, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); };
-        Gdiplus::SolidBrush ink(col(rgb)), top(col(mono ? rgb : kFlamingo)), low(col(mono ? rgb : kAqua));
+        Gdiplus::SolidBrush ink(col(rgb)), top(col(mono ? rgb : kLime)), low(col(mono ? rgb : kIce));
         g.FillPath(&ink, &path);
         // The capitals sit between about 0.26 and 0.96 of the size; the two squares are centred there.
         float mid = px * 0.61f, gap = px * 0.15f;
@@ -454,11 +454,11 @@ inline void tag(const TagView& v) {
     float x = std::round(v.sx - pw / 2), y = std::round(v.sy - total);
 
     plate(x + edge * 0.5f, y, pw - edge * 0.5f, ph, kNight0, kPlateA * a);
-    slant(x - lean(ph) * 0.5f, y, edge + lean(ph), ph, v.talking ? kAqua : v.accent, a);
+    slant(x - lean(ph) * 0.5f, y, edge + lean(ph), ph, v.talking ? kIce : v.accent, a);
     if (v.talking) {
         // Bars before the plate, as a speaker would show them.
         float bh = std::round(ph * 0.62f), bw = 3 * std::max(2.0f, std::round(bh * 0.2f)) + 2 * std::max(1.0f, std::round(bh * 0.13f));
-        voiceBars(x - lean(ph) * 0.5f - u(8) * k - bw, y + ph / 2, bh, kAqua, a, static_cast<uint32_t>(v.name.size()));
+        voiceBars(x - lean(ph) * 0.5f - u(8) * k - bw, y + ph / 2, bh, kIce, a, static_cast<uint32_t>(v.name.size()));
     }
     text(v.name, x + edge + padX, y + (ph - nameSize * 1.2f) / 2, nameSize, BOLD, v.down ? kDanger : kSand, a, 0, true);
     float yy = y + ph;
@@ -516,7 +516,7 @@ inline void playerList(const std::vector<RowView>& rows, size_t more, const std:
         const RowView& r = rows[i];
         if (i % 2 == 1) rect(x, ry, w, rowH, 0xFFFFFF, 0.04f);
         float cy = ry + rowH / 2;
-        if (r.talking) voiceBars(x + pad - u(1), cy, u(14), kAqua, 1, static_cast<uint32_t>(i));
+        if (r.talking) voiceBars(x + pad - u(1), cy, u(14), kIce, 1, static_cast<uint32_t>(i));
         else dot(x + pad + u(4), cy, u(8), r.colour);
         float colDist = u(58), colBar = u(62), g = u(10);
         float rx = x + w - pad;
@@ -617,7 +617,7 @@ inline void notices() {
 
 // ---- robberies and the police (heist.h) ---------------------------------------------------------------
 // The panel, top centre: what goes on (`head`, one of a few fixed texts), one line about it, money, a bar (0..1).
-struct HeistView { std::string head, line, right; uint32_t colour = kFlamingo; float bar = -1; };
+struct HeistView { std::string head, line, right; uint32_t colour = kLime; float bar = -1; };
 
 inline void heistPanel(const HeistView& v) {
     float size = u(24), lineSize = u(19), edge = u(8), pad = u(16);
@@ -674,7 +674,7 @@ inline std::deque<ChatLine> g_chat;
 constexpr uint64_t kChatMs = 14000;
 
 inline uint32_t nameColour(uint32_t id) {
-    static const uint32_t c[] = {kAqua, kSunset, kFlamingo, kSun};
+    static const uint32_t c[] = {kIce, kSunset, kLime, kSun};
     return c[id % 4];
 }
 
@@ -727,9 +727,9 @@ inline void chat(bool typing, const std::string& entry) {
     if (typing) {
         float h = u(38), y = bottom - h;
         rect(x, y, w, h, kNight0, 0.84f);
-        rect(x, y + h - u(3), w, u(3), kFlamingo, 1);
+        rect(x, y + h - u(3), w, u(3), kLime, 1);
         float tx = x + u(12), ty = y + (h - u(3) - size * 1.2f) / 2;
-        tx += text("SAY", tx, ty + u(3), u(16), XBOLD, kFlamingo, 1, 0, false, 100) + u(10);
+        tx += text("SAY", tx, ty + u(3), u(16), XBOLD, kLime, 1, 0, false, 100) + u(10);
         tx += plain(entry, tx, ty + u(1), std::round(size * 0.86f), kSand, 1);
         if ((g_now / 500) % 2 == 0) rect(tx + u(5), y + u(8), u(2), u(20), kSand, 1);
         text("ENTER SEND · ESC CLOSE", x + w - u(12), ty + u(4), u(14), SEMI, kMist2, 1, 2, false, 100);
@@ -808,7 +808,7 @@ inline void voiceHud(const VoiceView& v) {
     float h = v.talking ? u(58) : u(36), edge = u(6);
     float y = bottom - h;
     std::string head = problem ? "NO MICROPHONE" : (v.talking ? "TALKING" : v.idle);
-    uint32_t c = problem ? kDanger : (v.talking ? kAqua : kMist);
+    uint32_t c = problem ? kDanger : (v.talking ? kIce : kMist);
     float headSize = v.talking ? u(22) : u(16);
     float wHead = measure(head, headSize, v.talking ? XBOLD : BOLD, v.talking ? 60 : 100);
     float meterW = u(120);
@@ -843,8 +843,8 @@ inline void voiceHud(const VoiceView& v) {
         ry -= rh;
         float rx = right - rw;
         rect(rx, ry, rw, rh, kNight0, 0.78f);
-        slant(rx - lean(rh) * 0.5f, ry, edge + lean(rh), rh, kAqua, 1);
-        voiceBars(rx + edge + u(10), ry + rh / 2, u(16), kAqua, 1, static_cast<uint32_t>(i * 7 + name.size()));
+        slant(rx - lean(rh) * 0.5f, ry, edge + lean(rh), rh, kIce, 1);
+        voiceBars(rx + edge + u(10), ry + rh / 2, u(16), kIce, 1, static_cast<uint32_t>(i * 7 + name.size()));
         text(name, rx + edge + u(38), ry + (rh - size * 1.2f) / 2, size, BOLD, kSand, 1, 0, false, 15);
         ry -= u(4);
     }
@@ -906,20 +906,20 @@ inline int deckBackdropTex(int w, int h) {
     Gdiplus::GraphicsPath path;
     path.AddPolygon(hull, 6);
     g.SetClip(&path);
-    // Deep Leonida midnight-obsidian diagonal gradient.
+    // Deep Leonida graphite diagonal gradient.
     Gdiplus::LinearGradientBrush bg(Gdiplus::PointF(0, 0), Gdiplus::PointF(fw, fh),
-                                    Gdiplus::Color(242, 11, 8, 22), Gdiplus::Color(246, 17, 13, 36));
-    Gdiplus::Color stops[3] = {Gdiplus::Color(244, 12, 9, 25), Gdiplus::Color(242, 20, 14, 40), Gdiplus::Color(246, 9, 13, 28)};
+                                    Gdiplus::Color(242, 9, 10, 12), Gdiplus::Color(246, 15, 17, 20));
+    Gdiplus::Color stops[3] = {Gdiplus::Color(244, 10, 11, 13), Gdiplus::Color(242, 19, 21, 25), Gdiplus::Color(246, 9, 11, 13)};
     Gdiplus::REAL pos[3] = {0.0f, 0.52f, 1.0f};
     bg.SetInterpolationColors(stops, pos, 3);
     g.FillPath(&bg, &path);
-    // Subtle corner neon light blooms (flamingo top-left, aqua bottom-right).
+    // Subtle corner neon light blooms (lime top-left, ice bottom-right).
     {
         Gdiplus::GraphicsPath p1;
         p1.AddEllipse(-fw * 0.12f, -fh * 0.22f, fw * 0.52f, fh * 0.62f);
         Gdiplus::PathGradientBrush glow1(&p1);
-        glow1.SetCenterColor(Gdiplus::Color(46, 255, 79, 139));
-        Gdiplus::Color sur1[1] = {Gdiplus::Color(0, 255, 79, 139)};
+        glow1.SetCenterColor(Gdiplus::Color(22, 198, 255, 0));
+        Gdiplus::Color sur1[1] = {Gdiplus::Color(0, 198, 255, 0)};
         INT c1 = 1;
         glow1.SetSurroundColors(sur1, &c1);
         g.FillPath(&glow1, &p1);
@@ -928,22 +928,22 @@ inline int deckBackdropTex(int w, int h) {
         Gdiplus::GraphicsPath p2;
         p2.AddEllipse(fw * 0.58f, fh * 0.56f, fw * 0.55f, fh * 0.65f);
         Gdiplus::PathGradientBrush glow2(&p2);
-        glow2.SetCenterColor(Gdiplus::Color(36, 39, 211, 195));
-        Gdiplus::Color sur2[1] = {Gdiplus::Color(0, 39, 211, 195)};
+        glow2.SetCenterColor(Gdiplus::Color(14, 184, 230, 255));
+        Gdiplus::Color sur2[1] = {Gdiplus::Color(0, 184, 230, 255)};
         INT c2 = 1;
         glow2.SetSurroundColors(sur2, &c2);
         g.FillPath(&glow2, &p2);
     }
     // Delicate diagonal architectural pinstripes across the header strip.
-    Gdiplus::Pen hatch(Gdiplus::Color(12, 255, 243, 228), 1.0f);
+    Gdiplus::Pen hatch(Gdiplus::Color(12, 246, 248, 245), 1.0f);
     float headH = fh * 0.125f;
     for (float sx = -headH; sx < fw + headH; sx += std::max(12.0f, fh * 0.025f))
         g.DrawLine(&hatch, sx, headH, sx + headH * 0.45f, 0.0f);
     g.ResetClip();
     // Glowing neon spectrum rim along the outer chamfered border.
     Gdiplus::LinearGradientBrush rimBrush(Gdiplus::PointF(0, 0), Gdiplus::PointF(fw, fh),
-                                          Gdiplus::Color(210, 255, 79, 139), Gdiplus::Color(190, 39, 211, 195));
-    Gdiplus::Color rStops[3] = {Gdiplus::Color(210, 255, 79, 139), Gdiplus::Color(170, 255, 154, 77), Gdiplus::Color(200, 39, 211, 195)};
+                                          Gdiplus::Color(210, 198, 255, 0), Gdiplus::Color(190, 184, 230, 255));
+    Gdiplus::Color rStops[3] = {Gdiplus::Color(210, 198, 255, 0), Gdiplus::Color(170, 150, 235, 20), Gdiplus::Color(200, 184, 230, 255)};
     rimBrush.SetInterpolationColors(rStops, pos, 3);
     Gdiplus::Pen rim(&rimBrush, std::max(1.5f, fh * 0.003f));
     g.DrawPath(&rim, &path);
@@ -965,32 +965,32 @@ inline int deckGradientTex(int kind, int w, int h) {
     if (kind == 2) {
         Gdiplus::PointF p[5] = {{0, 0}, {fw - cut, 0}, {fw, cut}, {fw, fh}, {0, fh}};
         Gdiplus::LinearGradientBrush br(Gdiplus::PointF(0, 0), Gdiplus::PointF(fw, fh),
-                                        Gdiplus::Color(238, 255, 79, 139), Gdiplus::Color(225, 255, 140, 74));
+                                        Gdiplus::Color(238, 198, 255, 0), Gdiplus::Color(225, 150, 235, 20));
         g.FillPolygon(&br, p, 5);
-        Gdiplus::SolidBrush edge(Gdiplus::Color(255, 255, 243, 228));
+        Gdiplus::SolidBrush edge(Gdiplus::Color(255, 246, 248, 245));
         g.FillRectangle(&edge, 0.0f, 0.0f, std::max(3.0f, fw * 0.022f), fh);
     } else if (kind == 3) {
         Gdiplus::PointF p[5] = {{0, 0}, {fw - cut * 0.7f, 0}, {fw, cut * 0.7f}, {fw, fh}, {0, fh}};
         Gdiplus::LinearGradientBrush br(Gdiplus::PointF(0, 0), Gdiplus::PointF(fw, 0),
-                                        Gdiplus::Color(58, 255, 79, 139), Gdiplus::Color(22, 39, 211, 195));
+                                        Gdiplus::Color(58, 198, 255, 0), Gdiplus::Color(22, 184, 230, 255));
         g.FillPolygon(&br, p, 5);
         Gdiplus::LinearGradientBrush bd(Gdiplus::PointF(0, 0), Gdiplus::PointF(fw, 0),
-                                        Gdiplus::Color(200, 255, 79, 139), Gdiplus::Color(110, 39, 211, 195));
+                                        Gdiplus::Color(200, 198, 255, 0), Gdiplus::Color(110, 184, 230, 255));
         Gdiplus::Pen pen(&bd, 1.2f);
         g.DrawPolygon(&pen, p, 5);
         Gdiplus::LinearGradientBrush bar(Gdiplus::PointF(0, 0), Gdiplus::PointF(0, fh),
-                                         Gdiplus::Color(255, 255, 79, 139), Gdiplus::Color(255, 255, 154, 77));
+                                         Gdiplus::Color(255, 198, 255, 0), Gdiplus::Color(255, 150, 235, 20));
         g.FillRectangle(&bar, 0.0f, 0.0f, std::max(4.0f, fh * 0.1f), fh);
     } else if (kind == 4) {
         float l = lean(fh);
         Gdiplus::PointF p[4] = {{l, 0}, {fw, 0}, {fw - l, fh}, {0, fh}};
         Gdiplus::LinearGradientBrush br(Gdiplus::PointF(0, 0), Gdiplus::PointF(fw, fh),
-                                        Gdiplus::Color(250, 255, 79, 139), Gdiplus::Color(245, 255, 154, 77));
+                                        Gdiplus::Color(250, 198, 255, 0), Gdiplus::Color(245, 150, 235, 20));
         g.FillPolygon(&br, p, 4);
     } else if (kind == 5) {
         Gdiplus::LinearGradientBrush br(Gdiplus::PointF(0, 0), Gdiplus::PointF(fw, 0),
-                                        Gdiplus::Color(255, 255, 79, 139), Gdiplus::Color(255, 39, 211, 195));
-        Gdiplus::Color st[3] = {Gdiplus::Color(255, 255, 79, 139), Gdiplus::Color(255, 255, 154, 77), Gdiplus::Color(255, 39, 211, 195)};
+                                        Gdiplus::Color(255, 198, 255, 0), Gdiplus::Color(255, 184, 230, 255));
+        Gdiplus::Color st[3] = {Gdiplus::Color(255, 198, 255, 0), Gdiplus::Color(255, 150, 235, 20), Gdiplus::Color(255, 184, 230, 255)};
         Gdiplus::REAL ps[3] = {0.0f, 0.5f, 1.0f};
         br.SetInterpolationColors(st, ps, 3);
         g.FillRectangle(&br, 0.0f, 0.0f, fw, fh);
@@ -1016,17 +1016,17 @@ inline int deckSwitchTex(int w, int h, bool on, bool focused) {
     pill.CloseFigure();
     if (on) {
         Gdiplus::LinearGradientBrush br(Gdiplus::PointF(0, 0), Gdiplus::PointF(fw, fh),
-                                        Gdiplus::Color(245, 39, 211, 195), Gdiplus::Color(250, 62, 224, 161));
+                                        Gdiplus::Color(245, 198, 255, 0), Gdiplus::Color(250, 150, 235, 20));
         g.FillPath(&br, &pill);
     } else {
-        Gdiplus::SolidBrush br(Gdiplus::Color(210, 38, 33, 58));
+        Gdiplus::SolidBrush br(Gdiplus::Color(210, 40, 44, 50));
         g.FillPath(&br, &pill);
-        Gdiplus::Pen rim(Gdiplus::Color(focused ? 190 : 110, 169, 159, 194), 1.3f);
+        Gdiplus::Pen rim(Gdiplus::Color(focused ? 190 : 110, 163, 171, 176), 1.3f);
         g.DrawPath(&rim, &pill);
     }
     float pad = std::max(2.5f, fh * 0.16f), d = fh - 2.0f * pad;
     float kx = on ? (1.0f + fw - pad - d) : (1.0f + pad);
-    Gdiplus::SolidBrush knob(on ? Gdiplus::Color(255, 11, 9, 20) : Gdiplus::Color(255, 228, 222, 244));
+    Gdiplus::SolidBrush knob(on ? Gdiplus::Color(255, 8, 9, 11) : Gdiplus::Color(255, 232, 236, 238));
     g.FillEllipse(&knob, kx, 1.0f + pad, d, d);
     return g_deckTex[k] = publish(bmp);
 }
@@ -1127,13 +1127,13 @@ inline void menu(const MenuView& v) {
     stripe(x + u(2), y + u(2), w - u(30), u(4));
     if (v.moving) {  // a bright frame: the arrows move it now
         float t = u(3);
-        rect(x - t, y - t, w + 2 * t, t, kAqua), rect(x - t, y + h, w + 2 * t, t, kAqua);
-        rect(x - t, y, t, h, kAqua), rect(x + w, y, t, h, kAqua);
+        rect(x - t, y - t, w + 2 * t, t, kIce), rect(x - t, y + h, w + 2 * t, t, kIce);
+        rect(x - t, y, t, h, kIce), rect(x + w, y, t, h, kIce);
     }
 
     // ---- name, connection ----
     float cy = y + u(18);
-    float lx = ix + text("LISAN", ix, cy, u(30), BLACK_IT, kFlamingo, 1, 0, true, 40);
+    float lx = ix + text("LISAN", ix, cy, u(30), BLACK_IT, kLime, 1, 0, true, 40);
     logo(lx + u(12), cy + u(1), u(28), kSand, false);
     if (!v.keyName.empty()) {
         float kw = measure(v.keyName, u(14), XBOLD, 60) + u(16);
@@ -1162,21 +1162,21 @@ inline void menu(const MenuView& v) {
             float tx = ix + i * (tw + gap);
             int pill = act ? deckGradientTex(2, static_cast<int>(tw), static_cast<int>(th)) : -1;
             if (pill >= 0) drawImage(pill, tx / W, cy / H, tw / W, th / H, 1.0f);
-            else rect(tx, cy, tw, th, act ? kFlamingo : kNight2, act ? 0.9f : 0.55f);
-            int sz = static_cast<int>(u(22)), ic = deckIconTex(v.tabs[i].icon, sz, act ? kSand : kMist);
+            else rect(tx, cy, tw, th, act ? kLime : kNight2, act ? 0.9f : 0.55f);
+            int sz = static_cast<int>(u(22)), ic = deckIconTex(v.tabs[i].icon, sz, act ? kNight0 : kMist);
             if (ic >= 0) drawImage(ic, std::round(tx + (tw - sz) / 2) / W, (cy + u(8)) / H, static_cast<float>(sz) / W, static_cast<float>(sz) / H, 1.0f);
-            text(upper(v.tabs[i].label), tx + tw / 2, cy + u(35), u(12), XBOLD, act ? kSand : kMist, 1, 1, false, 60);
+            text(upper(v.tabs[i].label), tx + tw / 2, cy + u(35), u(12), XBOLD, act ? kNight0 : kMist, 1, 1, false, 60);
         }
         cy += th + u(12);
     }
 
     // ---- the chosen row explained, and the keys: at the bottom ----
     float footY = y + h - u(40), hintH = u(98), hintY = footY - hintH - u(8);
-    rect(ix, hintY, iw, hintH, 0x070512, 0.62f);
-    rect(ix, hintY, iw, u(2), v.moving ? kAqua : kFlamingo, 0.9f);
+    rect(ix, hintY, iw, hintH, 0x050608, 0.62f);
+    rect(ix, hintY, iw, u(2), v.moving ? kIce : kLime, 0.9f);
     int total = static_cast<int>(v.rows.size());
     if (v.moving) {
-        text("MOVING THE MENU", ix + u(12), hintY + u(11), u(17), BLACK_IT, kAqua, 1, 0, false, 30);
+        text("MOVING THE MENU", ix + u(12), hintY + u(11), u(17), BLACK_IT, kIce, 1, 0, false, 30);
         plain("Hold the arrows or D-pad to slide it.", ix + u(12), hintY + u(36), u(15), kSand);
         plain("Enter or ✕ keeps it here. R or L1 puts it back.", ix + u(12), hintY + u(58), u(15), kMist);
     } else if (v.sel >= 0 && v.sel < total) {
@@ -1211,11 +1211,11 @@ inline void menu(const MenuView& v) {
         float ry = cy + (i - start) * (rowH + gap), mid = ry + rowH / 2, vx = ix + iw - u(12);
         int wash = on ? deckGradientTex(3, static_cast<int>(iw), static_cast<int>(rowH)) : -1;
         if (wash >= 0) drawImage(wash, ix / W, ry / H, iw / W, rowH / H, 1.0f);
-        else rect(ix, ry, iw, rowH, on ? kFlamingo : kNight2, on ? 0.22f : i % 2 ? 0.28f : 0.42f);
+        else rect(ix, ry, iw, rowH, on ? kLime : kNight2, on ? 0.22f : i % 2 ? 0.28f : 0.42f);
         float labelW = measure(r.label, u(17), on ? BOLD : SEMI);
-        text(r.label, ix + u(13), mid - u(17) * 0.62f, u(17), on ? BOLD : SEMI, on ? kSand : 0xD6CFE8, 1, 0, on);
+        text(r.label, ix + u(13), mid - u(17) * 0.62f, u(17), on ? BOLD : SEMI, on ? kSand : 0xD3D9DC, 1, 0, on);
         float left = ix + u(13) + labelW + u(14);  // what stands at the right starts no further left
-        auto arrow = [&](const char* a, float ax) { text(a, ax, mid - u(20) * 0.66f, u(20), BOLD, kFlamingo, 1, 2, false); };
+        auto arrow = [&](const char* a, float ax) { text(a, ax, mid - u(20) * 0.66f, u(20), BOLD, kLime, 1, 2, false); };
         if (r.meter >= 0) {
             float mw = std::min(u(190), vx - left);
             meterBar(vx - mw, mid - u(7), mw, u(14), r.meter, r.mark);
@@ -1225,13 +1225,13 @@ inline void menu(const MenuView& v) {
             int b = on || r.accentButton ? deckGradientTex(4, static_cast<int>(std::round(bw)), static_cast<int>(bh)) : -1;
             if (b >= 0) drawImage(b, (vx - bw) / W, (mid - bh / 2) / H, bw / W, bh / H, on ? 1.0f : 0.82f);
             else slant(vx - bw, mid - bh / 2, bw, bh, kMist2, 0.40f);
-            text(lbl, vx - bw / 2, mid - u(13) * 0.62f, u(13), XBOLD, kSand, 1, 1, false, 60);
+            text(lbl, vx - bw / 2, mid - u(13) * 0.62f, u(13), XBOLD, on || r.accentButton ? kNight0 : kSand, 1, 1, false, 60);
         } else if (r.toggle >= 0) {
             float tw = u(46), th = u(22);
             int sw = deckSwitchTex(static_cast<int>(tw), static_cast<int>(th), r.toggle != 0, on);
             if (sw >= 0) drawImage(sw, (vx - tw) / W, (mid - th / 2) / H, tw / W, th / H, 1.0f);
-            else rect(vx - tw, mid - th / 2, tw, th, r.toggle ? kOk : kMist2, 0.9f);
-            text(r.toggle ? "ON" : "OFF", vx - tw - u(10), mid - u(14) * 0.62f, u(14), XBOLD, r.toggle ? kOk : kMist, 1, 2, false, 80);
+            else rect(vx - tw, mid - th / 2, tw, th, r.toggle ? kLime : kMist2, 0.9f);
+            text(r.toggle ? "ON" : "OFF", vx - tw - u(10), mid - u(14) * 0.62f, u(14), XBOLD, r.toggle ? kLime : kMist, 1, 2, false, 80);
         } else {
             if (on) arrow("›", vx), vx -= u(14);
             std::string val = fitted(r.value, u(16), BOLD, 10, vx - left - (on ? u(16) : 0));
@@ -1242,7 +1242,7 @@ inline void menu(const MenuView& v) {
             if (r.level >= 0 && bw >= u(36)) {
                 float bx = at - u(4) - bw, fill = std::round(bw * std::clamp(r.level, 0.0f, 1.0f)), bh = u(6);
                 rect(bx, mid - bh / 2, bw, bh, 0xFFFFFF, 0.14f);
-                rect(bx, mid - bh / 2, fill, bh, on ? kFlamingo : kAqua);
+                rect(bx, mid - bh / 2, fill, bh, on ? kLime : kIce);
                 rect(bx + fill - u(2), mid - bh / 2 - u(3), u(4), bh + u(6), kSand);
                 at = bx - u(6);
             }
@@ -1252,7 +1252,7 @@ inline void menu(const MenuView& v) {
     if (total > fit) {
         float all = fit * (rowH + gap) - gap, th = std::max(u(28), all * fit / total), bx = x + w - u(11);
         rect(bx, cy, u(3), all, 0xFFFFFF, 0.10f);
-        rect(bx, cy + (all - th) * start / (total - fit), u(3), th, kFlamingo, 0.9f);
+        rect(bx, cy + (all - th) * start / (total - fit), u(3), th, kLime, 0.9f);
     }
 }
 

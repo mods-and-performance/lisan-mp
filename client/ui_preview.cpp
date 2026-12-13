@@ -96,12 +96,12 @@ int wmain(int argc, wchar_t** argv) {
                 g_notices.clear(); g_chat.clear();
                 notify("Vale", "left", kMist);
                 notify("", "Unstable connection · 212 ms", kWarn);
-                notify("Tomas R.", "is near", kAqua);
+                notify("Tomas R.", "is near", kIce);
                 for (auto& n : g_notices) n.born = g_now - 1000;
                 chatLine("", "Tomas R. joined the server", kMist);
-                chatLine("Lucia", "heading to the port, race at 10", kAqua);
+                chatLine("Lucia", "heading to the port, race at 10", kIce);
                 chatLine("Mateo", "coming, can someone pick me up", kSunset);
-                chatLine("Tomas R.", "on my way, I am in Ocean Beach", kFlamingo);
+                chatLine("Tomas R.", "on my way, I am in Ocean Beach", kLime);
             }
             notices();
             chat(true, "give me 2 min");
@@ -116,7 +116,7 @@ int wmain(int argc, wchar_t** argv) {
             v.bar = scene == 8 ? -1.0f : 0.3f;
             heistPanel(v);
             heistMark(0.7f, 0.4f, scene == 8 ? 0 : 1, "320 m", v.colour);
-            float used = heistPrompt(0, "HOLD D-PAD RIGHT", "HELP THEM ROB", 0.5f, kFlamingo);
+            float used = heistPrompt(0, "HOLD D-PAD RIGHT", "HELP THEM ROB", 0.5f, kLime);
             heistPrompt(used, "HOLD D-PAD LEFT", "RESPOND AS POLICE", 0, 0x5AA2FFu);
         } else if (scene == 4 || scene == 10) {  // 10: being moved, at the left
             // Leonida Deck F2 mod menu preview (Session + HUD + Voice).

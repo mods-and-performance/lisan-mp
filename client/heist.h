@@ -131,7 +131,7 @@ void onBlob(const std::vector<uint8_t>& b) {
         at = 2;
         std::string strong, rest;
         if (!str(strong) || !str(rest)) return;
-        const uint32_t tones[] = {kit::kAqua, kit::kOk, kit::kDanger, kPolice};
+        const uint32_t tones[] = {kit::kIce, kit::kOk, kit::kDanger, kPolice};
         logf("heist: %s %s", strong.c_str(), rest.c_str());
         ui::notice(strong, rest, tones[b[1] & 3]);
         return;
@@ -702,7 +702,7 @@ void draw(Ped me, uint64_t now) {
     kit::HeistView h;
     bool offer = v.flags & VF_OFFER;
     if (v.role == ROLE_ROBBER) {
-        h.colour = v.phase == PHASE_GETAWAY ? kit::kSunset : kit::kFlamingo;
+        h.colour = v.phase == PHASE_GETAWAY ? kit::kSunset : kit::kLime;
         h.head = v.phase == PHASE_GETAWAY ? "GET AWAY" : "ROBBERY";
         h.right = dollars(v.take);
         bool away = v.phase == PHASE_GETAWAY;
@@ -767,7 +767,7 @@ void draw(Ped me, uint64_t now) {
     for (const Button* p : {&g_right, &g_left}) {
         if (!p->does) continue;
         float f = p->down && !p->done ? std::min(1.0f, (now - p->since) / static_cast<float>(kHoldMs)) : 0.0f;
-        y = kit::heistPrompt(y, p == &g_right ? "HOLD D-PAD RIGHT" : "HOLD D-PAD LEFT", label(p->does), f, p->does == ACT_COP || p->does == kPatrol ? kPolice : kit::kFlamingo);
+        y = kit::heistPrompt(y, p == &g_right ? "HOLD D-PAD RIGHT" : "HOLD D-PAD LEFT", label(p->does), f, p->does == ACT_COP || p->does == kPatrol ? kPolice : kit::kLime);
     }
 }
 

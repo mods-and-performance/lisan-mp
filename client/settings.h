@@ -439,7 +439,7 @@ void watch(uint64_t now) {
     logf("settings: vimp.ini changed: %s", changed.c_str());
     g_status = "Updated from vimp.ini";
     g_statusAt = now;
-    ui::notice("Settings", "updated from the launcher", kit::kAqua);
+    ui::notice("Settings", "updated from the launcher", kit::kIce);
 }
 
 // ---- the menu (Leonida Deck: 5 category tabs) -----------------------------------------------------------
