@@ -114,6 +114,9 @@ target_compile_options(mood_test PRIVATE /W4 /EHsc /utf-8)
 # pedals_test: the pedals of a car's copy (pedals.h), no game.
 add_executable(pedals_test pedals_test.cpp)
 target_compile_options(pedals_test PRIVATE /W4 /EHsc /utf-8)
+# parking_test: when a car's copy stands still (parking.h), no game.
+add_executable(parking_test parking_test.cpp)
+target_compile_options(parking_test PRIVATE /W4 /EHsc /utf-8)
 
 # follow_test: replays a recording through follow.h (how a remote ped follows its poses), no game.
 add_executable(follow_test follow_test.cpp)

@@ -26,7 +26,12 @@ game itself or on our order after 0.7 s, and how they take it comes back (MOOD) 
 shared for a minute.
 
 **Engines** (`client/pedals.h`). A car's driver sends their pedals (PEDALS), which are written into its copies; without
-them, and for traffic, a guess from how the car moves. `car_pedals=0` turns it off. In `vimp.log`: `engine while moving`.
+them, and for traffic, a guess from how the car moves. `car_pedals=0` turns it off. In `vimp.log`: `engine while moving`. The
+driver's revs go with them and into a player's car copy's sound, by the variables the game has for it; `car_loud` (on)
+gives that copy a tuned exhaust's level besides. In `vimp.log`: `loud:`, the copy beside the nearest car of the game's.
+
+**Standing still** (`client/parking.h`). A copy parks on its spot, not near it, and is held there by its brakes every
+frame until its owner moves.
 
 **Not yet.** Copies' cars cannot be stolen (their doors are locked). Passengers, clothes and paint are not
 sent. The host's people are only there where the host's game has them: a player far away sees empty streets.

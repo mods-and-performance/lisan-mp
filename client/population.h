@@ -211,4 +211,49 @@ void step(Ped me, uint64_t now) {
     }
 }
 
+// Is a copy's engine as loud as the cars around it? Every 2 s while a player's car copy is within 60 m: its sound's own
+// numbers (vimp.cpp EngineSound) beside the nearest moving car of the game's own. "loud: ..." in the log.
+void loudness(Ped me, uint64_t now) {
+    static uint64_t last = 0;
+    if (now - last < 2000 || !me.valid()) return;
+    last = now;
+    Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    auto say = [](const char* who, float away, const EngineSound& e) {
+        logf("loud: %s %.0f m away, %.1f m/s: revs %.2f, load %.2f, level %d, volumes %.2f %.2f, %s, flags 0x%02X%s", who, away,
+             e.speed, e.revs, e.load, e.level, e.volA, e.volB, e.near_ ? "near" : "far", e.flags, e.set ? ", set by us" : "");
+    };
+    std::vector<uintptr_t> ours;
+    bool any = false;
+    for (auto& [id, rm] : g_remotes) {
+        if (rm.kind != ENTITY_VEHICLE || !rm.spawned || !rm.ped.valid()) continue;
+        uintptr_t e = resolveEntity(&rm.ped);
+        if (!e) continue;
+        ours.push_back(e);
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+        float away = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
+        uint32_t eid = 0;
+        EngineSound s;
+        if (rm.crowd || away > 60.f || !readU32(e + 0x9C, eid) || !readEngineSound(eid, s)) continue;
+        any = true;
+        say(("copy " + std::to_string(id)).c_str(), away, s);
+    }
+    if (!any) return;
+    if (g.posAt == -1) findPos(me);
+    if (g.posAt < 0) return;
+    for (auto& [local, mv] : g_myVehicles) ours.push_back(resolveEntity(&mv.veh));
+    float best = 60.f;
+    EngineSound found;
+    for (uintptr_t e : poolEntries(2, 8192)) {
+        float x = 0, y = 0, z = 0;
+        if (std::find(ours.begin(), ours.end(), e) != ours.end() || !entityPos(e, x, y, z)) continue;
+        float away = std::sqrt((x - at.x) * (x - at.x) + (y - at.y) * (y - at.y) + (z - at.z) * (z - at.z));
+        uint32_t eid = 0;
+        EngineSound s;
+        if (away >= best || !readU32(e + 0x9C, eid) || !readEngineSound(eid, s) || s.speed < 3.f) continue;
+        best = away;
+        found = s;
+    }
+    if (found.level >= 0) say("traffic", best, found);
+}
+
 }  // namespace population

@@ -32,6 +32,7 @@
 #include "aim_order.h"
 #include "held.h"
 #include "pedals.h"
+#include "parking.h"
 #include "ui_kit.h"
 #include "scripts.h"
 #include "voice.h"
@@ -83,6 +84,7 @@ struct Settings {
     bool carCommand = true;                  // car_command=0: no /car in the chat
     float carSnap = 10.0f;                    // car_snap: metres off its pose (across) before a remote car is put back at once
     bool carPedals = true;                   // car_pedals=0: the game's stand-in driver has a remote car's pedals
+    bool carLoud = true;                     // car_loud=0: a remote car's engine as loud as its model has it, no louder
     float carPull = 3.0f;                    // car_pull: how hard a remote car is steered toward its pose (1/s)
     // players_only=1 (default): no people or traffic of the game's own, so what moves is players (population.h).
     bool playersOnly = true;
@@ -295,6 +297,7 @@ void loadSettings() {
     g_cfg.carCommand = iniString("car_command", "1") != "0";
     g_cfg.carSnap = std::max(1.0f, static_cast<float>(std::atof(iniString("car_snap", "10").c_str())));
     g_cfg.carPedals = iniString("car_pedals", "1") != "0";
+    g_cfg.carLoud = iniString("car_loud", "1") != "0";
     g_cfg.carPull = std::clamp(static_cast<float>(std::atof(iniString("car_pull", "3").c_str())), 0.5f, 10.0f);
     g_cfg.playersOnly = iniString("players_only", "1") != "0";
     g_cfg.autotestBump = iniString("autotest_bump", "0") == "1";
@@ -535,7 +538,7 @@ struct Remote {
     bool exclDriver = false;
     bool engineOn = false;
     bool engineNearWoke = false;
-    bool carParked = false;
+    parking::Parking park;
     float carPrevH = 0, carPrevFwd = 0, carSmoothFwd = 0, carYawRate = 0, carAccel = 0, carRestAgl = 0, carDriveHeading = 0;
     float carRide = 0;         // Ride, as its owner sent it (0: not told; then learned from its poses)
     float carSunk = 0;         // how far under that the copy is now
@@ -549,6 +552,8 @@ struct Remote {
     uint64_t pedalsAt = 0, soundAt = 0;
     int soundN = 0, soundIdle = 0, soundTold = 0;  // readings of its engine while it moves; at idle; with pedals sent
     double soundRpm = 0;
+    float revs = 0;            // the revs its copy sounds like now (pedals.h Sound), and since when
+    uint64_t revsAt = 0;
     int carDriveAct = 0, carDriveLogN = 0;
     uint64_t carDriveAt = 0, carAccelAt = 0;
 };
@@ -1427,7 +1432,7 @@ void carMade(Remote& rm, Vehicle v, uint64_t model) {
     rm.carRestAgl = 0;
     rm.engineOn = false;
     rm.engineNearWoke = false;
-    rm.carParked = false;
+    rm.park = {};
     rm.carDriveAct = 0;
     rm.carDriveLogN = 0;
     rm.carDriveHeading = 0;
@@ -1607,6 +1612,9 @@ bool readPedals(Vehicle v, pedals::Pedals& out) {
         out.throttle = reinterpret_cast<FloatFn>(base + 0x04EC2D60)(ctrl);
         out.brake = reinterpret_cast<FloatFn>(base + 0x04EC2F00)(ctrl);
         out.hand = reinterpret_cast<uint8_t (*)(uint8_t*)>(base + 0x04FCF9D0)(ctrl) != 0;
+        VehAudioSnap s;
+        if (readVehAudioSnap(v, s) && s.subRun && std::fabs(s.maxRpm - s.minRpm) > 1.f)  // the two are named the wrong way round
+            out.revs = std::clamp((s.rpm - s.maxRpm) / (s.minRpm - s.maxRpm), 0.f, 1.f);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -1624,6 +1632,71 @@ bool writePedals(Vehicle v, const pedals::Pedals& p, bool steer) {
         put(0x0E83633Cull, p.brake);
         put(0x281E61A5ull, p.hand ? 1.f : 0.f);
         return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// What a car's engine sounds like, in the numbers the game's own sound code works with (build 1.0.2.1: its update at
+// 0x83D260, what it hands to the synthesizer at 0x83B2F0): revs and load (0..1) and the two volumes of its level, one
+// of five (0x506CB70): the model's own, one more with a tuned exhaust.
+struct EngineSound {
+    float revs = -1, load = -1, volA = -1, volB = -1, speed = -1;
+    int level = -1;
+    uint8_t set = 0, near_ = 0, flags = 0;
+};
+uint8_t* audioOf(uint32_t entityId) {
+    auto* base = reinterpret_cast<uint8_t*>(getGameBase());
+    return base ? reinterpret_cast<uint8_t* (*)(uint32_t)>(base + 0x0506C3D0)(entityId) : nullptr;
+}
+bool readEngineSound(uint32_t entityId, EngineSound& out) {
+    if (getGameVersion() != 1794606036u) return false;
+    auto* base = reinterpret_cast<uint8_t*>(getGameBase());
+    __try {
+        uint8_t* aud = audioOf(entityId);
+        if (!aud || *reinterpret_cast<int32_t*>(aud + 0x33C) != 3) return false;  // 3: a car's
+        uint8_t* parts = reinterpret_cast<uint8_t* (*)(uint8_t*)>((*reinterpret_cast<uintptr_t**>(aud))[0x160 / 8])(aud);
+        if (!parts) return false;
+        uint8_t* engines = reinterpret_cast<uint8_t* (*)(uint8_t*, uint32_t)>(base + 0x04DD9C70)(parts, 0x1324C9DAu);
+        if (!engines || *reinterpret_cast<int32_t*>(engines + 0x78) < 1) return false;
+        uint8_t* e = *reinterpret_cast<uint8_t**>(engines + 0x68);
+        if (!e || *reinterpret_cast<uint8_t**>(e + 0x10) != engines) return false;
+        out.revs = *reinterpret_cast<float*>(e + 0x240);
+        out.load = *reinterpret_cast<float*>(e + 0x218);
+        out.volA = *reinterpret_cast<float*>(e + 0x4A0);
+        out.volB = *reinterpret_cast<float*>(e + 0x4A4);
+        out.set = *reinterpret_cast<uint8_t*>(e + 0x4B5);
+        out.speed = *reinterpret_cast<float*>(aud + 0x5DC);
+        out.near_ = *reinterpret_cast<uint8_t*>(aud + 0x120) & 1;
+        out.flags = *reinterpret_cast<uint8_t*>(aud + 0x680);
+        out.level = static_cast<int>(reinterpret_cast<float (*)(uint8_t*)>(base + 0x0506CB70)(aud));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Sets how a copy's engine sounds, in the car's own sound variables (0x4EBEEB0, which the game itself uses for it; it
+// only writes one the car has). The gas and the revs wear off by themselves in a few frames when no longer set.
+bool writeSound(Vehicle v, const pedals::Sound& snd, bool loud) {
+    if (getGameVersion() != 1794606036u || !v.valid()) return false;
+    auto* base = reinterpret_cast<uint8_t*>(getGameBase());
+    if (!base) return false;
+    __try {
+        uint8_t* ent = reinterpret_cast<uint8_t* (*)(const Entity*)>(base + 0x007BA630)(&v);
+        uint8_t* aud = ent ? audioOf(*reinterpret_cast<uint32_t*>(ent + 0x9C)) : nullptr;
+        if (!aud) return false;
+        auto put = [&](uint32_t what, float is) {
+            return reinterpret_cast<bool (*)(uint8_t*, uint32_t, float)>(base + 0x04EBEEB0)(aud, what, is);
+        };
+        bool ok = true;
+        if (snd.gas != 0) {
+            ok = put(0xC3ED6872u, snd.gas);
+            ok = put(0xAB3BA483u, snd.revs) && ok;
+            put(0x3C3E8100u, snd.gas > 0 ? 1.f : 0.f);
+        }
+        if (loud) ok = put(0xD4AF336Bu, 1.f) && ok;
+        return ok;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -1764,15 +1837,23 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         // engine idled at full speed (12-12: 16 of 17 readings with his foot on the brake).
         if (g_cfg.carPedals) {
             bool told = rm.pedalsAt && now - rm.pedalsAt < pedals::kFreshMs;
-            float speed = std::fabs(rm.carSmoothFwd);
-            pedals::Pedals ask = pedals::forCopy(told ? rm.pedals : pedals::guess(rm.carSmoothFwd, rm.carAccel), speed);
+            pedals::Pedals its = told ? rm.pedals : pedals::guess(rm.carSmoothFwd, rm.carAccel);
+            pedals::Pedals ask = rm.park.on ? pedals::hold(true) : pedals::forCopy(its, rm.carSmoothFwd);
             static bool off = false;
-            if (!off && (!rm.carParked || ask.throttle != 0)) {
+            if (!off && !rm.park.on) {  // parked: held further down
                 if (told) guardedSteerBias(rm.ped, 0);  // it is added to the wheel's own
                 if (!writePedals(rm.ped, ask, told)) {
                     off = true;
                     logf("car pedals: the game refused them: off");
                 }
+            }
+            rm.revs = pedals::smooth(rm.revs, std::max(its.revs, 0.f), rm.revsAt ? (now - rm.revsAt) / 1000.f : 0.f);
+            rm.revsAt = now;
+            static int soundSaid = -1;
+            if (!rm.crowd) {
+                bool ok = writeSound(rm.ped, pedals::soundOf(its, ask, rm.revs), g_cfg.carLoud);
+                if (soundSaid != (ok ? 1 : 0)) logf("car %u: its driver's revs in its sound: %s", id, ok ? "ok" : "the car has no such variables");
+                soundSaid = ok ? 1 : 0;
             }
         }
         soundCheck(id, rm, std::fabs(rm.carSmoothFwd), rm.pedalsAt && now - rm.pedalsAt < pedals::kFreshMs, now);
@@ -1804,25 +1885,21 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     }
 
     float poseSpeed = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
-    bool parked = rm.carPlaced && poseSpeed < 0.2f && errH < 1.5f &&
-                  std::fabs(targetZ - cur.z) < (rm.carRide > 0.1f ? 0.2f : 1.5f);  // in the ground: lifted out first
+    // In the ground: lifted out first. Ours to hold only while nobody of this game drives it.
+    bool level = std::fabs(targetZ - cur.z) < (rm.carRide > 0.1f ? (rm.park.on ? 0.35f : 0.2f) : 1.5f);
+    bool wasParked = rm.park.on;
+    bool parked = rm.park.step(poseSpeed, errH, rm.carPlaced && level, now);
     if (parked) {
         // Parked: do not overwrite rotation/velocity every frame (that made the wheels/suspension twitch upward
-        // while stationary). Let the car rest naturally on its 4 wheels with handbrake on.
-        if (!rm.carParked) {
-            rm.carParked = true;
-            vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(0.f, 0.f, 0.f));  // SET_ENTITY_VELOCITY
-            VEHICLE::SET_VEHICLE_HANDBRAKE(rm.ped, TRUE);
-        }
+        // while stationary). Let the car rest naturally on its 4 wheels, held there by its brakes (parking.h).
+        if (!wasParked) vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(0.f, 0.f, 0.f));  // SET_ENTITY_VELOCITY
+        if (!drvNow.valid() || drvNow != PLAYER::PLAYER_PED_ID()) writePedals(rm.ped, pedals::hold(drvNow.valid()), false);
         rm.carPrevZ = cur.z;
         rm.carPrevT = now;
         rm.lastErr = err;
         agl = ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(rm.ped, FALSE);
     } else {
-        if (rm.carParked) {
-            rm.carParked = false;
-            VEHICLE::SET_VEHICLE_HANDBRAKE(rm.ped, FALSE);
-        }
+        if (wasParked) VEHICLE::SET_VEHICLE_HANDBRAKE(rm.ped, FALSE);
         bool snap = !rm.carPlaced || errH > g_cfg.carSnap || std::fabs(targetZ - cur.z) > 3.0f;
         if (snap) {
             ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], targetZ), FALSE, FALSE, FALSE, -1.0f);
@@ -4137,6 +4214,12 @@ std::vector<uint8_t> vehicleData(uint16_t net, int seat) {
     return {static_cast<uint8_t>(net & 0xFF), static_cast<uint8_t>(net >> 8), static_cast<uint8_t>(static_cast<int8_t>(seat))};
 }
 
+struct MirrorPedals {
+    uint64_t at;
+    uint16_t local;
+    std::vector<uint8_t> d;
+};
+std::deque<MirrorPedals> g_mirrorPedals;
 void feedMirrorVehicle(uint16_t local, uint64_t model, Pose p, uint64_t now) {
     Remote& rm = g_remotes[mirrorVehNet(local)];
     if (!rm.firstSeen) {
@@ -4315,12 +4398,19 @@ void sendStage2(Ped me, uint64_t now) {
                     mv.pedalsAt = now;
                     mv.pedals = d;
                     if (connected && mv.net) pushNode(mv.net, NODE_PEDALS, d);
-                    auto mr = g_remotes.find(mirrorVehNet(local));
-                    if (g_cfg.mirror && mr != g_remotes.end()) applyNode(mr->second, NODE_PEDALS, d);
+                    if (g_cfg.mirror) g_mirrorPedals.push_back({now + static_cast<uint64_t>(g_cfg.mirrorDelayMs), local, d});
                 }
             }
         }
-        if (g_cfg.mirror) feedMirrorVehicle(local, mv.model, vp, now);
+        if (g_cfg.mirror) {
+            feedMirrorVehicle(local, mv.model, vp, now);
+            // As late as its poses: at once, its engine was 1.5 s ahead of it (12-12).
+            while (!g_mirrorPedals.empty() && g_mirrorPedals.front().at <= now) {
+                auto mr = g_remotes.find(mirrorVehNet(g_mirrorPedals.front().local));
+                if (mr != g_remotes.end()) applyNode(mr->second, NODE_PEDALS, g_mirrorPedals.front().d);
+                g_mirrorPedals.pop_front();
+            }
+        }
         ++it;
     }
 
@@ -6075,6 +6165,7 @@ void tickBody() {
         drawDebug(me, now);
     }
     entsStep(me, now);
+    population::loudness(me, now);
     markStep(me);
     diagFrame(me, now);
     crowd::report(now);
