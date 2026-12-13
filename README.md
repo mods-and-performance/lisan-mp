@@ -76,7 +76,7 @@ server here; the spawn point is where freeroam players start.
 
 ## Updates
 
-A release of VI:MP updates itself from this repo's [GitHub releases](https://github.com/bcortezf/VI-MP/releases).
+A release of VI:MP updates itself from this repo's [GitHub releases](https://github.com/mods-and-performance/lisan-mp/releases).
 When the window opens it asks for the latest release; if it is newer, it downloads its `*-windows-x64.zip`
 (checking GitHub's SHA-256), puts the new files beside `vimp.exe` and restarts. Your `config.ini`, the
 client's `vimp.ini` and the files already in the `server` folder (`server.cfg`, resources) are never
