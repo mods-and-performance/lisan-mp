@@ -39,6 +39,10 @@
 #include "ui_kit.h"
 #include "scripts.h"
 #include "voice.h"
+#include "phone.h"
+#include "radio_gate.h"
+#include "world_sync.h"
+#include "moved.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -115,6 +119,12 @@ struct Settings {
                                              // Triangle/F near a friend's car and seat beside them (+ slide/seat guards)
     int aimWay = 0;                          // aim_way: auto (0), 1 or 2 (guardedAimStand), test (-1): both in turn
     bool mapFriends = true;                  // map_friends=0: no marker for other players on the minimap and the map
+    bool shareMarker = true;                 // share_marker=0: our map marker is not told, nor others' shown
+    bool shareStars = true;                  // share_stars=0: the crew's stars do not come to us
+    bool sharedPolice = false;               // shared_police=1: the same police after everyone in a robbery (police.h)
+    int musicFrom = 0;                       // car_music: the car's we sit in: 1 our phone (Bluetooth), 2 a music program, 3 or a browser
+    bool myMusic = true;
+    float musicVolume = 1.f;                 // music_volume: how loud others' music is
     bool copyTarget = true;                  // copy_target=1: player copies can be aimed at and hurt when PvP is on
     bool damageSync = true;                  // damage_sync=1: report hits on player copies and take server HURTs
     bool deathSync = true;                   // death_sync=1: dead players' copies fall and respawn with their player
@@ -205,6 +215,22 @@ std::string iniString(const char* key, const std::string& def) {
     if (got > 0 && got < sizeof buf) return buf;
     GetPrivateProfileStringA("vimp", key, def.c_str(), buf, sizeof buf, (g_dir + "vimp.ini").c_str());
     return buf;
+}
+
+// The launchers replace mods/vimp.ini. Keep menu choices beside the install
+// key, using them as defaults only when this launch has no explicit value.
+std::string musicPrefs() {
+    char path[MAX_PATH];
+    DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", path, sizeof path);
+    if (!n || n >= sizeof path) return g_dir + "music.ini";
+    std::string dir = std::string(path) + "\\VIMP";
+    CreateDirectoryA(dir.c_str(), nullptr);
+    return dir + "\\music.ini";
+}
+
+int musicSetting(const char* key, int fallback) {
+    int saved = GetPrivateProfileIntA("vimp", key, fallback, musicPrefs().c_str());
+    return std::atoi(iniString(key, std::to_string(saved)).c_str());
 }
 
 // The install's key, said in HELLO: the server makes this player's `license:` identifier of it (FiveM
@@ -371,6 +397,12 @@ void loadSettings() {
     g_cfg.shotFx = iniString("shot_fx", "1") != "0";
     g_cfg.aimPose = iniString("aim_pose", "1") != "0";
     g_cfg.mapFriends = iniString("map_friends", "1") != "0";
+    g_cfg.shareMarker = iniString("share_marker", "1") != "0";
+    g_cfg.shareStars = iniString("share_stars", "1") != "0";
+    g_cfg.sharedPolice = iniString("shared_police", "0") == "1";
+    g_cfg.musicFrom = std::clamp(musicSetting("car_music", 0), 0, 3);
+    g_cfg.myMusic = musicSetting("my_music", 1) == 1;
+    g_cfg.musicVolume = std::clamp(static_cast<float>(std::atof(iniString("music_volume", "1").c_str())), 0.f, 2.f);
     g_cfg.copyTarget = iniString("copy_target", "1") != "0";
     g_cfg.damageSync = iniString("damage_sync", "1") != "0";
     g_cfg.deathSync = iniString("death_sync", "1") != "0";
@@ -484,6 +516,12 @@ struct Remote {
     bool haveInfo = false;
     uint16_t owner = 0;
     uint8_t kind = ENTITY_PLAYER;
+    bool police = false;       // one of the host's police (police.h)
+    int stars = 0;             // a player's: how wanted they say they are (NODE_WANTED)
+    int daySeconds = -1;
+    uint64_t daylightAt = 0;
+    bool clockHost = false;
+    worldsync::Stall stall;
     bool crowd = false;        // one of the host's people or cars (crowd.h), no player's
     std::deque<std::pair<uint32_t, Pose>> samples;  // by the time they were taken (shared clock, or ours for the mirror)
     struct Ev { uint32_t t; uint8_t kind; std::vector<uint8_t> data; };
@@ -598,6 +636,7 @@ struct Remote {
     look::Inbox clothesIn;
     look::Clothes clothes, clothesPut;
     look::Dressing dressing;
+    uint64_t hiddenForLook = 0;
     uint32_t clothesSum = 0, outfit = 0xFFFFFFFFu;
     Entity lookFor{};
     look::Paint paint;
@@ -705,6 +744,7 @@ void goTo(const std::vector<uint8_t>& b);
 namespace clothes {
 bool onNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d);
 void forget(Remote& rm);
+void beginLook(Remote& rm, uint64_t now);
 void newSession();
 bool painted(Vehicle v, look::Paint& out);
 }  // namespace clothes
@@ -740,6 +780,16 @@ bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
     if (node == NODE_MOOD && d.size() >= 3) {
         rm.mood = d[0];
         std::memcpy(&rm.moodBy, d.data() + 1, 2);
+        return true;
+    }
+    if (node == worldsync::kClockNode && rm.kind == ENTITY_PLAYER && d.size() == 4) {
+        rm.daySeconds = worldsync::seconds(d[0], d[1], d[2]);
+        rm.clockHost = d[3] == 1;
+        rm.daylightAt = nowMs();
+        return true;
+    }
+    if (node == 12 && d.size() == 1) {  // police::NODE_WANTED
+        rm.stars = std::min<int>(d[0], 6);
         return true;
     }
     if (node == NODE_PEDALS && pedals::read(d, rm.pedals)) {
@@ -795,6 +845,7 @@ bool orderable(Ped p);
 void robbed(uint16_t local, uint16_t by, bool drove, uint64_t now);
 bool punching(Remote& rm, uint64_t now);
 }  // namespace people
+namespace marks { void onMark(const std::vector<uint8_t>& b); }
 namespace crowd {
 void newSession();
 bool onMine(uint16_t local, uint16_t net);
@@ -853,7 +904,7 @@ void onItem(const Item& it, uint64_t now) {
         } else if (it.node == NODE_APPEARANCE && it.data.size() >= 8) {
             uint64_t model;
             std::memcpy(&model, it.data.data(), 8);
-            if (it.data.size() >= 16 && it.data[8] == 1) rm.crowd = true;
+            if (it.data.size() >= 16 && it.data[8] == 1) rm.crowd = true, rm.police = it.data[9] == 1;
             if (it.data.size() >= 16) rm.carRide = static_cast<float>(it.data[10] | it.data[11] << 8) / 100.0f;
             if (!rm.crowd) logf("entity %u (%s): model 0x%016llX", it.net, rm.name.c_str(), (unsigned long long)model);
             // A new model on a ped already made: make it again.
@@ -1014,6 +1065,13 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         float range = v.get<float>();
         std::vector<uint8_t> data = v.bytes();
         if (v.ok) g_voice.onFrom(from, seq, range, data.data(), data.size(), now);
+        return;
+    }
+    if (b[2] == voice::kMusicFrom) {
+        Reader v{b + 3, n - 3};
+        uint16_t from = v.get<uint16_t>(), seq = v.get<uint16_t>();
+        std::vector<uint8_t> data = v.bytes();
+        if (v.ok) g_voice.onMusic(from, seq, data.data(), data.size(), now);
         return;
     }
     if (b[2] == voice::kVoiceAck) {
@@ -2114,7 +2172,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
 void showAgain(uint16_t id, Remote& rm) {
     if (!rm.hiddenNoCar) return;
     rm.hiddenNoCar = false;
-    ENTITY::SET_ENTITY_VISIBLE(rm.ped, TRUE);
+    if (!rm.hiddenForLook) ENTITY::SET_ENTITY_VISIBLE(rm.ped, TRUE);
     ENTITY::SET_ENTITY_COLLISION(rm.ped, TRUE, TRUE, FALSE);
     if (!rm.crowd) logf("player %u (%s): shown again", id, rm.name.c_str());
     setState(id, rm, "made", nowMs());
@@ -2530,8 +2588,7 @@ bool trySpawn(uint16_t id, uint64_t now) {
         PED::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT(ped, FALSE);
     }
     // A created ped is not always drawn: gta6-coop had to make it visible and opaque itself.
-    ENTITY::SET_ENTITY_VISIBLE(ped, TRUE);
-    ENTITY::SET_ENTITY_ALPHA(ped, 255, FALSE);
+    clothes::beginLook(rm, after);
     logf("player %u (%s): at spawn coll-loaded %d coll-off %d air %d above-ground %.2f", id, rm.name.c_str(),
          (int)ENTITY::HAS_COLLISION_LOADED_AROUND_ENTITY(ped), (int)ENTITY::GET_ENTITY_COLLISION_DISABLED(ped),
          (int)ENTITY::IS_ENTITY_IN_AIR(ped), ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(ped, FALSE));
@@ -3112,6 +3169,15 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     Pose p;
     if (!poseAt(rm, renderTime(rm, now), p)) return;
     applyWeapon(id, rm);
+    bool onFoot = !rm.vehNet && !(p.flags & (F_FALL | F_JUMP | F_VEHICLE | F_SWIM | F_CLIMB));
+    if (!onFoot) {
+        rm.stall.since = 0;
+        if (rm.floating) {
+            ENTITY::SET_ENTITY_HAS_GRAVITY(rm.ped, TRUE);
+            PED::SET_PED_GRAVITY(rm.ped, TRUE);
+            rm.floating = false;
+        }
+    }
     if (seatPed(id, rm, now)) return;  // in a vehicle: the vehicle carries it
     if (people::punching(rm, now)) return;
     if (crewStep(id, rm, now)) return;  // fighting beside us: the game moves it
@@ -3124,7 +3190,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         logf("player %u (%s): ped at %.1f %.1f %.1f, %.1f m from us (dz %.1f), pose %.1f %.1f %.1f, visible %d", id,
              rm.name.c_str(), cur.x, cur.y, cur.z, std::sqrt(mx * mx + my * my + mz * mz), mz, p.pos[0], p.pos[1],
              p.pos[2], (int)vis);
-        if (!vis) {
+        if (!vis && !rm.hiddenForLook && !rm.hiddenNoCar) {
             ENTITY::SET_ENTITY_VISIBLE(rm.ped, TRUE);
             ENTITY::SET_ENTITY_ALPHA(rm.ped, 255, FALSE);
         }
@@ -3136,11 +3202,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     // Floor guard. Where our game has no floor loaded under a remote (an interior it has not streamed, as the store
     // by the gas station: 2026-12-10, a bot in it fell, was placed back from 8 m and fell again every 1.2 s), the
     // ped falls although its player walks. While the sender is on foot and not falling: keep the interior at its
-    // pose loaded, and once the ped sinks 0.8 m under its pose, gravity off and its height held at the pose's
-    // (walk orders still move it across). Back to normal when the floor is there for 1 s; a ped that sinks again
-    // soon after stays held twice as long next time (up to 60 s).
+    // pose loaded. Once it sinks 0.8 m, suspend gravity and follow all three coordinates.
     if (g_cfg.floorGuard) {
-        bool onFoot = !(p.flags & (F_FALL | F_JUMP | F_VEHICLE | F_SWIM));
         int interior = INTERIOR::GET_INTERIOR_AT_COORDS(target);
         if (interior != rm.pinnedInterior) {
             if (rm.pinnedInterior) INTERIOR::UNPIN_INTERIOR(rm.pinnedInterior);
@@ -3148,15 +3211,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             if (interior) logf("player %u (%s): in interior %d, asked to keep it loaded", id, rm.name.c_str(), interior);
             rm.pinnedInterior = interior;
         }
-        if (!onFoot) {
-            if (rm.floating) {
-                ENTITY::SET_ENTITY_HAS_GRAVITY(rm.ped, TRUE);
-                PED::SET_PED_GRAVITY(rm.ped, TRUE);
-                rm.floating = false;
-            }
-        } else {
+        if (onFoot) {
             if (!rm.floating && cur.z < p.pos[2] - 0.8f) {
-                if (rm.lastFloatEnd && now - rm.lastFloatEnd < 5000) rm.floatMinMs = std::min<uint32_t>(rm.floatMinMs * 2, 60000);
+                rm.floatMinMs = rm.lastFloatEnd && now - rm.lastFloatEnd < 5000 ? 6000 : 2000;
                 rm.floating = true;
                 rm.floatSince = now;
                 rm.floorOkSince = 0;
@@ -3167,8 +3224,11 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                      id, rm.name.c_str(), p.pos[2] - cur.z, interior ? ", interior" : "", rm.floatMinMs, rm.floatCount);
             }
             if (rm.floating) {
+                rm.stall.since = 0;
                 float hag = ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(rm.ped, FALSE);
-                bool ok = ENTITY::HAS_COLLISION_LOADED_AROUND_ENTITY(rm.ped) && hag > 0.5f && hag < 1.5f &&
+                // A roof or counter can have collision well above the reported ground.
+                bool probe = now - rm.floatSince >= 6000;
+                bool ok = ENTITY::HAS_COLLISION_LOADED_AROUND_ENTITY(rm.ped) && (probe || (hag > 0.5f && hag < 1.5f)) &&
                           (!interior || INTERIOR::IS_INTERIOR_READY(interior));
                 if (!ok) rm.floorOkSince = 0;
                 else if (!rm.floorOkSince) rm.floorOkSince = now;
@@ -3179,12 +3239,18 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                     rm.lastFloatEnd = now;
                     logf("player %u (%s): floor there again after %llu ms", id, rm.name.c_str(),
                          (unsigned long long)(now - rm.floatSince));
-                } else if (std::fabs(cur.z - p.pos[2]) > 0.05f) {
-                    ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(cur.x, cur.y, p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
-                    cur.z = p.pos[2];
+                } else if (err > 0.05f) {
+                    ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, target, FALSE, FALSE, FALSE, -1.0f);
+                    cur = target;
                 }
             }
         }
+    }
+    if (onFoot && !rm.floating && rm.stall.recover(now, cur.x, cur.y, std::hypot(dx, dy))) {
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, target, FALSE, FALSE, FALSE, -1.0f);
+        logf("player %u: stalled %.1f m from pose, placed back on path", id, err);
+        cur = target;
+        rm.follow = {};
     }
     if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) mirrorMeasure(rm, p, err, now);
     rm.lastErr = err;
@@ -3365,6 +3431,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     }
     float curA[3] = {cur.x, cur.y, cur.z}, curV[3] = {0, 0, zVel};
     follow::Step o = follow::step(g_cfg.move, fk, rm.follow, tg, curA, curV, now);
+    if (rm.floating) o.place = o.setVel = false;  // already at the real pose, never slide toward the extrapolation
     if (rm.aimOrder.on && o.err < 1.0f) o.place = o.heading = false;  // aiming: its order keeps it there, a nudge would fight it
     if (o.place) {
         bool full = o.err > fk.teleportM || g_cfg.move == follow::SET;
@@ -3648,6 +3715,7 @@ namespace crowd { int level(int what); void askLevel(int what, int percent); }
 namespace clothes { extern bool g_people, g_cars, g_colours; }
 void menuSpawnCar();
 void menuRideAlong();
+namespace music { std::string command(phone::Command cmd); }
 void menuChatCmd(const std::string& cmd);
 std::string menuNearestFriend();
 int menuOnlinePlayers();
@@ -5483,8 +5551,12 @@ void observeStep(Ped me, uint64_t now) {
 #include "freeroam.h"
 #include "clothes.h"
 #include "crowd.h"
+#include "daylight.h"
 #include "people.h"
+#include "police.h"
 #include "chauffeur.h"
+#include "marks.h"
+#include "music.h"
 #include "population.h"
 #include "combatsync.h"
 
@@ -6112,6 +6184,7 @@ void goOffline(Ped me) {
         deletePed(rm);
         it = g_remotes.erase(it);
     }
+    police::ignore(me, false, "we left");
     crowd::newSession();
     population::restore();
     g_online = false;
@@ -6151,16 +6224,20 @@ void tickBody() {
     }
     freeroam::step(me, now);
     population::step(me, now);
+    dayclock::step(me, now);
     carStep(me);
     rideStep(me);
     noJackStep(me, nowMs());
     mapFriendsStep(now);
     heist::step(me, now);
     people::step(me, now);
+    police::step(me, now);
     csync::step(me, now);
     crowd::frame(me, now);
     crowd::hideFar(me, now);
     chauffeur::step(me, now);
+    marks::step(now);
+    music::step(me, now);
     pedLab(me, now);
     weaponLab(me, now);
     taskSweep(now);
@@ -6355,6 +6432,7 @@ void tickBody() {
     // Name tags, the player list and the connection badge (ui.h).
     ui::draw(me, me.valid(), now);
     heist::draw(me, now);  // robberies and the police (heist.h)
+    marks::draw(me);
     // Voice, bottom right: are we talking, does the server pass it on, who else talks (voice_ui.h).
     voiceui::draw(now);
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).

@@ -2,6 +2,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <utility>
 #include <windows.h>
 #include <mmsystem.h>
 #include <mmdeviceapi.h>
@@ -22,6 +23,16 @@ namespace voice {
 
 bool (*talkingFn)(int) = nullptr;
 
+namespace {
+void put16(std::vector<uint8_t>& b, uint16_t v) {
+    b.push_back(static_cast<uint8_t>(v));
+    b.push_back(static_cast<uint8_t>(v >> 8));
+}
+void put32(std::vector<uint8_t>& b, uint32_t v) {
+    for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>(v >> (8 * i)));
+}
+}  // namespace
+
 Scripted& scripted() {
     static Scripted s;
     return s;
@@ -40,6 +51,8 @@ struct Core::Stream {
     float range = 0.f;
     Placement at;
     float hpX = 0, hpY = 0, lpY = 0;  // the radio effect's filters
+    bool music = false;               // stereo, held longer
+    float muffL = 0, muffR = 0;
     ~Stream() {
         if (dec) opus_decoder_destroy(dec);
     }
@@ -54,10 +67,39 @@ Core::Core() {
         opus_encoder_ctl(enc_, OPUS_SET_PACKET_LOSS_PERC(10));
         opus_encoder_ctl(enc_, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
     }
+    musicEnc_ = opus_encoder_create(kRate, 2, OPUS_APPLICATION_AUDIO, &err);
+    if (musicEnc_) {
+        opus_encoder_ctl(musicEnc_, OPUS_SET_BITRATE(72000));  // 180 bytes a frame: kMaxData is the most one may have
+        opus_encoder_ctl(musicEnc_, OPUS_SET_SIGNAL(OPUS_SIGNAL_MUSIC));
+    }
 }
 
 Core::~Core() {
     if (enc_) opus_encoder_destroy(enc_);
+    if (musicEnc_) opus_encoder_destroy(musicEnc_);
+}
+
+void Core::captureMusic(const int16_t* stereo, uint64_t now) {
+    if (!musicOn.load() || !musicEnc_) return;
+    // Nothing plays: nothing to send.
+    bool quiet = std::all_of(stereo, stereo + 2 * kFrame, [](int16_t x) { return x > -8 && x < 8; });
+    if (quiet && lastMusic_.load() + 400 < now) return;
+    unsigned char data[kMaxData];
+    int n = opus_encode(musicEnc_, stereo, kFrame, data, static_cast<opus_int32>(kMaxData));
+    if (n <= 0) return;
+    std::vector<uint8_t> b = {'V', 'M', kMusic};
+    put16(b, musicSeq_++);
+    b.push_back(static_cast<uint8_t>(n));
+    b.insert(b.end(), data, data + n);
+    if (!quiet) lastMusic_ = now;
+    std::lock_guard<std::mutex> lk(musicMu_);
+    if (musicOut_.size() >= kMusicWaits) musicOut_.erase(musicOut_.begin());
+    musicOut_.push_back(std::move(b));
+}
+
+std::vector<std::vector<uint8_t>> Core::takeMusic() {
+    std::lock_guard<std::mutex> lk(musicMu_);
+    return std::exchange(musicOut_, {});
 }
 
 void Core::transmitFor(uint64_t now, uint64_t ms) {
@@ -93,16 +135,6 @@ std::pair<std::string, std::string> Core::deviceIds() {
     std::lock_guard<std::mutex> lk(devMu);
     return {inId_, outId_};
 }
-
-namespace {
-void put16(std::vector<uint8_t>& b, uint16_t v) {
-    b.push_back(static_cast<uint8_t>(v));
-    b.push_back(static_cast<uint8_t>(v >> 8));
-}
-void put32(std::vector<uint8_t>& b, uint32_t v) {
-    for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>(v >> (8 * i)));
-}
-}  // namespace
 
 void Core::capture(const int16_t* pcm, uint64_t now) {
     // Loudness, after the microphone gain.
@@ -158,13 +190,18 @@ void Core::capture(const int16_t* pcm, uint64_t now) {
 }
 
 void Core::onFrom(uint16_t from, uint16_t seq, float range, const uint8_t* data, size_t n, uint64_t now) {
+    take(from, seq, range, data, n, now);
+}
+
+void Core::take(uint32_t from, uint16_t seq, float range, const uint8_t* data, size_t n, uint64_t now) {
     if (!n || n > kMaxData) return;
     std::lock_guard<std::mutex> lk(mu_);
     auto& sp = streams_[from];
     if (!sp) {
         sp = std::make_unique<Stream>();
         int err = 0;
-        sp->dec = opus_decoder_create(kRate, 1, &err);
+        sp->music = from >= kMusicKey;
+        sp->dec = opus_decoder_create(kRate, sp->music ? 2 : 1, &err);
     }
     Stream& s = *sp;
     // Unwrap: the 16-bit number nearest to the newest one we have.
@@ -178,7 +215,9 @@ void Core::onFrom(uint16_t from, uint16_t seq, float range, const uint8_t* data,
     while (s.q.size() > 25) s.q.erase(s.q.begin());
 }
 
-void Core::place(uint16_t id, const Placement& p) {
+void Core::place(uint16_t id, const Placement& p) { placeKey(id, p); }
+
+void Core::placeKey(uint32_t id, const Placement& p) {
     std::lock_guard<std::mutex> lk(mu_);
     auto f = streams_.find(id);
     if (f != streams_.end()) f->second->at = p;
@@ -193,13 +232,23 @@ bool Core::talking(uint16_t id, uint64_t now) {
 std::vector<std::pair<uint16_t, float>> Core::speakers() {
     std::lock_guard<std::mutex> lk(mu_);
     std::vector<std::pair<uint16_t, float>> v;
-    for (auto& [id, s] : streams_) v.push_back({id, s->range});
+    for (auto& [id, s] : streams_)
+        if (!s->music) v.push_back({static_cast<uint16_t>(id), s->range});
+    return v;
+}
+
+std::vector<uint16_t> Core::musicians(uint64_t now) {
+    std::lock_guard<std::mutex> lk(mu_);
+    std::vector<uint16_t> v;
+    for (auto& [id, s] : streams_)
+        if (s->music && s->lastRecv + 1000 > now) v.push_back(static_cast<uint16_t>(id));
     return v;
 }
 
 void Core::mix(int16_t* stereo, uint64_t now) {
     float acc[kFrame * 2] = {};
-    float pcm[kFrame];
+    float pcm[kFrame * 2];
+    const float voiceVol = volume.load(), musicVol = musicVolume.load();
     {
         std::lock_guard<std::mutex> lk(mu_);
         for (auto it = streams_.begin(); it != streams_.end();) {
@@ -211,15 +260,15 @@ void Core::mix(int16_t* stereo, uint64_t now) {
             ++it;
             if (!s.dec) continue;
             if (!s.playing) {
-                // Wait for 60 ms of voice (or for the first frame to be 80 ms old) before playing.
-                if (s.q.empty() || (s.q.size() < 3 && now - s.lastRecv < 80)) continue;
+                // Wait for 60 ms of voice (or for the first frame to be 80 ms old) before playing; 120 ms of music.
+                if (s.q.empty() || (s.q.size() < (s.music ? 6u : 3u) && now - s.lastRecv < 80)) continue;
                 s.playing = true;
                 s.next = s.q.begin()->first;
                 s.lost = 0;
             }
             // Fallen behind (a burst came in): skip to the last 60 ms.
-            while (s.q.size() > 8) s.q.erase(s.q.begin());
-            if (!s.q.empty() && static_cast<int32_t>(s.q.begin()->first - s.next) > 0 && s.q.size() > 4)
+            while (s.q.size() > (s.music ? 14u : 8u)) s.q.erase(s.q.begin());
+            if (!s.q.empty() && static_cast<int32_t>(s.q.begin()->first - s.next) > 0 && s.q.size() > (s.music ? 8u : 4u))
                 s.next = s.q.begin()->first;
 
             int got = 0;
@@ -245,6 +294,20 @@ void Core::mix(int16_t* stereo, uint64_t now) {
             ++s.next;
             if (got != kFrame) continue;
 
+            if (s.music) {
+                float g = std::max(0.f, std::min(1.f, s.at.gain)) * musicVol;
+                float gl = g * std::min(1.f, 1.f - s.at.pan), gr = g * std::min(1.f, 1.f + s.at.pan);
+                for (int i = 0; i < kFrame; ++i) {
+                    float l = pcm[2 * i], r = pcm[2 * i + 1];
+                    s.muffL += 0.09f * (l - s.muffL), s.muffR += 0.09f * (r - s.muffR);  // some 700 Hz: the bass gets out
+                    if (s.at.muffled) l = r = 0.65f * (s.muffL + s.muffR);
+                    acc[2 * i] += l * gl;
+                    acc[2 * i + 1] += r * gr;
+                }
+                ++musicPlayed;
+                continue;
+            }
+
             if (s.at.radio) {
                 // A radio: 300 Hz .. 3 kHz, a little overdriven.
                 const float a = 0.962f, b = 0.33f;
@@ -261,14 +324,14 @@ void Core::mix(int16_t* stereo, uint64_t now) {
             float gl = s.at.gain * std::cos(ang) * 1.41421356f, gr = s.at.gain * std::sin(ang) * 1.41421356f;
             if (gl > 1.f) gl = 1.f;
             if (gr > 1.f) gr = 1.f;
+            gl *= voiceVol, gr *= voiceVol;
             for (int i = 0; i < kFrame; ++i) {
                 acc[2 * i] += pcm[i] * gl;
                 acc[2 * i + 1] += pcm[i] * gr;
             }
         }
     }
-    float v = volume.load() * 32767.f;
-    for (int i = 0; i < kFrame * 2; ++i) acc[i] *= v;
+    for (int i = 0; i < kFrame * 2; ++i) acc[i] *= 32767.f;
 
     // The tests, whatever the voice volume: our own microphone, and the chime.
     if (monitor.load()) {

@@ -41,7 +41,9 @@ int main() {
 
     Dressing g;
     g.fresh(1000);
+    check(!g.reveal(2499) && g.reveal(2500), "bound the wait for missing outfit data");
     g.wants(5);
+    check(!g.reveal(kRevealMs - 1) && g.reveal(kRevealMs), "bound the wait while loading");
     check(g.next(1500) == WAIT_ && g.next(2000) == MAKE, "a new copy settles first");
     g.made(true, 2000);
     check(g.next(2100) == ASK, "then it loads");
@@ -50,6 +52,7 @@ int main() {
     g.putOn(true, 2200);
     check(g.next(2300) == WAIT_ && g.next(3700) == CHECK, "then looked at");
     g.seen(0, 5);
+    check(g.reveal(2700), "verified outfit shows before timeout");
     check(g.next(5000) == WAIT_ && g.next(10200) == LET_GO, "held a while");
     g.letGo(10200);
     check(g.next(20000) == WAIT_, "all on: finished");
@@ -82,6 +85,12 @@ int main() {
         }
     }
     check(made == 2, "again only while it helps");
+    Dressing retry;
+    retry.wants(17);
+    retry.seen(-1, 17);
+    check(retry.done != 17 && !retry.reveal(3000), "unreadable first check gets a retry");
+    retry.seen(-1, 17);
+    check(retry.done == 17 && !retry.verified(), "repeated unreadable check stops without claiming success");
     std::printf(g_bad ? "%d BAD\n" : "all ok\n", g_bad);
     return g_bad ? 1 : 0;
 }

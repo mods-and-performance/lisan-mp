@@ -195,9 +195,9 @@ void step(Ped me, uint64_t now) {
     }
     if (!g.upSince) g.upSince = now;
     if (now - g.upSince < 3000) return;
-    if (crowd::g_stoppedAt && now - crowd::g_stoppedAt < crowd::kLeaveMs) return;  // ours from before: they drive off first
+    if (crowd::g_stoppedAt && now < crowd::g_stoppedAt + crowd::kLeaveMs) return;
     // Not while we rob or the police are after us: the clerk, the customers and the police are the game's own people.
-    if (heist::g_law && g.lastClear) g.lastClear = std::max(g.lastClear, now - 30000);
+    if (heist::g_law || heist::g_inside == 1) return;
     if (!g.lastClear || now - g.lastClear >= 60000) {
         count(me, g.lastClear ? "before clearing again" : "world up, before clearing");
         clearAround(me);

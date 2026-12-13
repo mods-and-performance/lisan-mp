@@ -85,9 +85,14 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
 add_subdirectory("${OPUS_DIR}" opus EXCLUDE_FROM_ALL)
 
+# phone: a Bluetooth phone's sound (phone.cpp); C++20, as the Windows Runtime headers want their coroutines.
+add_library(phone STATIC phone.cpp)
+set_target_properties(phone PROPERTIES CXX_STANDARD 20)
+target_compile_options(phone PRIVATE /W4 /EHsc /utf-8)
+
 add_library(vimp SHARED vimp.cpp scripts.cpp voice.cpp ui_fonts.rc)
 target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
-target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm)
+target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm phone)
 target_compile_options(vimp PRIVATE /W4 /EHsc /utf-8)
 set_target_properties(vimp PROPERTIES SUFFIX ".asi")
 
@@ -117,6 +122,9 @@ target_compile_options(pedals_test PRIVATE /W4 /EHsc /utf-8)
 # look_test: clothes and paint as they are sent, and the steps of dressing a copy (look.h), no game.
 add_executable(look_test look_test.cpp)
 target_compile_options(look_test PRIVATE /W4 /EHsc /utf-8)
+
+add_executable(world_sync_test world_sync_test.cpp)
+target_compile_options(world_sync_test PRIVATE /W4 /EHsc /utf-8)
 # parking_test: when a car's copy stands still (parking.h), no game.
 add_executable(parking_test parking_test.cpp)
 target_compile_options(parking_test PRIVATE /W4 /EHsc /utf-8)
@@ -143,6 +151,24 @@ target_compile_options(scripts_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(voice_test voice_test.cpp voice.cpp)
 target_link_libraries(voice_test PRIVATE ws2_32 opus winmm)
 target_compile_options(voice_test PRIVATE /W4 /EHsc /utf-8)
+
+# music_record: what a friend in our car hears of our music, as a WAV file (see music_record.cpp).
+add_executable(music_record music_record.cpp voice.cpp)
+target_link_libraries(music_record PRIVATE ws2_32 opus winmm)
+target_compile_options(music_record PRIVATE /W4 /EHsc /utf-8)
+
+# shared_stars_test: which stars are passed on to the crew (shared_stars.h), no game.
+add_executable(shared_stars_test shared_stars_test.cpp)
+target_compile_options(shared_stars_test PRIVATE /W4 /EHsc /utf-8)
+
+# phone_rules_test: which program's sound is taken, whose mute is undone (phone_rules.h), no phone and no game.
+add_executable(phone_rules_test phone_rules_test.cpp)
+target_compile_options(phone_rules_test PRIVATE /W4 /EHsc /utf-8)
+
+# phone_test: a paired phone's music (phone.cpp), no game.
+add_executable(phone_test phone_test.cpp)
+target_link_libraries(phone_test PRIVATE phone)
+target_compile_options(phone_test PRIVATE /W4 /EHsc /utf-8)
 
 # heistrec: a recorder for one robbery in the normal game (see heistrec.cpp). Not part of VI:MP: loaded without vimp.asi.
 add_library(heistrec SHARED heistrec.cpp)

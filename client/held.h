@@ -1,8 +1,7 @@
 // The store's people in both games: who one player holds at gunpoint gives up in the other's game too. Pure decisions,
 // no game calls (held_test.exe); heist.h does the rest.
 //
-// Each game has its own clerk in about the same spot, so no copy is made (there would be two behind one counter):
-// the holder's game says "I hold someone like this, here", and the other picks its own person who fits.
+// Prefer an existing clerk. A missing one may get a temporary copy after local streaming settles.
 #pragma once
 #include <cmath>
 #include <cstdint>
@@ -19,6 +18,16 @@ constexpr uint64_t kSilentMs = 7000;   // not heard of for this long: let go
 constexpr float kSpotM = 4.0f;         // anyone this near the spot fits
 constexpr float kSameM = 12.0f;        // the same model fits from further off (they walk about)
 constexpr float kStoryM = 2.5f;        // across only: a floor up or down is someone else
+
+inline bool canStandIn(uint8_t state, uint64_t silent, float distance, float height, int inside, int there) {
+    return state > FREE && state <= FIGHTS && silent < kSilentMs && distance <= 20.f &&
+           std::fabs(height) <= kStoryM && inside != 0 && inside == there;
+}
+inline bool expired(uint8_t state, uint64_t silent, bool deathApplied, bool copy) {
+    if (state == FREE) return true;
+    if (state == DEAD && deathApplied) return !copy || silent >= 30000;
+    return silent >= kSilentMs;
+}
 
 struct Person { uint64_t model = 0; float at[3] = {}; bool taken = false; };
 

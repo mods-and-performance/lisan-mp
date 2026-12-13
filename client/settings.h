@@ -249,6 +249,11 @@ std::vector<Opt>& opts() {
         "Shows your shared robbery cash balance in chat (same as /cash).",
         [] { menuChatCmd("/cash"); }, [] { return std::string("Checked cash"); }));
 
+    o.push_back(toggle("share_stars", "Streets", "Shared wanted level",
+                       "In a robbery, police after one of the crew come for you too when you are near them.", &g_cfg.shareStars));
+    o.push_back(toggle("shared_police", "Streets", "Shared police (test)",
+                       "Everyone in a robbery fights the same police. New: turn it on for every player, or leave it off.", &g_cfg.sharedPolice));
+
     // ---- TAB 2: COMBAT ----
     o.push_back(actionBtn(
         "pvp_passive", "Combat", "Passive mode", "Go passive",
@@ -279,6 +284,8 @@ std::vector<Opt>& opts() {
     // ---- TAB 3: HUD ----
     o.push_back(toggle("tags", "HUD", "Name tags", "Shows player names, health bars and distance over their heads.", &g_cfg.tags));
     o.push_back(toggle("map_friends", "HUD", "Friends on the map", "Marks online players on the minimap and pause map.", &g_cfg.mapFriends));
+    o.push_back(toggle("share_marker", "HUD", "Share map marker", "Friends see the marker you set on the map, and you see theirs.",
+                       &g_cfg.shareMarker));
     o.push_back(number("tag_range", "HUD", "Name tag distance", "Hides name tags for players beyond this distance.", &ui::s.tagRange,
                        numbers({50, 100, 150, 250, 500}, metresLabel)));
     o.push_back(number("tag_lead_ms", "HUD", "Name tag timing",
@@ -299,6 +306,36 @@ std::vector<Opt>& opts() {
                           [] { return std::string(); }));
 
     // ---- TAB 4: VOICE ----
+    {
+        Opt mode{"my_music", "Voice", "Car audio", "Game radio pauses your song. For My music, turn the car radio off and choose a music source.",
+                 {{"0", "Game radio"}, {"1", "My music"}}};
+        mode.get = [] { return std::string(g_cfg.myMusic ? "1" : "0"); };
+        mode.set = [](const std::string& v) {
+            g_cfg.myMusic = v == "1";
+            if (g_cfg.myMusic && !g_cfg.musicFrom) ui::notice("My music", "Choose a music source below", kit::kIce);
+        };
+        o.push_back(mode);
+    }
+    {
+        Opt m{"car_music", "Voice", "Music source",
+              "Friends nearby hear your music. With a browser they hear every tab, including calls.",
+              {{"0", "Off"}, {"1", "My phone"}, {"2", "Music app on this PC"}, {"3", "Music app or browser"}}, false, false};
+        m.get = [] { return std::to_string(g_cfg.musicFrom); };
+        m.set = [](const std::string& v) {
+            int was = g_cfg.musicFrom;
+            g_cfg.musicFrom = std::clamp(std::atoi(v.c_str()), 0, 3);
+            if (g_cfg.musicFrom == phone::PC_BROWSER && was != phone::PC_BROWSER)
+                ui::notice("Browser sound", "Friends nearby hear every tab, including calls", kit::kDanger);
+        };
+        o.push_back(m);
+    }
+    auto songButton = [&](const char* key, const char* label, const char* button, phone::Command cmd) {
+        o.push_back(actionBtn(key, "Voice", label, button, "Controls the current PC music app or browser in the car.",
+                              [] {}, [cmd] { return music::command(cmd); }));
+    };
+    songButton("music_toggle", "Playback", "Play / pause", phone::Command::Toggle);
+    songButton("music_next", "Next song", "Next", phone::Command::Next);
+    songButton("music_previous", "Previous song", "Previous", phone::Command::Previous);
     o.push_back(toggle("voice", "Voice", "Voice chat", "Turns proximity voice chat on or off.", &g_cfg.voice, [](bool on) {
         if (on && !g_voiceOn) voiceStart();
     }));
@@ -314,6 +351,8 @@ std::vector<Opt>& opts() {
                        numbers({0, 0.25f, 0.5f, 0.75f, 1, 1.25f, 1.5f, 2}, percent)));
     o.push_back(number("mic_gain", "Voice", "Microphone gain", "Boosts or lowers your voice volume for other players.", &g_cfg.micGain,
                        numbers({0.5f, 0.75f, 1, 1.5f, 2, 3}, percent)));
+    o.push_back(number("music_volume", "Voice", "Friends' car music", "How loud other players' own music is.", &g_cfg.musicVolume,
+                       numbers({0, 0.25f, 0.5f, 0.75f, 1, 1.5f}, percent)));
     voiceRows(o);
     return o;
 }
@@ -424,6 +463,10 @@ bool setKey(const std::string& path, const char* key, const std::string& value) 
 }
 
 void write(const Opt& o, const std::string& v) {
+    if (!strcmp(o.key, "car_music") || !strcmp(o.key, "my_music")) {
+        if (!WritePrivateProfileStringA("vimp", o.key, v.c_str(), musicPrefs().c_str()))
+            ui::notice("Music", "Could not save for next launch", kit::kDanger);
+    }
     if (!setKey(iniPath(), o.key, v)) logf("settings: cannot write %s", iniPath().c_str());
     g_ini[o.key] = v;
     fileTime(g_seen);

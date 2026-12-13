@@ -20,7 +20,8 @@ namespace voice {
 
 constexpr int kRate = 48000;
 constexpr int kFrame = 960;  // samples in 20 ms
-constexpr uint8_t kVoice = 7, kVoiceState = 8, kVoiceFrom = 14, kVoiceAck = 15;  // message types (proto/src/lib.rs)
+constexpr uint8_t kVoice = 7, kVoiceState = 8, kVoiceFrom = 14, kVoiceAck = 15,
+                  kMusic = 9, kMusicFrom = 16;  // message types (proto/src/lib.rs)
 constexpr uint8_t kAckMuted = 1;                                   // VA_MUTED
 constexpr uint8_t kProximity = 1;                                 // VF_PROXIMITY
 constexpr size_t kMaxData = 200;                                  // MAX_DATA
@@ -38,6 +39,7 @@ struct Route {
 struct Placement {
     float gain = 1.f, pan = 0.f;
     bool radio = false;
+    bool muffled = false;  // music from a car we are not in
 };
 
 class Core {
@@ -53,6 +55,20 @@ public:
     // Audio thread: one 20 ms mono frame of the microphone; the next 20 ms to play, stereo.
     void capture(const int16_t* pcm, uint64_t now);
     void mix(int16_t* stereo, uint64_t now);
+
+    // Our own music (docs/MUSIC.md). Its own thread: one 20 ms stereo frame of it, kept while `musicOn`.
+    void captureMusic(const int16_t* stereo, uint64_t now);
+    // Game thread, every frame: the datagrams made since, for it to send. 200 ms at most: the rest is too old.
+    std::vector<std::vector<uint8_t>> takeMusic();
+    static constexpr size_t kMusicWaits = 10;
+    std::atomic<bool> musicOn{false};
+    std::atomic<float> musicVolume{1.f};
+    std::atomic<uint32_t> musicSent{0}, musicPlayed{0};
+    uint64_t lastMusicSent() const { return lastMusic_.load(); }
+    // Game thread: others' music, by whose phone it is.
+    void onMusic(uint16_t from, uint16_t seq, const uint8_t* data, size_t n, uint64_t now) { take(kMusicKey | from, seq, 0, data, n, now); }
+    void placeMusic(uint16_t id, const Placement& p) { placeKey(kMusicKey | id, p); }
+    std::vector<uint16_t> musicians(uint64_t now);
 
     // Game thread.
     void onFrom(uint16_t from, uint16_t seq, float range, const uint8_t* data, size_t n, uint64_t now);
@@ -97,13 +113,21 @@ public:
 
 private:
     struct Stream;
+    static constexpr uint32_t kMusicKey = 0x10000;  // streams_: voices by id, music by this and the id
+    void take(uint32_t key, uint16_t seq, float range, const uint8_t* data, size_t n, uint64_t now);
+    void placeKey(uint32_t key, const Placement& p);
     ::OpusEncoder* enc_ = nullptr;
+    ::OpusEncoder* musicEnc_ = nullptr;
+    std::atomic<uint64_t> lastMusic_{0};
+    uint16_t musicSeq_ = 0;
+    std::mutex musicMu_;
+    std::vector<std::vector<uint8_t>> musicOut_;
     std::atomic<uint64_t> txUntil_{0}, lastSent_{0}, vadUntil_{0};
     uint16_t seq_ = 0;
     std::mutex routeMu_;
     Route route_;
     std::mutex mu_;
-    std::map<uint16_t, std::unique_ptr<Stream>> streams_;
+    std::map<uint32_t, std::unique_ptr<Stream>> streams_;
     std::mutex ackMu_;
     Ack ack_;
     std::mutex monMu_;

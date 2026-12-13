@@ -42,8 +42,10 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
 | 13 | INFO_REPLY | u64 the INFO's time, u16 version, string server name, u8 players, u8 max, u8 has spawn, then if 1: f32 x, y, z, heading | server, answer to INFO |
 | 7 | VOICE | u16 seq, u8 flags (1: proximity), f32 range m, u8 n + n i32 channels, u8 m + m u16 players, data (one 20 ms Opus frame) | client, unreliable: see [VOICE.md](VOICE.md) |
 | 8 | VOICE_STATE | i32 channel (0: none), u8 n + n i32 listened channels | client, on change and every second |
+| 9 | MUSIC | u16 seq, data (u8 n + n bytes: 20 ms of stereo Opus) | client in a car, its own music ([MUSIC.md](MUSIC.md)); at most 75 a second |
 | 14 | VOICE_FROM | u16 speaker, u16 seq, f32 range, data | server, a VOICE passed on to one listener |
 | 15 | VOICE_ACK | u16 seq, u16 heard by (players the frame went to), u8 flags (1: muted by a server script) | server, to the speaker, at most every 250 ms while frames arrive |
+| 16 | MUSIC_FROM | u16 whose, u16 seq, data | server, a MUSIC passed on to a player within 45 m |
 | 20 | REL | u32 seq, item | both ways |
 | 21 | ACK | u32 upto, u32 mask | both ways: every item ≤ upto arrived; bit i of mask: item upto + 2 + i arrived |
 
@@ -70,6 +72,8 @@ Nodes:
 | 6 | MOOD | u8 what one of the crowd's people does about a player (0 nothing, 1 gives up, 2 dead, 3 cowers, 4 runs, 5 fights), u16 the player | the person's owner, when it changes |
 | 7 | PEDALS | i8 steering (-127..127), u8 throttle, u8 brake, u8 handbrake (0..255), u8 1 when the throttle is backwards, u8 revs (0: not told, else 1 idle .. 255 the red line; older clients send no such byte) | a vehicle's driver, when they change (at most 10 times a second) and once a second besides |
 | 8 | PAINT | u32 the game's number for a car's variant, paint and parts, u32 first colour's part, u32 second's (0: not known) | a car's owner, once, and when it changes |
+| 12 | WANTED | u8 stars | a player, on their own entity, with `shared_police=1`: the streets' game may send its police after them |
+| 13 | CLOCK | four u8 values for hour, minute, second and preferred host flag. Hour 255 withdraws the clock | street owner on its own player at join and every 3 s, withdrawn on handoff |
 | 9, 10, 11 | CLOTHES | u8 nodes used (1 to 3), u8 pieces in all (at most 72), u32 their sum (`client/look.h`), then up to 24 pieces: u32 item, u32 variant | a person's owner, once; a player, when they change |
 
 Event data: JUMP none; ENTER_VEHICLE u16 vehicle net, i8 seat; LEAVE_VEHICLE u16 vehicle net;

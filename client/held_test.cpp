@@ -11,6 +11,14 @@ static void check(bool ok, const char* what) {
 }
 
 int main() {
+    check(!expired(DEAD, 250, false, false), "death after surrender still needs confirmation");
+    check(expired(DEAD, 500, true, false), "confirmed local death ends matching");
+    check(!expired(DEAD, 8000, true, true) && expired(DEAD, 30000, true, true), "temporary body has bounded lifetime");
+    check(expired(HELD, kSilentMs, false, true) && expired(FREE, 0, false, true), "release on silence or explicit end");
+    check(canStandIn(HELD, 900, 4, 1, 25, 25), "missing nearby clerk");
+    check(!canStandIn(HELD, 900, 4, 1, 25, 26) && !canStandIn(HELD, 900, 4, 1, 0, 0), "reject different or unknown interiors");
+    check(!canStandIn(HELD, 900, 21, 1, 25, 25) && !canStandIn(HELD, 900, 4, 4, 25, 25), "reject distant and upstairs events");
+    check(!canStandIn(FREE, 900, 4, 1, 25, 25) && !canStandIn(DEAD, kSilentMs, 4, 1, 25, 25), "reject finished or stale events");
     float at[3] = {10, 10, 3};
     std::vector<Person> store = {{7, {10.5f, 10, 3}, false}, {9, {18, 10, 3}, false}, {9, {10, 10, 7}, false}};
     check(pick(store, 7, at) == 0, "the clerk at the same spot");

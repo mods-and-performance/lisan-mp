@@ -62,6 +62,10 @@ struct Client {
                 float range = r.get<float>();
                 std::vector<uint8_t> d = r.bytes();
                 if (r.ok) core.onFrom(from, sq, range, d.data(), d.size(), now);
+            } else if (buf[2] == voice::kMusicFrom) {
+                uint16_t from = r.get<uint16_t>(), sq = r.get<uint16_t>();
+                std::vector<uint8_t> d = r.bytes();
+                if (r.ok) core.onMusic(from, sq, d.data(), d.size(), now);
             } else if (buf[2] == voice::kVoiceAck) {
                 uint16_t sq = r.get<uint16_t>(), heardBy = r.get<uint16_t>();
                 uint8_t flags = r.get<uint8_t>();
@@ -81,7 +85,7 @@ struct Client {
         w.put<uint8_t>(0);
         send(w.b);
     }
-    void at(float x) {
+    void at(float x, uint8_t flags = 0) {
         Writer w(MOVE);
         w.put<uint16_t>(static_cast<uint16_t>(id));
         w.put<uint32_t>(++seq);
@@ -90,6 +94,7 @@ struct Client {
         p.pos[0] = x;
         p.pos[1] = -5531.f;
         p.pos[2] = 7.f;
+        p.flags = flags;
         w.pose(p);
         send(w.b);
     }
@@ -317,6 +322,67 @@ int main(int argc, char** argv) {
     hz = talk(150, byChannel, level);
     printf("  with 20%% loss: %.0f Hz, level %.0f, %u frames made up\n", hz, level, B.core.framesLost - lost);
     check("20% loss: B still hears the tone, gaps filled", hz > 400 && hz < 480 && level > 1000 && B.core.framesLost > lost);
+
+    // Phone music: 440 Hz on the left, 660 on the right, from a car 5 m away; then on foot.
+    B.loss = 0;
+    auto music = [&](bool muffled, double* tone, double* lv) {
+        std::vector<int16_t> heard;
+        int16_t song[voice::kFrame * 2], out[voice::kFrame * 2];
+        const double w = 2 * 3.14159265358979 / voice::kRate;
+        double t = 0;
+        B.at(5);  // the server drops who says nothing for 20 s
+        A.core.musicOn = true;
+        for (int f = 0; f < 100; ++f) {
+            g_now += 20;
+            for (int i = 0; i < voice::kFrame; ++i, ++t) {
+                song[2 * i] = static_cast<int16_t>(9000 * std::sin(w * 440 * t));
+                song[2 * i + 1] = static_cast<int16_t>(9000 * std::sin(w * 660 * t));
+            }
+            A.core.captureMusic(song, g_now);
+            for (auto& m : A.core.takeMusic()) A.send(m), ++A.core.musicSent;
+            Sleep(20);
+            B.receive(g_now);
+            voice::Placement p;
+            p.muffled = muffled;
+            B.core.placeMusic(static_cast<uint16_t>(A.id), p);
+            B.core.mix(out, g_now);
+            if (f >= 40 && f < 90) heard.insert(heard.end(), out, out + voice::kFrame * 2);
+        }
+        for (size_t c = 0; c < 2; ++c) {
+            double sum = 0;
+            int cross = 0;
+            for (size_t i = 2 + c; i < heard.size(); i += 2) {
+                sum += static_cast<double>(heard[i]) * heard[i];
+                cross += (heard[i - 2] < 0) != (heard[i] < 0);
+            }
+            lv[c] = std::sqrt(sum / (heard.size() / 2.0));
+            tone[c] = cross / (heard.size() / 2.0 / voice::kRate) / 2;
+        }
+    };
+    double mhz[2], mlv[2];
+    A.at(0, 32);  // F_VEHICLE
+    Sleep(200);
+    music(false, mhz, mlv);
+    printf("  music: %.0f and %.0f Hz, levels %.0f and %.0f\n", mhz[0], mhz[1], mlv[0], mlv[1]);
+    check("music from a car near: B hears it, in stereo",
+          std::fabs(mhz[0] - 440) < 20 && std::fabs(mhz[1] - 660) < 25 && mlv[0] > 3000 && mlv[1] > 3000);
+    check("music is not a voice", !B.core.talking(static_cast<uint16_t>(A.id), g_now) && B.core.musicians(g_now).size() == 1);
+    music(true, mhz, mlv);
+    printf("  muffled: levels %.0f and %.0f\n", mlv[0], mlv[1]);
+    check("from outside the car: muffled, the same on both sides", std::fabs(mlv[0] - mlv[1]) < 50 && mlv[0] > 500);
+    A.at(0, 0);
+    Sleep(200);
+    music(false, mhz, mlv);
+    check("on foot: no music", mlv[0] < 50 && mlv[1] < 50);
+    {
+        int16_t loud[voice::kFrame * 2];
+        for (int i = 0; i < voice::kFrame * 2; ++i) loud[i] = static_cast<int16_t>(i % 64 * 100);
+        for (int f = 0; f < 15; ++f) A.core.captureMusic(loud, g_now);
+        check("the game stood still: only the newest 200 ms are sent", A.core.takeMusic().size() == voice::Core::kMusicWaits && A.core.takeMusic().empty());
+        A.core.musicOn = false;
+        A.core.captureMusic(loud, g_now);
+        check("music off: nothing is kept to send", A.core.takeMusic().empty());
+    }
 
     Writer bye(BYE);
     A.send(bye.b);

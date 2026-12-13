@@ -251,15 +251,34 @@ void forget(Remote& rm) {
     if (rm.outfit != 0xFFFFFFFFu) freeOutfit(rm.outfit);
     rm.outfit = 0xFFFFFFFFu;
     rm.dressing = look::Dressing{};
+    rm.lookFor = {};
+    rm.hiddenForLook = 0;
+}
+
+void beginLook(Remote& rm, uint64_t now) {
+    start();
+    forget(rm);
+    rm.stall = {};
+    rm.lookFor = rm.ped;
+    rm.dressing.fresh(now);
+    if (!rm.clothes.empty()) rm.dressing.wants(look::sum(rm.clothes));
+    // Even a late outfit must not expose a bare copy during initial streaming.
+    if (g_people && rm.model == rm.spawnedModel) rm.hiddenForLook = now;
+    ENTITY::SET_ENTITY_VISIBLE(rm.ped, !rm.hiddenForLook && !rm.hiddenNoCar);
+    ENTITY::SET_ENTITY_ALPHA(rm.ped, 255, FALSE);
+}
+
+void reveal(uint16_t id, Remote& rm, uint64_t now) {
+    if (!rm.hiddenForLook || now < rm.hiddenForLook) return;
+    const auto& g = rm.dressing;
+    if (!g.reveal(now - rm.hiddenForLook)) return;
+    if (!g.verified()) logf("look: %u model %016llX visible after timeout, missing %d, usable %zu of %zu", id,
+                       (unsigned long long)rm.model, g.missing, rm.clothesPut.size(), rm.clothes.size());
+    rm.hiddenForLook = 0;
+    if (!rm.hiddenNoCar && ENTITY::DOES_ENTITY_EXIST(rm.ped)) ENTITY::SET_ENTITY_VISIBLE(rm.ped, TRUE);
 }
 void dress(uint16_t id, Remote& rm, uint64_t now, int& loading) {
-    if (!(rm.lookFor == rm.ped)) {  // a copy just made
-        forget(rm);
-        rm.lookFor = rm.ped;
-        rm.dressing.fresh(now);
-        rm.paintTries = 0, rm.paintAt = now + 500;
-        if (!rm.clothes.empty()) rm.dressing.wants(look::sum(rm.clothes));
-    }
+    if (!(rm.lookFor == rm.ped)) beginLook(rm, now);
     auto& g = rm.dressing;
     look::Do what = g.next(now);
     if (what == look::WAIT_ || rm.spawnedModel != rm.model) return;
@@ -289,8 +308,19 @@ void dress(uint16_t id, Remote& rm, uint64_t now, int& loading) {
     }
     case look::CHECK: {
         Clothes has;
-        int miss = worn(rm.ped, has) ? look::lacks(rm.clothesPut, has) : -1;
+        bool read = worn(rm.ped, has);
+        int miss = read ? look::lacks(rm.clothesPut, has) : -1;
         g.seen(miss, rm.clothesSum);
+        if (g.done == rm.clothesSum && (miss || rm.clothesPut.size() < rm.clothes.size())) {
+            std::string missing;
+            for (const auto& piece : rm.clothes) {
+                if (std::find(has.begin(), has.end(), piece) != has.end()) continue;
+                char key[22];
+                snprintf(key, sizeof key, " %08X:%08X", piece.item, piece.variant);
+                missing += key;
+            }
+            logf("look: %u model %016llX missing%s", id, (unsigned long long)rm.model, read ? missing.c_str() : " unknown");
+        }
         if (g.done == rm.clothesSum) ++(miss == 0 ? g_tally.dressed : g_tally.partly);
         static int said = 0;
         if (player || said++ < 30)
@@ -361,6 +391,7 @@ void step(Ped me, uint64_t now) {
             if (g_cars) paint(id, rm, now);
         } else if (g_people) {
             dress(id, rm, now, loading);
+            reveal(id, rm, now);
         }
     }
     static uint64_t sayAt = 0;

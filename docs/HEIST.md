@@ -23,6 +23,9 @@ The server has the rules (`server/src/heist.rs`); the client says what its playe
 - A robbery starts when someone in a building, on foot, holds a gun on one of the game's people for 0.4 s or takes cash.
   Whoever does the same in that store is in it too. Standing there pays nothing.
 - What you take is what the game gave you for it, and you carry it. It goes from everyone's game; its spot pays once.
+- A nearby object missing over several samples for at least 1.2 seconds can be reported with zero dollars.
+  A wallet that stays at zero or cannot be read gives no estimated payout. A cracked surface whose object stays
+  in the world still looks different across games.
 - The game's own police are on from the moment you are in a building (they are off otherwise), and come as they do in
   the story. They stay until you have lost them.
 - All of the crew out of the store for 4 s: they are on the run. With nothing taken it just ends.
@@ -37,12 +40,28 @@ The server has the rules (`server/src/heist.rs`); the client says what its playe
 - Police see a suspect live within 120 m, and farther off where they were, every 6 s.
 - No `/tp` or `/bring` during a robbery or a chase.
 
-## Not shared yet
+## Wanted together
 
-Each game has its own clerks, customers and police, and only the one who did something in their own game gets stars.
-Who one player holds at gunpoint gives up in the others' games too: each picks its own person at that spot
-(`client/held.h`). A hold-up stays one: with the gun down they stay scared, they do not go back to normal. One who is
-killed goes down everywhere. A customer whom only one of the games has is not shown in the other.
+One of the crew gets stars by their own doing: every other robber within 300 m of them who is not clear yet and has fewer
+gets as many (`share_stars=0`: not for you). It happens once for each rise; from then on everyone loses the police by
+themselves. Stars that came with another's are never passed on, so two players cannot keep each other wanted
+(`client/shared_stars.h`).
+
+## The same police (a test, off)
+
+`shared_police=1`, or Shared police in F2, for every player. The game that runs the streets ([CROWD.md](CROWD.md)) shares up to
+16 of its police on foot, as police and armed, and sends some after each wanted player near them. While one of those fights
+you, your own game's police leave you alone; they are back 4 s after the last one stops. Nothing is deleted. Not tested in the
+game yet: the police the game sends may be its own mission people, which are not shared (`police: ... the story's` in
+`vimp.log` counts them), and stars may run out faster while your own police look away. Code: `client/police.h`.
+
+## Clerks and customers
+
+The games still populate stores separately. Each tries to match an interaction to a local person (`client/held.h`).
+If nobody matches for 750 ms, the client can make a temporary person in the same interior, on the same floor
+and within 20 m. It checks the model first and allows up to four at a time. A temporary person goes away on
+release, silence, exit or disconnect. A confirmed death can keep a temporary body for up to 30 seconds.
+Other shoppers and outfits can still differ.
 
 ## The police car
 

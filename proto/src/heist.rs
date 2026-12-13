@@ -22,7 +22,8 @@ pub const ACT_INSIDE: u8 = 5;
 pub const ACT_THREATEN: u8 = 6;
 /// We took something in a building: u32 dollars our game gave us for it, then `spots` (what is gone there now).
 pub const ACT_TAKE: u8 = 7;
-/// Our game's wanted level: u8 stars.
+/// Our game's wanted level: u8 stars, then u8 how many of them our own deeds brought (the rest came with MSG_WANTED).
+/// Without the second byte (an older client): all of them.
 pub const ACT_WANTED: u8 = 8;
 /// A police car of the game's own, seen: u64 model key. Kept if the server knows none yet.
 pub const ACT_POLICE_CAR: u8 = 9;
@@ -36,6 +37,8 @@ pub const ACT_CAR: u8 = 12;
 pub const ACT_CROWD: u8 = 13;
 /// Our game can run the streets around us when the server says so: u8 1 if it goes before the others (`crowd=host`).
 pub const ACT_STREETS: u8 = 14;
+/// Our marker on the map: u8 1 and where (3 f32), or u8 0 and zeros: none.
+pub const ACT_MARK: u8 = 15;
 /// Getting in (its own game holds it still); in the driver's seat (its own game gives it up).
 pub const CAR_REACH: u8 = 0;
 pub const CAR_TAKEN: u8 = 1;
@@ -61,6 +64,10 @@ pub const MSG_CROWD: u8 = 6;
 /// Whether the people and traffic around us are to be our own game's: u8 1, or 0 in another player's streets. Said to
 /// who sent ACT_STREETS, when it changes.
 pub const MSG_STREETS: u8 = 7;
+/// Another player's marker on the map: their id (u16), then as in ACT_MARK. Said to who shows chat, and to who comes later.
+pub const MSG_MARK: u8 = 8;
+/// Someone of the crew near us is wanted: u8 stars our game is to have at least. Said once for each rise of theirs.
+pub const MSG_WANTED: u8 = 9;
 
 pub const HELD_FREE: u8 = 0;
 pub const HELD_HELD: u8 = 1;
@@ -367,6 +374,51 @@ pub fn read_crowd(b: &[u8]) -> Option<(u8, u8, bool)> {
     (what == CROWD_CARS && percent <= 100).then_some((what, percent, say != 0))
 }
 
+/// Nobody marks a place further out than this (the map is some 10 km across).
+const MARK_MAX: f32 = 50_000.0;
+
+fn put_mark(b: &mut Vec<u8>, at: Option<[f32; 3]>) {
+    b.push(at.is_some() as u8);
+    for f in at.unwrap_or_default() {
+        b.extend_from_slice(&f.to_le_bytes());
+    }
+}
+
+fn take_mark(b: &[u8]) -> Option<Option<[f32; 3]>> {
+    if b.len() != 13 || b[0] > 1 {
+        return None;
+    }
+    if b[0] == 0 {
+        return Some(None);
+    }
+    let f = |i: usize| f32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+    let at = [f(1), f(5), f(9)];
+    at.iter().all(|f| f.is_finite() && f.abs() <= MARK_MAX).then_some(Some(at))
+}
+
+pub fn mark(at: Option<[f32; 3]>) -> Vec<u8> {
+    let mut b = vec![ACT_MARK];
+    put_mark(&mut b, at);
+    b
+}
+
+/// None: not a marker; Some(None): it was taken away.
+pub fn read_mark(b: &[u8]) -> Option<Option<[f32; 3]>> {
+    b.split_first().filter(|(a, _)| **a == ACT_MARK).and_then(|(_, r)| take_mark(r))
+}
+
+pub fn mark_by(by: u16, at: Option<[f32; 3]>) -> Vec<u8> {
+    let i = by.to_le_bytes();
+    let mut b = vec![MSG_MARK, i[0], i[1]];
+    put_mark(&mut b, at);
+    b
+}
+
+pub fn read_mark_by(b: &[u8]) -> Option<(u16, Option<[f32; 3]>)> {
+    let &[MSG_MARK, b0, b1, ref rest @ ..] = b else { return None };
+    Some((u16::from_le_bytes([b0, b1]), take_mark(rest)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,6 +431,19 @@ mod tests {
         assert_eq!(read_crowd(&[ACT_CROWD, CROWD_CARS, 75, 1]), Some((CROWD_CARS, 75, true)));
         assert_eq!(read_crowd(&[ACT_CROWD, CROWD_PEOPLE, 75, 1]), None); // not to be set while playing
         assert_eq!(read_crowd(&[ACT_CROWD, CROWD_CARS, 101, 0]), None);
+    }
+
+    #[test]
+    fn markers_round_trip() {
+        for at in [None, Some([-1192.5, 102.25, 0.5])] {
+            assert_eq!(read_mark(&mark(at)), Some(at));
+            assert_eq!(read_mark_by(&mark_by(513, at)), Some((513, at)));
+            for n in 0..mark(at).len() {
+                assert_eq!(read_mark(&mark(at)[..n]), None, "cut at {n}");
+            }
+        }
+        assert_eq!(read_mark(&mark(Some([f32::NAN, 0.0, 0.0]))), None);
+        assert_eq!(read_mark(&mark(Some([0.0, 1e9, 0.0]))), None);
     }
 
     #[test]

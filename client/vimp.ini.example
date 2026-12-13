@@ -27,6 +27,19 @@ debug_key=F11
 tag_range=150
 ; Other players near you are marked on the minimap and the map (0: no).
 map_friends=1
+; The marker you set on the map is on your friends' maps too, and theirs on yours (0: no).
+share_marker=1
+; In a robbery, police after one of the crew come for the others near them too (0: not for you).
+share_stars=1
+; The same police after everyone in a robbery (1: on; new, not tested in the game yet). Every player needs it on.
+shared_police=0
+; Your own music in the car you sit in, for who is in it or near; silent while the car's radio is on.
+; car_music: 0 off, 1 your phone (paired with this PC by Bluetooth), 2 the music program on this PC, 3 that or a browser
+; (friends then hear every tab of it, calls too). music_app=spotify: only that program, by its whole name; one the mod does not know needs 3. music_volume: how loud other players' music is (0 to 2).
+car_music=0
+; F2 > Voice > Car audio. 0 pauses your music for the game radio. 1 plays it once the radio is off.
+my_music=1
+music_volume=1
 ; Another player who aims raises the gun here too (0: no). aim_way: auto, or 1 / 2 to force one way (see the log, "aim").
 ;aim_pose=1
 ;aim_way=auto
@@ -61,6 +74,8 @@ freeroam_cars=
 ; players_only=1 (default): none of the game's own people or traffic (each game has its own, so the others
 ; never see them); what moves is players. 0: the game's world as it is.
 players_only=1
+; Follow the street owner's time of day nearby. Set to 0 to keep a story-controlled clock.
+sync_clock=1
 ; /car [1-4 | 0x<model key>] in the chat: a car in front of you, you at the wheel (car_command=0: off).
 car_command=1
 ; Robberies (docs/HEIST.md): the police car's model key (hex) while the server knows none (/copcar saves one).

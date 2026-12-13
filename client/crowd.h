@@ -1,8 +1,6 @@
 // The same people and traffic for everyone (docs/CROWD.md). A game only fills the streets around its own player, so
 // the server says whose game runs them where (server/src/streets.rs): players apart each run their own; together, one
-// does (the one with crowd=host first) and the others keep theirs off. Every game shares what it has of its own near
-// any player, claimed as entities (ENTITY_PED, ENTITY_VEHICLE) with their poses, as a player's car is, so whoever
-// meets sees the same: the cars one came with stay a while, shared, and drive off.
+// does (the one with crowd=host first) and the others keep theirs off. Only that game claims the people and cars.
 //
 // Included inside vimp.cpp's namespace, before population.h.
 // Sharing: only while another player is here. Every 500 ms the people and cars near any player are listed; what the game
@@ -37,6 +35,8 @@ struct Mine {
     uint64_t prevT = 0;
     Ride ride;              // a car: how high it sits
     float dist = 0;         // to the nearest player, at the last look
+    bool police = false;    // shared_police (police.h)
+    uint64_t gun = 0, gunAt = 0;  // the one they hold, as told
     uint64_t diedAt = 0;    // shared dead this long (kDeadMs): the copies lie there too
 };
 constexpr uint64_t kDeadMs = 60000;
@@ -66,7 +66,7 @@ bool hosting() {
 // Whether this game's own people and traffic are on. A server that does not say (an older one): the host's only.
 bool g_run = false;
 uint64_t g_stoppedAt = 0;             // when they went off here (0: they never were on)
-constexpr uint64_t kLeaveMs = 45000;  // what was here then may drive off before the rest is cleared
+constexpr uint64_t kLeaveMs = 5000;  // allow the first remote copies to stream in before clearing
 bool canRun() {
     static const bool off = iniString("crowd", "0") == "off";
     return hosting() || (!off && g_cfg.playersOnly && !freeroam::g.on);
@@ -185,6 +185,13 @@ bool ofAPlayer(Entity e, Ped me) {
     return false;
 }
 
+// The game's police (police.h): how many the last look saw, and how many of those were left out as the story's.
+int g_copsSeen = 0, g_copsMission = 0;
+bool isPolice(Entity e) {
+    constexpr uint32_t kCop = 0xA49E591C;  // joaat("COP"), seen in the recording
+    return static_cast<uint32_t>(heist::guardedInt([&] { return static_cast<int>(PED::GET_PED_RELATIONSHIP_GROUP_HASH(e)); }, 0)) == kCop;
+}
+
 // Why what the game listed was not fit, at the last look (for the log).
 struct Why { int dead = 0, ours = 0, mission = 0, indoors = 0, air = 0; } g_why;
 
@@ -225,6 +232,13 @@ uint16_t share(Entity e, uint8_t kind, float dist, uint16_t car, int seat = -1) 
     return local;
 }
 
+constexpr int kMostCops = 16;  // on foot
+bool anyWanted() {
+    for (auto& [id, rm] : g_remotes)
+        if (rm.kind == ENTITY_PLAYER && !rm.left && rm.stars > 0) return true;
+    return false;
+}
+
 void look(Ped me, uint64_t now) {
     static const int mostCars = limitOf("crowd_cars", "50", 50), mostPeds = limitOf("crowd_peds", "40", 40);
     const int maxCars = std::min(mostCars, (level(0) + 1) / 2), maxPeds = std::min(mostPeds, (level(1) * 2 + 4) / 5);
@@ -237,7 +251,10 @@ void look(Ped me, uint64_t now) {
 
     // What is near: people on foot, and cars (a driver's, and the parked ones).
     struct Found { Entity e, driver; float d; };
-    std::vector<Found> peds, cars;
+    std::vector<Found> peds, cars, cops;
+    const bool police = g_cfg.sharedPolice && running() && (heist::g_law || heist::g_stars > 0 || anyWanted());
+    if (police) g_copsSeen = g_copsMission = 0;
+    std::vector<uint64_t> counted;  // two players may both be near one
     auto addCar = [&](Vehicle v, Entity driver) {
         for (auto& c : cars)
             if (c.e == v) {
@@ -256,13 +273,20 @@ void look(Ped me, uint64_t now) {
             Ped p = around[i];
             bool had = false;
             for (auto& f : peds) had = had || f.e == p;
-            if (had || !fit(p, ENTITY_PED, me)) continue;
+            for (auto& f : cops) had = had || f.e == p;
+            if (had) continue;
+            bool cop = police && heist::guardedThere(p) && !ofAPlayer(p, me) && isPolice(p);
+            if (cop && std::find(counted.begin(), counted.end(), p.b) == counted.end()) {
+                counted.push_back(p.b);
+                ++g_copsSeen, g_copsMission += ENTITY::IS_ENTITY_A_MISSION_ENTITY(p) != 0;
+            }
+            if (!fit(p, ENTITY_PED, me)) continue;
             if (PED::IS_PED_IN_ANY_VEHICLE(p, FALSE, FALSE, FALSE)) {
                 Vehicle v = vh::invoke<Entity>(0xE5D157829F6B52FEull, p, FALSE);  // GET_VEHICLE_PED_IS_USING
                 if (v.valid()) addCar(v, pedInSeat(v, -1) == p ? Entity(p) : Entity{});
                 continue;
             }
-            peds.push_back({p, Entity{}, toPlayers(ENTITY::GET_ENTITY_COORDS(p, FALSE), players)});
+            (cop ? cops : peds).push_back({p, Entity{}, toPlayers(ENTITY::GET_ENTITY_COORDS(p, FALSE), players)});
         }
         Vehicle closeBy[128];
         int k = guardedNearbyCars(c, me.a, closeBy, 128);
@@ -272,10 +296,11 @@ void look(Ped me, uint64_t now) {
     auto nearer = [](const Found& a, const Found& b) { return a.d < b.d; };
     std::sort(peds.begin(), peds.end(), nearer);
     std::sort(cars.begin(), cars.end(), nearer);
+    std::sort(cops.begin(), cops.end(), nearer);
     g_seenPeds = static_cast<int>(peds.size()), g_seenCars = static_cast<int>(cars.size());
 
     // Let go: gone, dead, taken by a player or a script, too far; a driver whose car went or who got out.
-    int nCars = 0, nPeds = 0;
+    int nCars = 0, nPeds = 0, nCops = 0;
     for (int pass = 0; pass < 2; ++pass)  // cars first: their drivers look for them
         for (auto it = g_mine.begin(); it != g_mine.end();) {
             Mine& m = it->second;
@@ -300,7 +325,7 @@ void look(Ped me, uint64_t now) {
             }
             if (!keep) { letGo(it); continue; }
             if (m.kind == ENTITY_VEHICLE) ++nCars;
-            else if (!m.car) ++nPeds;
+            else if (!m.car) ++(m.police ? nCops : nPeds);
             ++it;
         }
 
@@ -308,7 +333,7 @@ void look(Ped me, uint64_t now) {
     auto makeRoom = [&](uint8_t kind, float d) {
         auto furthest = g_mine.end();
         for (auto it = g_mine.begin(); it != g_mine.end(); ++it)
-            if (it->second.kind == kind && !it->second.car && (furthest == g_mine.end() || it->second.dist > furthest->second.dist)) furthest = it;
+            if (it->second.kind == kind && !it->second.car && !it->second.police && (furthest == g_mine.end() || it->second.dist > furthest->second.dist)) furthest = it;
         if (furthest == g_mine.end() || d > furthest->second.dist * 0.5f) return false;
         uint16_t local = furthest->first;
         letGo(furthest);
@@ -336,6 +361,16 @@ void look(Ped me, uint64_t now) {
             if (in.valid() && !ofAPlayer(in, me) && !localOf(in) && fit(in, ENTITY_PED, me)) share(in, ENTITY_PED, c.d, local, s);
         }
     }
+    // The police besides the others on foot: a busy street must not keep them out.
+    for (auto& c : cops) {
+        if (c.d > kTakeM || nCops >= kMostCops) break;
+        if (uint16_t had = localOf(c.e)) {
+            Mine& m = g_mine[had];
+            if (!m.police) m.police = true, m.told = false;  // got out of their car, or shared before
+            continue;
+        }
+        if (uint16_t l = share(c.e, ENTITY_PED, c.d, 0)) g_mine[l].police = true, ++nCops;
+    }
     roomMade = false;
     for (auto& p : peds) {
         if (p.d > kTakeM) break;
@@ -360,8 +395,13 @@ void look(Ped me, uint64_t now) {
 
 // Every tick of ours (20 a second), from sendStage2's place: the host's side.
 void hostStep(Ped me, uint64_t now) {
-    if (!canRun() || !me.valid()) return;
     if (g_myId < 0) return;
+    if (!running()) {
+        if (!g_mine.empty()) logf("crowd: follower, releasing %zu claims", g_mine.size());
+        for (auto it = g_mine.begin(); it != g_mine.end();) letGo(it);
+        return;
+    }
+    if (!me.valid()) return;
     if (hosting() && !g_levelsTold) {
         g_levelsTold = true;
         sendBlob(11, {heist::ACT_CROWD, 0, static_cast<uint8_t>(level(0)), 0});
@@ -405,10 +445,21 @@ void hostStep(Ped me, uint64_t now) {
         if (!m.told || (m.kind == ENTITY_VEHICLE && m.ride.news())) {
             std::vector<uint8_t> d(16, 0);
             std::memcpy(d.data(), &m.model, 8);
-            d[8] = 1;  // APPEARANCE's second word: 1, the crowd's
+            d[8] = 1;         // APPEARANCE's second word: 1, the crowd's
+            d[9] = m.police;  // and 1: police
             m.ride.put(d);
             tell(m, NODE_APPEARANCE, d);
             m.told = true;
+        }
+        if (m.police && now >= m.gunAt && !heist::guardedDead(m.e)) {
+            m.gunAt = now + 500;
+            uint64_t gun = heist::guardedWeapon(m.e);
+            if (gun != m.gun) {
+                m.gun = gun;
+                std::vector<uint8_t> d(9, 0);
+                std::memcpy(d.data(), &gun, 8);
+                tell(m, NODE_WEAPON, d);
+            }
         }
         if (m.lookAt && now >= m.lookAt && !looked) {
             looked = true;
@@ -643,10 +694,16 @@ void drivePed(uint16_t id, Remote& rm, uint64_t now) {
     Pose p;
     if (!poseAt(rm, renderTime(rm, now), p)) return;
     if (seatPed(id, rm, now)) return;
+    if (rm.police && !rm.dead && rm.mood != held::DEAD) applyWeapon(id, rm);
     if (people::show(id, rm, now)) return;  // gives up, fights or is dead (people.h)
     Vector3 cur = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
     float dx = p.pos[0] - cur.x, dy = p.pos[1] - cur.y, dz = p.pos[2] - cur.z;
     rm.lastErr = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(p.flags & (F_FALL | F_VEHICLE)) && rm.stall.recover(now, cur.x, cur.y, std::hypot(dx, dy))) {
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+        rm.follow = {};
+        return;
+    }
     if (dz > 0.8f && !(p.flags & F_FALL) && now - rm.floatSince > 1000) {  // sinking: no floor loaded here yet
         rm.floatSince = now;
         ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
@@ -748,6 +805,7 @@ void spawnerMain() {
             continue;
         }
         if (g_myId < 0) continue;
+        if (heist::makeStandIn(me, t0)) continue;
         Pose p;
         uint16_t id = nextToMake(me, t0, p);
         if (!id) continue;
@@ -790,13 +848,13 @@ void spawnerMain() {
             rm.follow = follow::State{};
             rm.moodShown = 0, rm.moodAt = 0, rm.moodHow = held::Theirs{};
             rm.lastSeatTry = 0;
+            rm.weaponTried = rm.weaponGiven = 0, rm.weaponHandAt = rm.weaponCheckAt = 0;  // a new one has no gun yet
             ENTITY::SET_ENTITY_AS_MISSION_ENTITY(made, TRUE, TRUE);
             ENTITY::SET_ENTITY_INVINCIBLE(made, TRUE);
             PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(made, TRUE);
             PED::SET_PED_CAN_RAGDOLL(made, FALSE);
             PED::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT(made, FALSE);
-            ENTITY::SET_ENTITY_VISIBLE(made, TRUE);
-            ENTITY::SET_ENTITY_ALPHA(made, 255, FALSE);
+            clothes::beginLook(rm, now);
         }
         setState(id, rm, "made", now);
     }

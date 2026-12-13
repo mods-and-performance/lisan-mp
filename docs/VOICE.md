@@ -4,6 +4,8 @@
 server passes each frame on to the right players. It works on its own as proximity chat. FiveM voice resources such
 as pma-voice can also drive it through the Mumble natives, without changes.
 
+Your own music in the car goes the same way: [MUSIC.md](MUSIC.md).
+
 ## In the game
 
 | `vimp.ini` key | Default | What it does |

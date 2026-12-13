@@ -3,9 +3,18 @@
 A game only fills the streets around its own player. So players apart each have their own game's people and traffic;
 when they meet (100 m), one game runs them for everyone there and the others' go off, until they part (150 m). The server
 says who (`server/src/streets.rs`, MSG_STREETS): `crowd=host` in `vimp.ini` goes before the others, then who joined
-first. Every game shares what it has of its own near other players, so whoever meets sees the same: the cars one came with
-are shared too, drive off, and what is left of them is cleared after 45 s. Copies are shown up to 180 m away.
+first. Only the game running the streets claims people and traffic. A follower releases its claims immediately and
+allows five seconds for copies to arrive before clearing local traffic outdoors, outside a police response.
+Copies are shown up to 180 m away.
 `crowd=off`: never ours, only copies. Code: `client/crowd.h`.
+
+With `sync_clock=1` (default), a follower uses the nearby street owner's time of day. The owner publishes every
+three seconds. Differences under two game minutes are left alone. When the players part or disconnect, the follower
+undoes the corrections while keeping elapsed time. A local jump over five game minutes gives the game control for
+one real minute. For a story sequence that controls time, use `sync_clock=0`. Weather stays local.
+
+New player and street copies wait for an outfit check before appearing, up to five seconds (2.5 seconds if no
+outfit arrives). Loading can continue after that limit. Check `look:` in the log for late or missing pieces.
 
 | vimp.ini (the host's) | Default | |
 |---|---|---|

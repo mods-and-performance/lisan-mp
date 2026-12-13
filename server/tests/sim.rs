@@ -951,3 +951,59 @@ fn streets_are_one_games_where_players_meet() {
         assert_eq!(told(&w, friend), [1, 0, 1, 0, 1], "seed {seed}: the host left");
     }
 }
+
+/// A marker reaches the others wherever they are, and who joins later; it goes when its player takes it away or leaves.
+#[test]
+fn a_marker_is_on_everyones_map() {
+    use vimp_proto::{blob, heist::*};
+    let mut w = World::new(Conditions::bad(0.20), 15);
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    for i in [a, b] {
+        w.cl[i].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    }
+    let walk = |w: &mut World| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(4000.0));
+    };
+    w.run(2000, walk);
+    let told = |w: &World, i: usize| w.cl[i].blobs.iter().filter_map(|(_, b)| read_mark_by(b)).collect::<Vec<_>>();
+    let (ana, place) = (w.cl[a].id.unwrap(), Some([120.0, -40.5, 3.0]));
+    w.cl[a].send_blob(blob::KIND_HEIST, &mark(place));
+    w.cl[a].send_blob(blob::KIND_HEIST, &mark(Some([f32::NAN, 0.0, 0.0])));
+    w.run(2000, walk);
+    assert_eq!((told(&w, a), told(&w, b)), (vec![], vec![(ana, place)]));
+    let c = w.add("Carla");
+    w.cl[c].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    w.run(2500, walk);
+    assert_eq!(told(&w, c), [(ana, place)]);
+    w.cl[a].send_blob(blob::KIND_HEIST, &mark(None));
+    w.run(2000, walk);
+    w.cl[a].send_blob(blob::KIND_HEIST, &mark(place));
+    w.run(2000, walk);
+    w.dead[a] = true;
+    w.core.drop_player(ana, "left");
+    w.run(2000, |w| w.walk(b, at(4000.0)));
+    assert_eq!(told(&w, b), [(ana, place), (ana, None), (ana, place), (ana, None)]);
+}
+
+/// Phone music is heard by who is near the car it plays in: not from someone on foot, nor far away, nor by who plays it.
+#[test]
+fn music_is_heard_in_and_near_the_car() {
+    use vimp_proto::F_VEHICLE;
+    let mut w = World::new(Conditions::bad(0.0), 16);
+    let (a, b, c) = (w.add("Ana"), w.add("Beto"), w.add("Carla"));
+    let place = |w: &mut World, flags: u8| {
+        w.walk(a, Pose { flags, ..at(0.0) });
+        w.walk(b, at(20.0));
+        w.walk(c, at(90.0));
+    };
+    for (flags, heard) in [(F_VEHICLE, true), (0, false)] {
+        w.run(1500, |w| place(w, flags));
+        w.core.take_out();
+        let now = w.now;
+        w.core.on_datagram(addr(a + 1), &Msg::Music { seq: 9, data: vec![1, 2, 3] }.encode(), now);
+        let got: Vec<_> = w.core.take_out().into_iter().filter(|(_, m)| matches!(Msg::decode(m), Some(Msg::MusicFrom { .. }))).collect();
+        let want = Msg::MusicFrom { from: w.cl[a].id.unwrap(), seq: 9, data: vec![1, 2, 3] }.encode();
+        assert_eq!(got, if heard { vec![(addr(b + 1), want)] } else { vec![] });
+    }
+}

@@ -48,6 +48,8 @@ const CAR_SPEED: f32 = 3.0;
 /// What an arrest pays at least.
 pub const ARREST_PAY: u32 = 500;
 const CUFFED_MS: u64 = 8_000;
+/// The police who are after one of the crew are after the others too, this near to them.
+const SHARE_M: f32 = 300.0;
 /// After an arrest: no robbery for this long.
 const JAIL_MS: u64 = 60_000;
 /// Police see a suspect live within this range; farther off they get where they were, every SEEN_MS.
@@ -83,6 +85,8 @@ struct One {
     inside: bool,
     cop: bool,
     stars: u8,
+    /// Of those, what their own deeds brought (ACT_WANTED).
+    earned: u8,
     cuffed_until: u64,
     jail_until: u64,
     /// The arrest of this player: how far it is, in ms of an officer beside a standing suspect.
@@ -102,6 +106,10 @@ struct Hand {
     carry: u32,
     stars: u8,
     had_stars: bool,
+    /// Their own doing: only these are passed on to the others, or the crew would keep each other wanted for good.
+    earned: u8,
+    /// The most of another's stars already passed on to them: once for each rise.
+    given: u8,
     /// How far they are from being clear, 0..1.
     away: f32,
     safe: bool,
@@ -251,10 +259,10 @@ impl Heist {
             }
             (None, None) => self.begin(w, pose.pos),
         };
-        let stars = self.all.get(&w.id).map_or(0, |o| o.stars);
+        let (stars, earned) = self.all.get(&w.id).map_or((0, 0), |o| (o.stars, o.earned));
         let hand = self.jobs[j].crew.get_mut(&w.id).unwrap();
         // A new deed is a new reason to be after them.
-        *hand = Hand { part: true, stars, had_stars: stars > 0, away: 0.0, safe: false, ..hand.clone() };
+        *hand = Hand { part: true, stars, earned, had_stars: stars > 0, away: 0.0, safe: false, ..hand.clone() };
         Some(j)
     }
 
@@ -328,10 +336,11 @@ impl Heist {
             }
             ACT_WANTED => {
                 let stars = body.get(1).copied().unwrap_or(0).min(6);
-                one.stars = stars;
+                let earned = body.get(2).map_or(stars, |&e| e.min(stars));
+                (one.stars, one.earned) = (stars, earned);
                 if let Some(j) = self.job_of(w.id) {
                     let hand = self.jobs[j].crew.get_mut(&w.id).unwrap();
-                    hand.stars = stars;
+                    (hand.stars, hand.earned) = (stars, earned);
                     hand.had_stars |= stars > 0;
                 }
             }
@@ -376,8 +385,8 @@ impl Heist {
         }
         self.all.entry(w.id).or_default().cop = false;
         let crew: Vec<u16> = self.jobs[j].crew.keys().copied().collect();
-        let stars = self.all[&w.id].stars;
-        self.jobs[j].crew.insert(w.id, Hand { stars, had_stars: stars > 0, ..Hand::default() });
+        let (stars, earned) = (self.all[&w.id].stars, self.all[&w.id].earned);
+        self.jobs[j].crew.insert(w.id, Hand { stars, earned, had_stars: stars > 0, ..Hand::default() });
         self.log.push(format!("heist: {} (id {}) helps at {}", w.name, w.id, self.jobs[j].name));
         for id in crew {
             self.note(id, TONE_GOOD, &w.name, "is coming to help.");
@@ -461,6 +470,7 @@ impl Heist {
             self.fallen(j, &by, now);
             self.pick_up(j, &by, now);
             self.in_or_out(j, &by, now);
+            self.share_stars(j, &by);
             self.run_away(j, &by, &cops, dt);
             self.arrests(j, &by, &cops, dt, now);
             self.settle(j, &by);
@@ -544,6 +554,33 @@ impl Heist {
         }
         self.note_all(&crew, TONE_POLICE, &name, &format!("was robbed of {}.", money(total)));
         self.log.push(format!("heist: {name}: {} taken, {} on the run", money(total), crew.len()));
+    }
+
+    /// Who is wanted brings the police on the crew beside them. Each then loses them in their own game.
+    fn share_stars(&mut self, j: usize, by: &HashMap<u16, &Who>) {
+        let earned: Vec<(u16, u8, Option<[f32; 3]>)> = self.jobs[j]
+            .crew
+            .iter()
+            .filter(|(_, h)| h.earned > 0)
+            .map(|(&id, h)| (id, h.earned, by.get(&id).and_then(|w| w.pose).map(|p| p.pos)))
+            .collect();
+        for (&id, h) in self.jobs[j].crew.iter_mut() {
+            let others = || earned.iter().filter(|(o, ..)| *o != id);
+            // All of it is over: the next star is a new one. Going out of reach and back is not.
+            h.given = h.given.min(others().map(|e| e.1).max().unwrap_or(0));
+            if h.safe {
+                continue;
+            }
+            let Some(p) = by.get(&id).and_then(|w| w.pose) else { continue };
+            let most = others().filter(|e| e.2.is_some_and(|o| dist(o, p.pos) <= SHARE_M)).map(|e| e.1).max().unwrap_or(0);
+            if most <= h.given {
+                continue;
+            }
+            h.given = most;
+            if h.stars < most && self.all.get(&id).is_some_and(|o| o.shows) {
+                self.out.push((id, vec![MSG_WANTED, most]));
+            }
+        }
     }
 
     fn run_away(&mut self, j: usize, by: &HashMap<u16, &Who>, cops: &[(u16, Pose)], dt: f32) {
@@ -966,6 +1003,45 @@ mod tests {
         assert_eq!((t.h.cash_of("Ana"), t.h.cash_of("Beto"), t.h.cash_of("Caro")), (450, 450, 0));
         assert!(t.notes(2).contains("No share") && t.notes(0).contains("$900 split 2 ways"), "{}", t.notes(0));
         assert!(t.h.robbers().is_empty());
+    }
+
+    #[test]
+    fn one_wanted_brings_the_police_on_the_others_once() {
+        let given = |t: &T, i: u16| {
+            t.got.iter().filter(|(id, b)| *id == i && b[0] == MSG_WANTED).map(|(_, b)| b[1]).collect::<Vec<_>>()
+        };
+        let mut t = T::new(&["Ana", "Beto", "Caro", "Dani"]);
+        for i in 0..3 {
+            t.threaten(i);
+        }
+        t.take(0, 900, 1.0, 0.0);
+        t.put(2, 900.0, 0.0, 0);
+        t.act(0, &[ACT_WANTED, 2, 2]);
+        t.run(1_000);
+        assert_eq!((given(&t, 1), given(&t, 2), given(&t, 4)), (vec![], vec![2], vec![]), "not who has them, nor who is in no crew");
+        assert_eq!(given(&t, 3), [], "far away");
+        // Beto's game has them now: not his doing, so it does not go back to Ana.
+        t.act(1, &[ACT_WANTED, 2, 0]);
+        t.act(0, &[ACT_WANTED, 0, 0]);
+        t.run(1_000);
+        assert_eq!(given(&t, 1), []);
+        // Ana is wanted again, and for more; then Beto loses his while she has hers: no second time.
+        t.act(0, &[ACT_WANTED, 3, 3]);
+        t.run(500);
+        t.act(1, &[ACT_WANTED, 3, 0]);
+        t.act(1, &[ACT_WANTED, 0, 0]);
+        t.run(1_000);
+        assert_eq!(given(&t, 2), [2, 3]);
+        // Both at once: each has their own, nothing is sent, and it all ends.
+        t.act(1, &[ACT_WANTED, 3, 3]);
+        t.run(500);
+        assert_eq!((given(&t, 1), given(&t, 2)), (vec![], vec![2, 3]));
+        for i in 0..3 {
+            t.act(i, &[ACT_WANTED, 0, 0]);
+            t.out(i, 2000.0 + 400.0 * i as f32);
+        }
+        t.run(80_000);
+        assert!(t.h.robbers().is_empty(), "everyone got away");
     }
 
     #[test]

@@ -47,6 +47,10 @@ pub const MAX_VOICE_RANGE: f32 = 100.0;
 pub const MAX_VOICE_PER_S: u32 = 75;
 /// Voice: how often a speaker is told what became of its frames (VOICE_ACK), in milliseconds.
 pub const VOICE_ACK_MS: u64 = 250;
+/// Phone music: how far from the car it is still sent (metres); the listener's game fades it out before that.
+pub const MUSIC_RANGE: f32 = 45.0;
+/// Markers a player may set in one second (its client sends two at most).
+pub const MAX_MARKS_PER_S: u32 = 6;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -128,6 +132,7 @@ struct Player {
     voice_channel: i32,
     voice_listens: HashSet<i32>,
     voice_window: (u64, u32),
+    music_window: (u64, u32),
     /// Muted by a server script (MumbleSetPlayerMuted): their voice goes to no one.
     voice_muted: bool,
     /// When this player was last told what became of its voice (VOICE_ACK).
@@ -146,6 +151,9 @@ struct Player {
     streets: Option<bool>,
     streets_under: Option<u16>,
     streets_told: Option<bool>,
+    /// Its marker on the map (ACT_MARK), and the rate limit: the second it counts, how many in it.
+    mark: Option<[f32; 3]>,
+    mark_window: (u64, u32),
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -403,6 +411,7 @@ impl Core {
             (Msg::Voice { seq, flags, range, channels, players, data }, Some(id)) => {
                 self.voice(id, now, seq, flags, range, &channels, &players, data)
             }
+            (Msg::Music { seq, data }, Some(id)) => self.music(id, now, seq, data),
             _ => {}
         }
     }
@@ -450,6 +459,32 @@ impl Core {
             self.out.push((addr, m.clone()));
         }
         self.voice_ack(id, now, seq, heard_by, 0);
+    }
+
+    /// A frame of the music in the car `id` sits in, to everyone near it. Out of a car there is none.
+    fn music(&mut self, id: u16, now: u64, seq: u16, data: Vec<u8>) {
+        let p = self.players.get_mut(&id).unwrap();
+        let second = now / 1000;
+        if p.music_window.0 != second {
+            p.music_window = (second, 0);
+        }
+        p.music_window.1 += 1;
+        if p.music_window.1 > MAX_VOICE_PER_S || data.is_empty() || p.voice_muted {
+            return;
+        }
+        let Some((_, pose)) = self.entities.get(&id).and_then(|e| e.pose) else { return };
+        if pose.flags & vimp_proto::F_VEHICLE == 0 {
+            return;
+        }
+        let near = |rid: u16| {
+            self.player_pos(rid).is_some_and(|b| {
+                let d = [pose.pos[0] - b[0], pose.pos[1] - b[1], pose.pos[2] - b[2]];
+                d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= MUSIC_RANGE * MUSIC_RANGE
+            })
+        };
+        let to: Vec<SocketAddr> = self.players.iter().filter(|(&r, _)| r != id && near(r)).map(|(_, r)| r.addr).collect();
+        let m = Msg::MusicFrom { from: id, seq, data }.encode();
+        self.out.extend(to.into_iter().map(|a| (a, m.clone())));
     }
 
     /// Tells a speaker that its voice arrives and how many players it went to, four times a second
@@ -508,6 +543,7 @@ impl Core {
                 voice_channel: 0,
                 voice_listens: HashSet::new(),
                 voice_window: (0, 0),
+                music_window: (0, 0),
                 voice_muted: false,
             voice_ack_at: 0,
                 license: key.map(|k| ident::license(&k)),
@@ -518,6 +554,8 @@ impl Core {
                 streets: None,
                 streets_under: None,
                 streets_told: None,
+                mark: None,
+                mark_window: (0, 0),
             },
         );
         let key = self.pvp_key(id);
@@ -596,6 +634,10 @@ impl Core {
                         for (what, percent) in self.crowd.into_iter().enumerate().filter_map(|(i, c)| Some((i as u8, c?))) {
                             self.blob_to(id, blob::KIND_HEIST, &[vimp_proto::heist::MSG_CROWD, what, percent]);
                         }
+                        let marks: Vec<_> = self.players.iter().filter(|(&i, p)| i != id && p.mark.is_some()).map(|(&i, p)| (i, p.mark)).collect();
+                        for (by, at) in marks {
+                            self.blob_to(id, blob::KIND_HEIST, &vimp_proto::heist::mark_by(by, at));
+                        }
                     }
                     blob::KIND_CHAT => self.on_chat(id, &body),
                     blob::KIND_HEIST if body.first() == Some(&vimp_proto::heist::ACT_HURT) => self.hurt(id, &body),
@@ -609,6 +651,7 @@ impl Core {
                         p.streets = Some(body.get(1) == Some(&1));
                         p.streets_told = None;
                     }
+                    blob::KIND_HEIST if body.first() == Some(&vimp_proto::heist::ACT_MARK) => self.set_mark(id, &body),
                     blob::KIND_HEIST => {
                         if let Some(w) = self.who(id) {
                             let now = self.now;
@@ -745,6 +788,29 @@ impl Core {
         }
         let owner = e.owner;
         self.blob_to(owner, blob::KIND_HEIST, &hurt_by(id, &h));
+    }
+
+    /// A player marked a place on the map, or took the marker away: everyone's map has it.
+    fn set_mark(&mut self, id: u16, body: &[u8]) {
+        let Some(at) = vimp_proto::heist::read_mark(body) else { return };
+        let second = self.now / 1000;
+        let Some(p) = self.players.get_mut(&id) else { return };
+        if p.mark_window.0 != second {
+            p.mark_window = (second, 0);
+        }
+        p.mark_window.1 += 1;
+        if p.mark_window.1 > MAX_MARKS_PER_S || p.mark == at {
+            return;
+        }
+        p.mark = at;
+        self.tell_mark(id, at);
+    }
+
+    fn tell_mark(&mut self, by: u16, at: Option<[f32; 3]>) {
+        let to: Vec<u16> = self.players.iter().filter(|(&i, p)| i != by && p.chat).map(|(&i, _)| i).collect();
+        for i in to {
+            self.blob_to(i, blob::KIND_HEIST, &vimp_proto::heist::mark_by(by, at));
+        }
     }
 
     /// A player takes one of the crowd's cars: the game it lives in is told (it holds it, then gives it up).
@@ -1005,6 +1071,9 @@ impl Core {
     pub fn drop_player(&mut self, id: u16, why: &str) {
         let key = self.pvp_key(id);
         let Some(p) = self.players.remove(&id) else { return };
+        if p.mark.is_some() {
+            self.tell_mark(id, None);
+        }
         self.pvp.leave(&key, self.now);
         self.by_addr.remove(&p.addr);
         self.heist.gone(id, &p.name);

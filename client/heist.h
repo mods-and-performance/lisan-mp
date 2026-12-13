@@ -6,10 +6,11 @@
 // Included by vimp.cpp inside its anonymous namespace, after ui.h and the car command.
 #pragma once
 #include "held.h"
+#include "shared_stars.h"
 
 namespace heist {
 
-enum : uint8_t { ACT_HELLO, ACT_HELP = 2, ACT_COP, ACT_QUIT, ACT_INSIDE, ACT_THREATEN, ACT_TAKE, ACT_WANTED, ACT_POLICE_CAR, ACT_HOLD, ACT_HURT, ACT_CAR, ACT_CROWD, ACT_STREETS };
+enum : uint8_t { ACT_HELLO, ACT_HELP = 2, ACT_COP, ACT_QUIT, ACT_INSIDE, ACT_THREATEN, ACT_TAKE, ACT_WANTED, ACT_POLICE_CAR, ACT_HOLD, ACT_HURT, ACT_CAR, ACT_CROWD, ACT_STREETS, ACT_MARK };
 enum : uint8_t { CAR_REACH, CAR_TAKEN };
 enum : uint8_t { ROLE_CIV, ROLE_ROBBER, ROLE_COP };
 enum : uint8_t { PHASE_NONE, PHASE_ROBBING, PHASE_GETAWAY };
@@ -42,10 +43,11 @@ uint64_t g_cuffedSeen = 0;
 
 // The game's own police are after us as in the story (freeroam.h): while we rob, and until we have lost them.
 bool g_law = false;
-int g_stars = 0, g_starsSaid = 0;
+int g_stars = 0, g_starsSaid = 0, g_earnedSaid = 0;
+sharedstars::State g_shared;  // which of them are our own doing: kept over a rejoin, as the stars are
 
 // A thing of the game's world, taken by someone.
-struct Spot { uint64_t model; float at[3]; uint64_t when; };
+struct Spot { uint64_t model; float at[3]; uint64_t when; unsigned misses = 0; };
 std::vector<Spot> g_gone;  // hidden here: others took it
 std::vector<Spot> g_lost;  // went from within our own reach just now
 constexpr uint64_t kGoneMs = 600000;
@@ -74,9 +76,10 @@ void onGone(const std::vector<uint8_t>& b) {
         Spot s;
         std::memcpy(&s.model, &b[2 + i * 20], 8);
         std::memcpy(s.at, &b[10 + i * 20], 12);
+        if (!s.model || !std::isfinite(s.at[0]) || !std::isfinite(s.at[1]) || !std::isfinite(s.at[2])) continue;
         s.when = nowMs();
         if (std::any_of(g_gone.begin(), g_gone.end(), [&](const Spot& o) { return same(o, s); })) continue;
-        logf("heist: 0x%016llX at %.2f %.2f %.2f was taken by someone%s", (unsigned long long)s.model, s.at[0], s.at[1], s.at[2],
+        logf("heist: 0x%016llX at %.2f %.2f %.2f was removed%s", (unsigned long long)s.model, s.at[0], s.at[1], s.at[2],
              guardedHide(s, true) ? "" : " (the game would not hide it)");
         g_gone.push_back(s);
     }
@@ -89,7 +92,9 @@ struct Theirs {
     float at[3] = {};
     Ped ped;
     held::Theirs how;
-    bool given = false, done = false, saidNone = false;
+    bool given = false, gaveUp = false, deathApplied = false, saidNone = false;
+    bool copy = false, tried = false;
+    uint64_t missingAt = 0;
     uint8_t shown = held::FREE;  // the state whose order was given, and when
     uint64_t shownAt = 0;
 };
@@ -103,7 +108,10 @@ const char* stateName(uint8_t s) {
     return s < 6 ? kNames[s] : "?";
 }
 void onHeld(const std::vector<uint8_t>& b) {
-    if (b.size() != 26) return;
+    if (b.size() != 26 || b[3] > held::FIGHTS) return;
+    float at[3];
+    std::memcpy(at, &b[14], 12);
+    if (!std::isfinite(at[0]) || !std::isfinite(at[1]) || !std::isfinite(at[2])) return;
     uint16_t by = static_cast<uint16_t>(b[1] | (b[2] << 8)), token = static_cast<uint16_t>(b[4] | (b[5] << 8));
     Theirs& t = g_theirs[(static_cast<uint32_t>(by) << 16) | token];
     t.heardAt = nowMs();
@@ -114,7 +122,7 @@ void onHeld(const std::vector<uint8_t>& b) {
     if (t.state != b[3]) logf("heist: held: player %u (%s) says their person %u is %s", by, nameOfRemote(by).c_str(), token,
                               stateName(b[3]));
     t.state = b[3];
-    std::memcpy(t.at, &b[14], 12);
+    std::memcpy(t.at, at, 12);
 }
 
 void onBlob(const std::vector<uint8_t>& b) {
@@ -142,6 +150,13 @@ void onBlob(const std::vector<uint8_t>& b) {
     if (b.size() == 6 && b[0] == 5) { crowd::onCar(static_cast<uint16_t>(b[1] | b[2] << 8), static_cast<uint16_t>(b[3] | b[4] << 8), b[5]); return; }
     if (b.size() == 3 && b[0] == 6) { crowd::setLevel(b[1], b[2]); return; }
     if (b.size() == 2 && b[0] == 7) { crowd::onStreets(b[1] != 0); return; }
+    if (!b.empty() && b[0] == 8) { marks::onMark(b); return; }
+    if (b.size() == 2 && b[0] == 9) {  // someone of the crew near us is wanted
+        int stars = std::min<int>(b[1], 6);
+        logf("heist: the crew is wanted: %d stars, we have %d%s", stars, g_stars, g_cfg.shareStars ? "" : " (share_stars=0: not for us)");
+        if (g_cfg.shareStars) sharedstars::asked(g_shared, stars);
+        return;
+    }
     if (b.size() < 41 || b[0] != 0) return;
     View v;
     v.role = b[1]; v.phase = b[2]; v.flags = b[3]; v.progress = b[4]; v.crew = b[5]; v.cops = b[6];
@@ -405,6 +420,62 @@ std::vector<Ped> peopleHere(Ped me) {
     }
     return out;
 }
+void removeStandIn(Ped p) {
+    if (!guardedThere(p)) return;
+    Remote gone;
+    gone.kind = ENTITY_PED, gone.ped = p, gone.spawned = true;
+    deletePed(gone);
+}
+bool inStore(Ped me, const Theirs& t, uint64_t now) {
+    if (g_inside != 1 || !guardedThere(me) || now < t.heardAt || !t.model || t.ped.valid()) return false;
+    Vector3 here = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    Vector3 at = vec(t.at[0], t.at[1], t.at[2]);
+    float d = std::hypot(here.x - at.x, here.y - at.y);
+    return d <= 20.f && held::canStandIn(t.state, now - t.heardAt, d, here.z - at.z, guardedInterior(here), guardedInterior(at));
+}
+// Only the spawn script can wait for a model. Never keep an iterator across that wait.
+bool makeStandIn(Ped me, uint64_t now) {
+    if (g_inside != 1 || g_theirs.empty()) return false;
+    int copies = 0;
+    for (const auto& entry : g_theirs) copies += entry.second.copy;
+    if (copies >= 4) return false;
+    uint32_t key = 0;
+    Theirs request;
+    for (auto& [k, t] : g_theirs) {
+        if (t.tried || !t.missingAt || now < t.missingAt + 750 || !inStore(me, t, now)) continue;
+        t.tried = true;
+        if (badModel(t.model) || !nativeExists(0x292E82253C0F6216ull) ||
+            !guardedInt([&] { return vh::invoke<BOOL>(0x292E82253C0F6216ull, t.model); }, 0)) {
+            logf("heist: held: cannot verify person model %016llX", (unsigned long long)t.model);
+            continue;
+        }
+        key = k;
+        request = t;
+        break;
+    }
+    if (!request.model) return false;
+    int session = g_myId;
+    Ped made;
+    if (!spawnPed(request.model, vec(request.at[0], request.at[1], request.at[2]), 0.f, &made) || !made.valid()) {
+        logf("heist: held: temporary person %u could not load", key);
+        return true;
+    }
+    auto f = g_theirs.find(key);
+    if (g_myId != session || !(PLAYER::PLAYER_PED_ID() == me) || f == g_theirs.end() ||
+        f->second.firstAt != request.firstAt || !inStore(me, f->second, nowMs()) ||
+        gap(request.at, f->second.at) > 2.f || !guardedInt([&] { return PED::IS_PED_HUMAN(made); }, 0)) {
+        removeStandIn(made);
+        return true;
+    }
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(made, TRUE, TRUE);
+    PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(made, TRUE);
+    PED::SET_PED_CAN_RAGDOLL(made, FALSE);
+    PED::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT(made, FALSE);
+    f->second.ped = made;
+    f->second.copy = true;
+    logf("heist: held: made temporary person %u for a missing match", key);
+    return true;
+}
 // Whom the others hold gives up here too.
 void showHeld(Ped me, uint64_t now) {
     static uint64_t next = 0;
@@ -413,21 +484,24 @@ void showHeld(Ped me, uint64_t now) {
     for (auto it = g_theirs.begin(); it != g_theirs.end();) {
         Theirs& t = it->second;
         uint16_t by = static_cast<uint16_t>(it->first >> 16), token = static_cast<uint16_t>(it->first);
-        if (t.state != held::DEAD && now - t.heardAt > held::kSilentMs) t.state = held::FREE;
+        uint64_t silent = now > t.heardAt ? now - t.heardAt : 0;
+        if (t.state != held::DEAD && silent >= held::kSilentMs) t.state = held::FREE;
         bool there = guardedThere(t.ped);
-        if (t.state == held::FREE || (t.state == held::DEAD && (t.done || now - t.heardAt > held::kSilentMs))) {
+        if ((t.copy && g_inside != 1) || held::expired(t.state, silent, t.deathApplied, t.copy)) {
+            if (t.copy) removeStandIn(t.ped);
             // Their hands would stay up for good: scared for a while instead, which ends by itself.
-            if (t.state == held::FREE && t.shown == held::HELD && there && !guardedDead(t.ped) && !byUs(t.ped, now))
+            if (!t.copy && t.state == held::FREE && t.shown == held::HELD && there && !guardedDead(t.ped) && !byUs(t.ped, now))
                 logf("heist: held: ours for player %u's %u: nobody holds them now, scared for 10 s%s", by, token,
                      guardedScared(t.ped, me, COWER, 10000) ? "" : " (refused)");
             it = g_theirs.erase(it);
             continue;
         }
         ++it;
-        if (g_inside != 1) continue;
+        if (g_inside != 1 || t.deathApplied) continue;
         if (!there) {
             t.ped = Ped{};
-            t.given = false;
+            t.given = t.gaveUp = t.copy = false;
+            t.shown = held::FREE;
             t.how = held::Theirs{};
             std::vector<Ped> who = peopleHere(me);
             std::vector<held::Person> all;
@@ -444,21 +518,26 @@ void showHeld(Ped me, uint64_t now) {
                 if (!t.saidNone) logf("heist: held: player %u (%s) holds 0x%016llX at %.1f %.1f %.1f: none of our %zu people here fits", by,
                                       nameOfRemote(by).c_str(), (unsigned long long)t.model, t.at[0], t.at[1], t.at[2], who.size());
                 t.saidNone = true;
+                if (!t.missingAt) t.missingAt = now;
                 continue;
             }
+            t.missingAt = 0;
             t.ped = who[i];
             logf("heist: held: player %u (%s) holds 0x%016llX: ours is 0x%016llX, %.1f m from there (%zu people here)", by, nameOfRemote(by).c_str(),
                  (unsigned long long)t.model, (unsigned long long)all[i].model, std::hypot(all[i].at[0] - t.at[0], all[i].at[1] - t.at[1]), who.size());
         }
         if (t.state == held::DEAD) {
-            t.done = true;
-            if (!guardedDead(t.ped)) logf("heist: held: ours goes down too%s", guardedFall(t.ped) ? "" : " (refused)");
+            t.deathApplied = guardedDead(t.ped);
+            if (!t.deathApplied && (t.shown != held::DEAD || now >= t.shownAt + 1000)) {
+                t.shown = held::DEAD, t.shownAt = now;
+                logf("heist: held: requested fall%s", guardedFall(t.ped) ? "" : " (refused)");
+            }
             continue;
         }
         if (guardedDead(t.ped)) continue;  // ours is, theirs is not: as it is
         bool gives = guardedGives(t.ped);
-        if (gives && t.given && !t.done) {
-            t.done = true;
+        if (gives && t.given && !t.gaveUp) {
+            t.gaveUp = true;
             logf("heist: held: ours gives up too, %llu ms after we heard (try %d)", (unsigned long long)(now - t.firstAt), t.how.tries);
         }
         if (byUs(t.ped, now)) continue;  // we hold them ourselves: the game does it
@@ -507,15 +586,20 @@ void threats(Ped me, uint64_t now) {
 int g_gain = 0;
 uint64_t g_gainAt = 0;
 void sayTaken(uint64_t now, bool all) {
-    if (!g_gain || (!all && now - g_gainAt <= 800)) return;
+    if (g_gain && !all && now - g_gainAt <= 800) return;
     uint32_t dollars = static_cast<uint32_t>(g_gain);
     g_gain = 0;
     // Cash can come from elsewhere too (a sale, a reward): not a theft unless something went with it.
-    if (g_lost.empty() && g_view.role != ROLE_ROBBER) {
+    if (dollars && g_lost.empty() && g_view.role != ROLE_ROBBER) {
         logf("heist: $%u came from nothing in here: no theft", dollars);
         return;
     }
-    size_t n = std::min<size_t>(g_lost.size(), 32);
+    // One unconfirmed loss at the front must not hold up later confirmed ones.
+    auto end = std::partition(g_lost.begin(), g_lost.end(), [&](const Spot& s) {
+        return worldsync::reportLoss(now - s.when, s.misses, dollars != 0);
+    });
+    size_t n = std::min<size_t>(32, static_cast<size_t>(end - g_lost.begin()));
+    if (!dollars && !n) return;
     std::vector<uint8_t> b(6 + n * 20);
     b[0] = ACT_TAKE;
     std::memcpy(&b[1], &dollars, 4);
@@ -524,20 +608,27 @@ void sayTaken(uint64_t now, bool all) {
         std::memcpy(&b[6 + i * 20], &g_lost[i].model, 8);
         std::memcpy(&b[14 + i * 20], g_lost[i].at, 12);
     }
-    logf("heist: we took $%u, %zu things went with it", dollars, n);
+    logf("heist: reporting $%u and %zu removed objects", dollars, n);
     sendBlob(11, b);
-    g_lost.clear();
+    g_lost.erase(g_lost.begin(), g_lost.begin() + n);
 }
 
 // What went from within reach while we stood still, and whether our cash went up with it. Only the cash makes it a
 // theft: in the recording half of what "went" was not taken by us at all.
+bool sampling = false;
 void takings(Ped me, uint64_t now) {
     static uint64_t next = 0, whose = 0;
     static std::map<uintptr_t, Spot> were;
     static float was[3] = {};
     static int had = -1;
-    if (now < next) return;
-    if (now - next > 2000) were.clear(), had = -1;  // the first look in here
+    if (sampling && now < next) return;
+    if (!sampling || now - next > 2000 || me.b != whose) {
+        were.clear();
+        had = -1;
+        g_lost.clear();
+        g_gain = 0;
+    }
+    sampling = true;
     next = now + 200;
     Vector3 mp = ENTITY::GET_ENTITY_COORDS(me, FALSE);
     float at[3] = {mp.x, mp.y, mp.z};
@@ -548,9 +639,20 @@ void takings(Ped me, uint64_t now) {
         Spot s{0, {}, now};
         if (entityAt(e, s.at) && gap(s.at, at) < 3.0f && (s.model = entityKey(e)) != 0) are[e] = s;
     }
+    auto reappeared = [&](const Spot& s) {
+        return std::any_of(are.begin(), are.end(), [&](const auto& item) { return same(item.second, s); });
+    };
+    g_lost.erase(std::remove_if(g_lost.begin(), g_lost.end(), [&](const Spot& s) {
+        return reappeared(s) || (!g_gain && now - s.when > 4000) ||
+               std::any_of(g_gone.begin(), g_gone.end(), [&](const Spot& o) { return same(o, s); });
+    }), g_lost.end());
+    for (auto& s : g_lost) if (gap(s.at, at) < 2.7f) ++s.misses;
     for (auto& [e, s] : were) {
         if (are.count(e) || !still || gap(s.at, at) > 1.7f) continue;
+        if (reappeared(s) || std::any_of(g_lost.begin(), g_lost.end(), [&](const Spot& o) { return same(o, s); })) continue;
         if (std::any_of(g_gone.begin(), g_gone.end(), [&](const Spot& o) { return same(o, s); })) continue;  // hidden, not taken
+        s.when = now;
+        s.misses = 1;
         g_lost.push_back(s);
         logf("heist: 0x%016llX went from %.2f %.2f %.2f, within reach", (unsigned long long)s.model, s.at[0], s.at[1], s.at[2]);
     }
@@ -563,15 +665,12 @@ void takings(Ped me, uint64_t now) {
         if (had >= 0 && has > had) g_gain += has - had, g_gainAt = now;
         had = has;
     }
-    // A game whose cash is not to be read: what went during a robbery is worth something.
-    constexpr int kEach = 120;
-    if (has <= 0 && !g_gain && g_view.role == ROLE_ROBBER && !g_lost.empty() && now - g_lost.back().when > 600) {
-        g_gain = kEach * static_cast<int>(g_lost.size());
-        g_gainAt = g_lost.back().when;
-        logf("heist: no cash to be read: %zu things at $%d each", g_lost.size(), kEach);
-    }
+    // A zero or unreadable wallet is no evidence of a payout.
     sayTaken(now, false);
-    g_lost.erase(std::remove_if(g_lost.begin(), g_lost.end(), [&](const Spot& s) { return now - s.when > 4000; }), g_lost.end());
+}
+
+bool guardedRaise(Ped me, int stars) {
+    __try { PLAYER::VI_RAISE_PLAYER_WANTED_LEVEL(me, stars); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 // The game's own wanted level: the server hears of every change, and the police stay off outside of a robbery.
@@ -584,10 +683,15 @@ void stars(Ped me, uint64_t now) {
     bool law = g_view.role == ROLE_ROBBER || (mayRob && (g_inside == 1 || (g_law && g_stars > 0)));
     if (law != g_law) logf("heist: the game's police are %s", law ? "on" : "off");
     g_law = law;
-    if (g_stars != g_starsSaid) {
-        logf("heist: wanted level %d -> %d", g_starsSaid, g_stars);
-        g_starsSaid = g_stars;
-        act(ACT_WANTED, static_cast<uint8_t>(g_stars));
+    sharedstars::see(g_shared, g_stars);
+    if (g_view.role != ROLE_ROBBER) g_shared.want = 0;  // out of it
+    if (sharedstars::raise(g_shared, g_law, now))
+        logf("heist: the police come for us too: up to %d stars (try %d)%s", g_shared.want, g_shared.tries,
+             guardedRaise(me, g_shared.want) ? "" : ": CRASHED (guarded)");
+    if (g_stars != g_starsSaid || g_shared.earned != g_earnedSaid) {
+        logf("heist: wanted level %d -> %d, %d of it our own doing", g_starsSaid, g_stars, g_shared.earned);
+        g_starsSaid = g_stars, g_earnedSaid = g_shared.earned;
+        sendBlob(11, {ACT_WANTED, static_cast<uint8_t>(g_stars), static_cast<uint8_t>(g_shared.earned)});
     }
     // The police's own car, for the players' police: the first one seen while they are after us.
     if (!g_stars || g_view.policeModel || now - carAt < 1000) return;
@@ -623,8 +727,14 @@ void step(Ped me, uint64_t now) {
         g_inside = -1;
         g_patrolAsk = false;
         g_law = false;
-        g_starsSaid = 0;
+        g_starsSaid = g_earnedSaid = 0;
         g_held.clear();
+        sampling = false;
+        g_lost.clear();
+        g_gain = 0;
+        for (const auto& s : g_gone) guardedHide(s, false);
+        g_gone.clear();
+        for (const auto& entry : g_theirs) if (entry.second.copy) removeStandIn(entry.second.ped);
         g_theirs.clear();
         if (g_myId >= 0) act(ACT_HELLO);
     }
@@ -633,7 +743,10 @@ void step(Ped me, uint64_t now) {
         g_insideLook = now;
         int in = guardedInterior(ENTITY::GET_ENTITY_COORDS(me, FALSE)) ? 1 : 0;
         if (in != g_inside) {
-            if (!in) sayTaken(now, true);
+            if (!in && sampling) {
+                sayTaken(now, true);
+                sampling = false;
+            }
             g_inside = in;
             logf("heist: we are %s a building", in ? "in" : "out of");
             if (in) logf("heist: %zu of the game's people round here", peopleHere(me).size());
@@ -645,10 +758,13 @@ void step(Ped me, uint64_t now) {
     if (g_inside == 1 && !inCar && g_view.role != ROLE_COP && !(g_view.flags & VF_CUFFED) && !ENTITY::IS_ENTITY_DEAD(me)) {
         threats(me, now);
         takings(me, now);
+    } else if (sampling) {
+        sayTaken(now, true);
+        sampling = false;
     }
     sayHeld(now);
     showHeld(me, now);
-    while (!g_gone.empty() && now - g_gone.front().when > kGoneMs) {  // the store has stocked up
+    while (!g_gone.empty() && now > g_gone.front().when + kGoneMs) {  // the store has stocked up
         guardedHide(g_gone.front(), false);
         g_gone.erase(g_gone.begin());
     }

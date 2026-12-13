@@ -96,6 +96,7 @@ constexpr uint64_t kCheckMs = 1500;    // after it is put on: what does it wear?
 constexpr uint64_t kHoldMs = 8000;     // after it is put on: let go of the outfit
 constexpr uint64_t kAgainMs = 2500;    // after a failure
 constexpr int kTries = 3;
+constexpr uint64_t kRevealMs = 5000;
 enum Do { WAIT_, MAKE, ASK, PUT_ON, CHECK, LET_GO };
 struct Dressing {
     enum At : uint8_t { IDLE, LOADING, LOADED, ON, SEEN } at = IDLE;
@@ -104,6 +105,8 @@ struct Dressing {
     int tries = 0, missing = -1;
 
     bool busy() const { return at != IDLE; }
+    bool verified() const { return at == SEEN && !missing && done == want; }
+    bool reveal(uint64_t age) const { return verified() || age >= (want ? kRevealMs : 2500); }
     bool loading() const { return at == LOADING || at == LOADED; }
     // A copy just made, or made again.
     void fresh(uint64_t now) { *this = Dressing{}, since = now + kSettleMs; }
@@ -136,7 +139,7 @@ struct Dressing {
     // `n` pieces missing, -1 if it cannot be told. `s`: the sum that was put on.
     void seen(int n, uint32_t s) {
         at = SEEN;
-        bool better = n > 0 && (missing < 0 || n < missing);
+        bool better = n != 0 && (tries == 0 || (n > 0 && (missing < 0 || n < missing)));
         missing = n;
         if (!better || ++tries >= kTries) done = s;
     }
