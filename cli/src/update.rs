@@ -1,4 +1,4 @@
-//! Updates from the GitHub releases of VI:MP (github.com/bcortezf/VI-MP).
+//! Updates from the GitHub releases of lisan-mp (github.com/mods-and-performance/lisan-mp).
 //!
 //! vimp.exe asks for the latest release, and when it is newer than itself, downloads its
 //! `*-windows-x64.zip` and puts the files beside vimp.exe. A running vimp.exe (or vimp-server.exe) cannot be
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const REPO: &str = "bcortezf/VI-MP";
+pub const REPO: &str = "mods-and-performance/lisan-mp";
 
 /// The version of this vimp.exe. VIMP_FAKE_VERSION pretends another one (to test updates).
 pub fn current() -> String {
