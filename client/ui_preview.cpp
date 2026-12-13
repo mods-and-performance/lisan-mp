@@ -119,24 +119,22 @@ int wmain(int argc, wchar_t** argv) {
             float used = heistPrompt(0, "HOLD D-PAD RIGHT", "HELP THEM ROB", 0.5f, kFlamingo);
             heistPrompt(used, "HOLD D-PAD LEFT", "RESPOND AS POLICE", 0, 0x5AA2FFu);
         } else if (scene == 4) {
-            // The settings menu (settings.h) over the badge and the list.
-            playerList({{"Alex", "you", kSun, false, true, 1.0f, -1}}, 0, "PLAYERS", "0 near", "F3");
-            badge({1, "Leonida Roleplay", "Alex", "", 38});
+            // Leonida Deck F2 mod menu preview (Session + HUD + Voice).
+            playerList({{"Alex", "you", kSun, false, true, 1.0f, -1}, {"SoloKing", "driving", kOk, false, false, 0.92f, 48}}, 0, "PLAYERS", "1 near", "F3");
+            badge({1, "Leonida Online", "Alex", "", 18});
             MenuView v;
             v.keyName = "F2";
-            v.sel = 1;
+            v.tab = 0;
+            v.sel = 0;
             v.status = "Saved";
-            v.rows = {{"Interface", "Debug panel", "", "The network and sync panel, top left, and the world marks.", 0},
-                      {"Interface", "Name tags", "", "Names, health and state over other players.", 1},
-                      {"Interface", "Name tag distance", "150 m", "", -1, 0.5f},
-                      {"Interface", "Player list", "", "", 1},
-                      {"Interface", "Notices", "", "", 1},
-                      {"Interface", "Text chat", "", "", 1},
-                      {"Interface", "Interface size", "100%", "", -1, 0.4f},
-                      {"Voice", "Voice chat", "", "", 1},
-                      {"Voice", "Talk", "Push to talk", ""},
-                      {"Voice", "Voice volume", "100%", "", -1, 4 / 7.f},
-                      {"Voice", "Microphone gain", "100%", "", -1, 0.4f}};
+            v.telem = {true, true, "mods-and-perf:7788", 18, 2, 40, "ON", "OUTFIT + PAINT"};
+            v.tabs = {{"Session", 0, 6}, {"Streets", 1, 5}, {"Combat", 2, 6}, {"HUD", 3, 9}, {"Voice", 4, 9}};
+            v.rows = {{"Session", "Multiplayer session", "Leave server", "Connect to your multiplayer server or return smoothly to single-player story without restarting the game.", -1, -1, -1, -1, true, true},
+                      {"Session", "Auto-join on startup", "", "When Off, the game opens in single player until you press Join Server here.", 1},
+                      {"Session", "Spawn a vehicle", "Spawn car", "Spawns a clean ride right in front of you and puts you at the wheel (same as typing /car).", -1, -1, -1, -1, true, false},
+                      {"Session", "Ride with friend", "Hop in", "Seats you in the passenger seat of your nearest friend's car without pulling them out.", -1, -1, -1, -1, true, false},
+                      {"Session", "Teleport to friend", "Go to friend", "Warps you directly to your friend's location (same as typing /tp).", -1, -1, -1, -1, true, false},
+                      {"Session", "Bring friend here", "Bring friend", "Brings your friend straight to your spot (same as typing /bring).", -1, -1, -1, -1, true, false}};
             menu(v);
         } else if (scene == 5 || scene == 7) {
             TagView a{"Lucia", "", kSand, false, 0.82f, 4, 606 * sx, 262 * sy, 1, 1};
@@ -170,16 +168,19 @@ int wmain(int argc, wchar_t** argv) {
             voiceHud(idle);
             MenuView v;
             v.keyName = "F2";
+            v.tab = 4;
             v.sel = 6;
-            v.rows = {{"Voice", "Voice chat", "", "", 1},
-                      {"Voice", "Talk", "Push to talk", ""},
-                      {"Voice", "Voice volume", "100%", "", -1, 4 / 7.f},
-                      {"Voice", "Microphone gain", "100%", "", -1, 0.4f},
-                      {"Microphone and speakers", "Microphone", "Headset Microphone (Arctis 7 Chat)", ""},
-                      {"Microphone and speakers", "Speakers or headphones", "Default: Speakers (Realtek(R) Audio)", ""},
-                      {"Microphone and speakers", "Microphone level", "", "Speak: the bar moves. The tick is where the open microphone starts.", -1, -1, 0.62f, 0.45f},
-                      {"Microphone and speakers", "Hear yourself", "", "", 1},
-                      {"Microphone and speakers", "Test the speakers", "Play", "", -1, -1, -1, -1, true}};
+            v.telem = {true, true, "mods-and-perf:7788", 18, 2, 40, "ON", "OUTFIT + PAINT"};
+            v.tabs = {{"Session", 0, 6}, {"Streets", 1, 5}, {"Combat", 2, 6}, {"HUD", 3, 9}, {"Voice", 4, 9}};
+            v.rows = {{"Voice", "Voice chat", "", "Turns proximity voice chat on or off.", 1},
+                      {"Voice", "Talk mode", "Push to talk", "Push to talk: hold N. Open mic transmits automatically above threshold."},
+                      {"Voice", "Voice volume", "100%", "Controls how loud other players' voices are.", -1, 4 / 7.f},
+                      {"Voice", "Microphone gain", "100%", "Boosts or lowers your voice volume for other players.", -1, 0.4f},
+                      {"Voice", "Microphone", "DualSense Wireless Controller", "Where your voice comes from."},
+                      {"Voice", "Speakers or headphones", "G435 Wireless Gaming Headset", "Where the others' voices play."},
+                      {"Voice", "Live microphone level", "", "Speak to test your mic. The white marker shows where open microphone triggers.", -1, -1, 0.62f, 0.45f},
+                      {"Voice", "Hear yourself", "", "Play your microphone back into your headset.", 1},
+                      {"Voice", "Test speakers", "Play chime", "Plays a quick two-note chime.", -1, -1, -1, -1, true}};
             menu(v);
         } else {
             playerList({}, 0, "PLAYERS", "0 near", "F3");

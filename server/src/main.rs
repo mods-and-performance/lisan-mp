@@ -93,6 +93,19 @@ fn config() -> (String, Config, Opts) {
                         None => log(&format!("server.cfg: vimp_spawn {s} is not x,y,z[,heading]")),
                     }
                 }
+                if let Some(r) = cfg.var("vimp_pvp").filter(|s| !s.trim().is_empty()) {
+                    match vimp_server::pvp::Rule::parse(r) {
+                        Some(rule) => c.pvp = rule,
+                        None => log(&format!("server.cfg: vimp_pvp {r} is not off, opt-in, on or teams: keeping {}", c.pvp.name())),
+                    }
+                }
+                if let Some(d) = cfg.var("vimp_death_messages").filter(|s| !s.trim().is_empty()) {
+                    match d.trim().to_ascii_lowercase().as_str() {
+                        "on" | "1" | "true" => c.death_messages = true,
+                        "off" | "0" | "false" => c.death_messages = false,
+                        _ => log(&format!("server.cfg: vimp_death_messages {d} is not on or off: keeping {}", if c.death_messages { "on" } else { "off" })),
+                    }
+                }
                 if let Some(r) = cfg.var("vimp_range").filter(|s| !s.trim().is_empty()) {
                     match r.trim().parse::<f32>() {
                         Ok(r) if range.is_none() => range = Some(r),

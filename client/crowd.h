@@ -43,6 +43,7 @@ uint16_t g_next = kFirstLocal;
 uint64_t g_lookAt = 0, g_sayAt = 0;
 int g_seenPeds = 0, g_seenCars = 0;  // the last look: fit to share, before the limits
 int g_looks = 0, g_noLooks = 0;      // clothes and paint read, and not
+int g_carLooks = 0, g_carNoLooks = 0, g_pedLooks = 0, g_pedNoLooks = 0;
 
 // How busy the streets are: percent, for cars and for people (proto/src/heist.rs CROWD_*). It is both how many the
 // game puts there and how many are shared, so both see about the same. The cars: the chat's
@@ -330,9 +331,9 @@ void look(Ped me, uint64_t now) {
         for (auto& p : peds) within += p.d <= kTakeM;
         for (auto& c : cars) withinCars += c.d <= kTakeM;
         logf("crowd: sharing %d cars and %d people on foot (%zu entities) of %d and %d within %.0f m; the game listed %d cars, %d people; "
-             "left out: %d dead, %d players', %d the story's, %d indoors, %d in the air; looks read %d, not %d; this look took %llu ms",
+             "left out: %d dead, %d players', %d the story's, %d indoors, %d in the air; looks read %d (cars %d, peds %d), not %d (cars %d, peds %d); this look took %llu ms",
              nCars, nPeds, g_mine.size(), withinCars, within, kTakeM, rawCars, rawPeds, g_why.dead, g_why.ours, g_why.mission,
-             g_why.indoors, g_why.air, g_looks, g_noLooks, (unsigned long long)(nowMs() - now));
+             g_why.indoors, g_why.air, g_looks, g_carLooks, g_pedLooks, g_noLooks, g_carNoLooks, g_pedNoLooks, (unsigned long long)(nowMs() - now));
     }
 }
 
@@ -399,7 +400,9 @@ void hostStep(Ped me, uint64_t now) {
                 for (size_t i = 0; i < nodes.size(); ++i) tell(m, static_cast<uint8_t>(look::NODE_CLOTHES + i), nodes[i]);
             }
             (ok ? g_looks : g_noLooks)++;
-            m.lookAt = ok || ++m.lookFails >= 10 ? 0 : now + 2000;  // far off they have no clothes yet
+            if (m.kind == ENTITY_VEHICLE) (ok ? g_carLooks : g_carNoLooks)++;
+            else (ok ? g_pedLooks : g_pedNoLooks)++;
+            m.lookAt = ok || ++m.lookFails >= 4 ? 0 : now + 2500;  // far off they have no clothes yet
         }
         if (m.car) {
             auto car = g_mine.find(m.car);
@@ -659,14 +662,35 @@ uint16_t nextToMake(Ped me, uint64_t now, Pose& at) {
     return best;
 }
 
-// A script of its own (see the top). g_remotes may lose the entry while a copy is being made: it is looked up again.
+// A script of its own (see the top). Spawns remote players and player vehicles first (so tick() never blocks on
+// spawnPed/spawnVehicle), then nearest crowd copies. g_remotes may lose entries while a copy is being made, so every
+// entry is looked up again after spawnPed/spawnVehicle returns.
 void spawnerMain() {
     while (true) {
-        WAIT(50);
+        WAIT(30);
         Ped me = PLAYER::PLAYER_PED_ID();
-        if (g_myId < 0 || !me.valid() || DLC::GET_IS_LOADING_SCREEN_ACTIVE()) continue;
-        Pose p;
+        if (!me.valid() || DLC::GET_IS_LOADING_SCREEN_ACTIVE()) continue;
         uint64_t t0 = nowMs();
+        // Priority 1: non-crowd remote players (including mirror) and their vehicles.
+        uint16_t priorityId = 0;
+        for (int pass = 0; pass < 2 && !priorityId; ++pass) {
+            uint8_t wantKind = pass == 0 ? ENTITY_PLAYER : ENTITY_VEHICLE;
+            for (auto& [id, rm] : g_remotes) {
+                if (rm.crowd || rm.spawned || rm.left || rm.kind != wantKind || t0 < rm.nextSpawnTry) continue;
+                if (wantKind == ENTITY_PLAYER && !rm.haveInfo && t0 - rm.firstSeen < 2000) continue;
+                if (wantKind == ENTITY_VEHICLE && !rm.haveInfo) continue;
+                Pose tmp;
+                if (!poseAt(rm, renderTime(rm, t0), tmp)) continue;
+                priorityId = id;
+                break;
+            }
+        }
+        if (priorityId) {
+            trySpawn(priorityId, t0);
+            continue;
+        }
+        if (g_myId < 0) continue;
+        Pose p;
         uint16_t id = nextToMake(me, t0, p);
         if (!id) continue;
         uint8_t kind = g_remotes[id].kind;

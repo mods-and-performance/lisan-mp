@@ -31,6 +31,20 @@ pub const KIND_HELLO_CHAT: u8 = 9;
 pub const KIND_GOTO: u8 = 10;
 /// Both ways: robberies and the police between players (see `crate::heist`).
 pub const KIND_HEIST: u8 = 11;
+/// Both ways, after WELCOME. Client (body: nothing): "I report hits on the others' copies and take hurts".
+/// Server, in answer: one byte, its PvP rule (`PVP_*`). Only such clients are sent KIND_HURT, and only their
+/// hits are taken; a client sends KIND_HIT only to a server that answered (an older one ignores all three).
+pub const KIND_HELLO_COMBAT: u8 = 16;
+/// Client to server: our shot or blow took health from another player's copy here (see `hit`).
+pub const KIND_HIT: u8 = 17;
+/// Server to client: another player's shot or blow took health from us (see `hurt`).
+pub const KIND_HURT: u8 = 18;
+
+/// The PvP rule in the KIND_HELLO_COMBAT answer.
+pub const PVP_OFF: u8 = 0;
+pub const PVP_OPT_IN: u8 = 1;
+pub const PVP_ON: u8 = 2;
+pub const PVP_TEAMS: u8 = 3;
 
 /// The longest chat line, in characters; longer ones are cut.
 pub const MAX_CHAT_CHARS: usize = 150;
@@ -238,9 +252,47 @@ pub fn clean_chat(body: &[u8]) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// KIND_HIT: u16 the player hit, u16 damage (the game's health points), u64 the weapon in hand (0: vehicle/unknown).
+pub fn hit(target: u16, damage: u16, weapon: u64) -> Vec<u8> {
+    let mut v = Vec::with_capacity(12);
+    v.extend_from_slice(&target.to_le_bytes());
+    v.extend_from_slice(&damage.to_le_bytes());
+    v.extend_from_slice(&weapon.to_le_bytes());
+    v
+}
+
+pub fn read_hit(b: &[u8]) -> Option<(u16, u16, u64)> {
+    if b.len() < 12 {
+        return None;
+    }
+    Some((
+        u16::from_le_bytes([b[0], b[1]]),
+        u16::from_le_bytes([b[2], b[3]]),
+        u64::from_le_bytes(b[4..12].try_into().ok()?),
+    ))
+}
+
+/// KIND_HURT: u16 the player who did it, u16 damage, u64 the weapon (as in KIND_HIT).
+pub fn hurt(from: u16, damage: u16, weapon: u64) -> Vec<u8> {
+    hit(from, damage, weapon)
+}
+
+pub fn read_hurt(b: &[u8]) -> Option<(u16, u16, u64)> {
+    read_hit(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hit_and_hurt_round_trip() {
+        let b = hit(7, 34, 0x1B06_D571_0000_0001);
+        assert_eq!(b.len(), 12);
+        assert_eq!(read_hit(&b), Some((7, 34, 0x1B06_D571_0000_0001)));
+        assert_eq!(read_hurt(&hurt(3, 250, 0)), Some((3, 250, 0)));
+        assert_eq!(read_hit(&b[..11]), None);
+    }
 
     fn feed(a: &mut Asm, items: Vec<Item>) -> Vec<(u8, Vec<u8>)> {
         items

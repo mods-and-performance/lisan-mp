@@ -121,6 +121,10 @@ target_compile_options(look_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(parking_test parking_test.cpp)
 target_compile_options(parking_test PRIVATE /W4 /EHsc /utf-8)
 
+# combat_test: PvP hit blame, health tracking and hurt fallback (combat.h), no game.
+add_executable(combat_test combat_test.cpp)
+target_compile_options(combat_test PRIVATE /W4 /EHsc /utf-8)
+
 # follow_test: replays a recording through follow.h (how a remote ped follows its poses), no game.
 add_executable(follow_test follow_test.cpp)
 target_compile_options(follow_test PRIVATE /W4 /EHsc /utf-8)

@@ -7,10 +7,12 @@
 //! nodes that change and the events that happen. It simulates nothing.
 
 pub mod ace;
+pub mod combat;
 pub mod heist;
 pub mod http;
 pub mod ident;
 pub mod luaval;
+pub mod pvp;
 pub mod resources;
 pub mod script;
 
@@ -59,7 +61,14 @@ pub struct Config {
     pub spawn: Option<[f32; 4]>,
     /// sv_password: players must send it in their HELLO to join. None or empty: anyone joins.
     pub password: Option<String>,
+    /// vimp_pvp: who may hurt whom (`pvp`).
+    pub pvp: pvp::Rule,
+    /// vimp_death_messages: a chat line to everyone when a player dies (who killed them or that they died).
+    pub death_messages: bool,
 }
+
+/// A death is put down to the last player who hurt the victim this long before it, at most.
+pub const KILL_CREDIT_MS: u64 = 10_000;
 
 impl Default for Config {
     fn default() -> Self {
@@ -71,6 +80,8 @@ impl Default for Config {
             name: "VI:MP".into(),
             spawn: None,
             password: None,
+            pvp: pvp::Rule::default(),
+            death_messages: true,
         }
     }
 }
@@ -122,6 +133,14 @@ struct Player {
     voice_ack_at: u64,
     /// What goes after `license:` in its identifiers, if its HELLO had an install's key.
     license: Option<String>,
+    /// It said it reports hits and takes hurts (HELLO_COMBAT): its hits are taken and it is sent KIND_HURT.
+    combat: bool,
+    /// Its HITs, rate limited (`combat`).
+    hits: combat::Bucket,
+    /// Dead, as its HEALTH node last said (`death_messages`).
+    dead: bool,
+    /// The last player whose hit reached it: who, when, with what (0: their car).
+    last_hurt: Option<(u16, u64, u64)>,
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -178,10 +197,15 @@ pub struct Core {
     pub heist: heist::Heist,
     /// How busy the shared streets were last set to be (CROWD_CARS, CROWD_PEOPLE), percent.
     crowd: [Option<u8>; 2],
+    /// PvP rules and passive mode per player (`pvp`).
+    pub pvp: pvp::Pvp,
+    /// Combat counters (hits delivered, dropped, capped).
+    pub combat: combat::CombatStats,
 }
 
 impl Core {
     pub fn new(cfg: Config) -> Core {
+        let cfg_pvp = cfg.pvp;
         Core {
             cfg,
             players: BTreeMap::new(),
@@ -196,6 +220,8 @@ impl Core {
             now: 0,
             heist: heist::Heist::default(),
             crowd: [None; 2],
+            pvp: pvp::Pvp::new(cfg_pvp),
+            combat: combat::CombatStats::default(),
         }
     }
 
@@ -480,8 +506,14 @@ impl Core {
                 voice_muted: false,
             voice_ack_at: 0,
                 license: key.map(|k| ident::license(&k)),
+                combat: false,
+                hits: combat::Bucket::new(combat::HIT_BURST),
+                dead: false,
+                last_hurt: None,
             },
         );
+        let key = self.pvp_key(id);
+        self.pvp.join(&key, now);
         self.say(&format!("{name} joined"));
         self.script_in.push(ScriptIn::Joined { id, name });
         self.by_addr.insert(from, id);
@@ -508,7 +540,11 @@ impl Core {
                 if e.nodes.get(&node).is_some_and(|(v, _)| !newer16(version, *v)) {
                     return;
                 }
+                let player_health = node == NODE_HEALTH && net == id && e.kind == ENTITY_PLAYER;
                 e.nodes.insert(node, (version, data.clone()));
+                if player_health && data.len() >= 3 {
+                    self.on_health_node(id, data[2] != 0);
+                }
                 self.to_seers(net, Item::Node { net, node, version, data });
             }
             Item::Event { net, t, event, data } => {
@@ -567,6 +603,12 @@ impl Core {
                             self.heist.act(&w, &body, now);
                         }
                     }
+                    blob::KIND_HELLO_COMBAT if !p.combat => {
+                        p.combat = true;
+                        let rule = self.pvp.rule.byte();
+                        self.blob_to(id, blob::KIND_HELLO_COMBAT, &[rule]);
+                    }
+                    blob::KIND_HIT if p.combat => self.on_hit(id, &body),
                     blob::KIND_STATE => {
                         if let Some((bag, key, value)) = blob::read_state(&body) {
                             self.script_in.push(ScriptIn::State { from: id, bag, key, value });
@@ -607,6 +649,18 @@ impl Core {
             return;
         }
         if self.heist_command(id, &line) || self.crowd_command(id, &line) {
+            return;
+        }
+        let key = self.pvp_key(id);
+        if let Some(r) = self.pvp.command(&key, &name, &line, now) {
+            self.log.push(format!("pvp: {name}: {line} -> {}", r.to_sender));
+            self.chat_to(id, 0, "", &r.to_sender);
+            if let Some(other) = r.to_others {
+                let to: Vec<u16> = self.players.iter().filter(|(&i, p)| i != id && p.chat).map(|(&i, _)| i).collect();
+                for i in to {
+                    self.chat_to(i, 0, "", &other);
+                }
+            }
             return;
         }
         self.log.push(format!("chat: {name}: {line}"));
@@ -838,8 +892,83 @@ impl Core {
         }
     }
 
+    fn pvp_key(&self, id: u16) -> String {
+        let Some(p) = self.players.get(&id) else { return format!("id:{id}") };
+        match &p.license {
+            Some(lic) => format!("license:{lic}"),
+            None => format!("name:{}", p.name),
+        }
+    }
+
+    fn on_hit(&mut self, from: u16, body: &[u8]) {
+        let now = self.now;
+        let Some((target, raw_damage, weapon)) = blob::read_hit(body) else {
+            self.combat.hits_dropped += 1;
+            return;
+        };
+        if target == from || raw_damage == 0 || !self.players.get(&target).is_some_and(|p| p.combat) {
+            self.combat.hits_dropped += 1;
+            return;
+        }
+        if !self.players.get_mut(&from).is_some_and(|p| p.hits.take(now, combat::HIT_RATE, combat::HIT_BURST)) {
+            self.combat.hits_dropped += 1;
+            return;
+        }
+        let pos_of = |i: u16| self.entities.get(&i).and_then(|e| e.pose).map(|(_, p)| p.pos);
+        if !combat::hit_in_range(pos_of(from), pos_of(target)) {
+            self.combat.hits_dropped += 1;
+            return;
+        }
+        let (a, b) = (self.pvp_key(from), self.pvp_key(target));
+        if self.pvp.may_damage(&a, &b, now).is_err() {
+            self.combat.hits_dropped += 1;
+            return;
+        }
+        let damage = if raw_damage > combat::DAMAGE_CAP {
+            self.combat.damage_capped += 1;
+            combat::DAMAGE_CAP
+        } else {
+            raw_damage
+        };
+        self.pvp.hurt_someone(&a, now);
+        self.combat.hits_delivered += 1;
+        if let Some(p) = self.players.get_mut(&target) {
+            p.last_hurt = Some((from, now, weapon));
+        }
+        self.blob_to(target, blob::KIND_HURT, &blob::hurt(from, damage, weapon));
+    }
+
+    /// A player's HEALTH node: when it says they died, announce in chat (`death_messages`) and log.
+    fn on_health_node(&mut self, id: u16, dead: bool) {
+        let now = self.now;
+        let Some(p) = self.players.get_mut(&id) else { return };
+        let was = std::mem::replace(&mut p.dead, dead);
+        if !dead {
+            if was {
+                p.last_hurt = None;
+            }
+            return;
+        }
+        if was {
+            return;
+        }
+        let victim = p.name.clone();
+        let by = p.last_hurt.take().filter(|&(k, at, _)| k != id && now.saturating_sub(at) <= KILL_CREDIT_MS);
+        let line = match by.and_then(|(k, _, w)| self.players.get(&k).map(|kp| (kp.name.clone(), w))) {
+            Some((killer, 0)) => format!("{killer} ran over {victim}"),
+            Some((killer, _)) => format!("{killer} killed {victim}"),
+            None => format!("{victim} died"),
+        };
+        self.log.push(format!("death: {line}"));
+        if self.cfg.death_messages {
+            self.say(&line);
+        }
+    }
+
     pub fn drop_player(&mut self, id: u16, why: &str) {
+        let key = self.pvp_key(id);
         let Some(p) = self.players.remove(&id) else { return };
+        self.pvp.leave(&key, self.now);
         self.by_addr.remove(&p.addr);
         self.heist.gone(id, &p.name);
         self.log.push(format!("leave: {} (id {id}): {why}", p.name));

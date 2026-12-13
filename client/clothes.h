@@ -22,7 +22,8 @@ constexpr Fn kUnlock{0x4D9DAB0, {0x48, 0x8B, 0x01, 0xFF, 0x49, 0x10, 0x75, 0x2A,
 constexpr Fn kOutfit{0x2772490, {0x0F, 0xB7, 0xC1, 0x3B, 0x05, 0x3B, 0x10, 0x13, 0x05, 0x73, 0x21, 0xC1}, "an outfit's record"};
 constexpr Fn kOwner{0x3E49960, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x89, 0xD6, 0x89, 0xCA, 0x44}, "whose body a piece is for"};
 constexpr Fn kAllow{0x2776A40, {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48}, "letting a body wear it"};
-constexpr uint32_t kOutfitsLock = 0x7895AB8, kCarPreset = 0x2E4, kCount = 76, kPieces = 80;
+constexpr Fn kCarMods{0x4ABBAB7, {0x8B, 0x88, 0x04, 0x03, 0x00, 0x00, 0x48, 0x8B, 0x90, 0x08, 0x03, 0x00}, "a car's fitted parts"};
+constexpr uint32_t kOutfitsLock = 0x7895AB8, kCarPreset = 0x2E4, kCarModCount = 0x304, kCarModItems = 0x308, kCount = 76, kPieces = 80;
 enum : uint64_t {
     N_NEW = 0xF3C87E2F9F2FF6B1ull, N_FREE = 0x8D7FC24751107432ull, N_WORN = 0xB50C7619AE6B8700ull,
     N_ADD = 0x702229C7017811F7ull, N_TICKET = 0xAFA09F8BEEEE7FB7ull, N_LOADED = 0xFCB8DFE9665755DBull,
@@ -31,11 +32,13 @@ enum : uint64_t {
     N_UNFIT = 0xBAF45734DD937C4Eull,
 };
 constexpr uint32_t kColour1 = 0xFDB508CBu, kColour2 = 0x96853611u;
-constexpr int kAtOnce = 3;  // copies whose outfits load at the same time
+constexpr int kAtOnce = 1;  // one outfit loading at a time to avoid streaming hitches
 
 uintptr_t g_base = 0;
 bool g_people = false, g_cars = false;
-bool g_colours = false;  // its two colours by themselves: build 1.0.2.1 has no command that reads them; the look has them too
+bool g_colours = false;       // primary/secondary paint items synced
+bool g_colourNative = false;  // N_PART native exists in this build
+bool g_colourMem = false;     // fitted parts array at comp+0x304/0x308 verified in this build
 
 bool there(const Fn& f) {
     __try { return !std::memcmp(reinterpret_cast<const void*>(g_base + f.rva), f.head, sizeof f.head); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -54,8 +57,11 @@ void start() {
         if (!nativeExists(n)) g_people = false, logf("look: no clothes: command 0x%016llX is not in this game", (unsigned long long)n);
     if (!there(kCarLook)) g_cars = false, logf("look: no paint: %s is not where it was in build 1.0.2.1", kCarLook.what);
     if (!nativeExists(N_PRESET)) g_cars = false, logf("look: no paint: command 0x%016llX is not in this game", (unsigned long long)N_PRESET);
-    g_colours = g_cars && nativeExists(N_PART) && nativeExists(N_FIT) && nativeExists(N_UNFIT);
-    logf("look: clothes %s, paint %s (colours by themselves %s)", g_people ? "on" : "off", g_cars ? "on" : "off", g_colours ? "too" : "no");
+    g_colourNative = g_cars && nativeExists(N_PART);
+    g_colourMem = g_cars && there(kCarMods);
+    g_colours = g_cars && nativeExists(N_FIT) && nativeExists(N_UNFIT) && (g_colourNative || g_colourMem);
+    logf("look: clothes %s, paint %s (colours %s)", g_people ? "on" : "off", g_cars ? "on" : "off",
+         !g_colours ? "no" : g_colourNative ? "native" : "direct");
 }
 
 // Every call into the game guarded: what fails says so and changes nothing. `T` what comes back, `other` if it fails.
@@ -162,13 +168,55 @@ uint32_t colour(Vehicle v, uint32_t slot) {
     uint32_t r = safe([&] { return vh::invoke<uint32_t>(N_PART, v, static_cast<uint64_t>(slot)); }, 0u);
     return r == slot || r == 0xFFFFFFFFu ? 0 : r;  // an empty slot answers with itself
 }
-bool painted(Vehicle v, Paint& out) {
+// Reads preset and primary/secondary colour items directly from the vehicle appearance component (build 1.0.2.1
+// layout verified via kCarMods: comp+0x304 count, comp+0x308 ItemRecord**, rec+0x10->+0x0C slot hash, rec+0x20 item hash).
+// Returns true whenever the appearance component is readable (even if preset and colours are 0).
+bool readCarLook(Vehicle v, Paint& out, bool logDiag) {
     out = Paint{};
     if (!g_cars) return false;
     uint64_t rec = partOf(kCarLook, v, 0x40000);
     if (rec < 0x10000 || !readU32(rec + kCarPreset, out.preset)) return false;
-    if (g_colours) out.first = colour(v, kColour1), out.second = colour(v, kColour2);
-    return out.known();
+    if (g_colourNative) {
+        out.first = colour(v, kColour1);
+        out.second = colour(v, kColour2);
+    } else if (g_colourMem) {
+        uint32_t n = 0;
+        uint64_t at = 0;
+        if (readU32(rec + kCarModCount, n) && n > 0 && n < 256 && readU64(rec + kCarModItems, at) && plausiblePtr(at)) {
+            for (uint32_t i = 0; i < n; ++i) {
+                uint64_t itemRec = 0, meta = 0;
+                uint32_t slot = 0, item = 0;
+                if (!readU64(at + 8ull * i, itemRec) || !plausiblePtr(itemRec)) continue;
+                if (!readU64(itemRec + 0x10, meta) || !plausiblePtr(meta)) continue;
+                if (!readU32(meta + 0x0C, slot) || !readU32(itemRec + 0x20, item) || !item) continue;
+                if (slot == kColour1) out.first = item;
+                else if (slot == kColour2) out.second = item;
+            }
+            if (logDiag && !out.known()) {
+                static int diagCount = 0;
+                if (diagCount < 5) {
+                    ++diagCount;
+                    std::string sample;
+                    for (uint32_t i = 0; i < n && i < 6; ++i) {
+                        uint64_t itemRec = 0, meta = 0;
+                        uint32_t slot = 0, item = 0;
+                        if (!readU64(at + 8ull * i, itemRec) || !plausiblePtr(itemRec)) continue;
+                        if (!readU64(itemRec + 0x10, meta) || !plausiblePtr(meta)) continue;
+                        readU32(meta + 0x0C, slot);
+                        readU32(itemRec + 0x20, item);
+                        char buf[32];
+                        snprintf(buf, sizeof buf, " %08X:%08X", slot, item);
+                        sample += buf;
+                    }
+                    logf("look: car diag (no preset/colour1/2): %u fitted parts:%s", n, sample.c_str());
+                }
+            }
+        }
+    }
+    return true;
+}
+bool painted(Vehicle v, Paint& out) {
+    return readCarLook(v, out, true) && out.known();
 }
 void repaint(Vehicle v, const Paint& is, const Paint& want) {
     if (want.preset && want.preset != is.preset) {
@@ -179,7 +227,7 @@ void repaint(Vehicle v, const Paint& is, const Paint& want) {
     auto one = [&](uint32_t now, uint32_t then) {
         if (!then || now == then) return;
         if (now) safe([&] { return vh::invoke<void>(N_UNFIT, v, static_cast<uint64_t>(now)), 0; }, 0);
-        safe([&] { return vh::invoke<void>(N_FIT, v, static_cast<uint64_t>(then), uint64_t(0)), 0; }, 0);
+        safe([&] { return vh::invoke<void>(N_FIT, v, static_cast<uint64_t>(then)), 0; }, 0);
     };
     one(is.first, want.first), one(is.second, want.second);
 }
@@ -263,7 +311,7 @@ void paint(uint16_t id, Remote& rm, uint64_t now) {
     if (!(rm.lookFor == rm.ped)) rm.lookFor = rm.ped, rm.paintTries = 0, rm.paintAt = now + 500;
     if (!rm.paint.known() || rm.paintTries < 0 || now < rm.paintAt || rm.spawnedModel != rm.model) return;
     Paint is;
-    if (!painted(rm.ped, is)) return void(rm.paintAt = now + 1000);
+    if (!readCarLook(rm.ped, is, false)) return void(rm.paintAt = now + 1000);
     bool same = (!rm.paint.preset || is.preset == rm.paint.preset) &&
                 (!g_colours || ((!rm.paint.first || is.first == rm.paint.first) && (!rm.paint.second || is.second == rm.paint.second)));
     if (same || rm.paintTries >= 4) {

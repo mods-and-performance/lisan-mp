@@ -27,11 +27,13 @@ struct Opt {
     bool level = false;   // choices are numbers in order: drawn with a bar
     std::function<std::string()> get;
     std::function<void(const std::string&)> set;
-    bool transient = false;                // not kept in vimp.ini (a test)
+    bool transient = false;                // not kept in vimp.ini (a test or action)
     bool button = false;                   // choices[0].label on a button; Enter or a side presses it
+    bool accentButton = false;             // hero flamingo-sunset button
     bool emptyIsValue = false;             // "" is a value ("Windows default"), not "not in vimp.ini"
     std::function<float()> meter, mark;    // a live meter instead of the value, and its tick
     std::function<void(Opt&)> refresh;     // fills `choices` again when the menu opens
+    std::function<std::string()> statusMsg;// optional toast text on button press
 };
 
 std::string num(float v) {
@@ -93,7 +95,7 @@ std::string shortName(const std::string& n, size_t max = 34) {
 
 // Microphone or speakers: "" is Windows' default; a device no longer there stays a choice until changed.
 Opt device(const char* key, const char* label, const char* hint, bool mic) {
-    Opt o{key, "Microphone and speakers", label, hint, {{"", "Windows default"}}, false, false};
+    Opt o{key, "Voice", label, hint, {{"", "Windows default"}}, false, false};
     o.emptyIsValue = true;
     o.get = [mic] { return mic ? g_cfg.voiceIn : g_cfg.voiceOut; };
     o.set = [mic](const std::string& v) {
@@ -122,7 +124,7 @@ void voiceRows(std::vector<Opt>& o) {
     o.push_back(device("voice_input_device", "Microphone", "Where your voice comes from. Default follows Windows.", true));
     o.push_back(device("voice_output_device", "Speakers or headphones", "Where the others' voices play. Default follows Windows.", false));
     {
-        Opt m{"mic_level", "Microphone and speakers", "Microphone level", "Speak: the bar moves. The tick is where the open microphone starts.", {{"", ""}}, false, false};
+        Opt m{"mic_level", "Voice", "Live microphone level", "Speak to test your mic. The white marker shows where open microphone triggers.", {{"", ""}}, false, false};
         m.transient = true;
         m.get = [] { return std::string(); };
         m.set = [](const std::string&) {};
@@ -131,7 +133,7 @@ void voiceRows(std::vector<Opt>& o) {
         o.push_back(m);
     }
     {
-        Opt h{"hear_myself", "Microphone and speakers", "Hear yourself", "Your microphone in your headphones, as the others hear it. Only you; off when the menu closes.",
+        Opt h{"hear_myself", "Voice", "Hear yourself", "Play your microphone back into your headset so you can tune gain. Turns off automatically when the menu closes.",
               {{"1", "On"}, {"0", "Off"}}, true, false};
         h.transient = true;
         h.get = [] { return std::string(g_voice.monitor.load() ? "1" : "0"); };
@@ -139,66 +141,151 @@ void voiceRows(std::vector<Opt>& o) {
         o.push_back(h);
     }
     {
-        Opt t{"test_sound", "Microphone and speakers", "Test the speakers", "Plays two notes where the voices play.", {{"play", "Play"}}, false, false};
+        Opt t{"test_sound", "Voice", "Test speakers", "Plays a quick two-note chime through your chosen output device.", {{"play", "Play chime"}}, false, false};
         t.transient = true;
         t.button = true;
         t.get = [] { return std::string("play"); };
         t.set = [](const std::string&) { g_voice.testSound(); };
+        t.statusMsg = [] { return std::string("Playing chime"); };
         o.push_back(t);
     }
+}
+
+Opt actionBtn(const char* key, const char* group, const char* label, const char* btnLabel, const char* hint,
+              std::function<void()> run, std::function<std::string()> toast = nullptr, bool accent = false) {
+    Opt o{key, group, label, hint, {{"go", btnLabel}}, false, false};
+    o.transient = true;
+    o.button = true;
+    o.accentButton = accent;
+    o.get = [] { return std::string("go"); };
+    o.set = [run](const std::string&) { run(); };
+    o.statusMsg = std::move(toast);
+    return o;
 }
 
 std::vector<Opt>& opts() {
     static std::vector<Opt> o;
     if (!o.empty()) return o;
+
+    // ---- TAB 0: SESSION ----
     {
-        Opt j{"online", "Multiplayer", "Multiplayer", "Join your friend's server, or leave it and go on in your own story.", {{"press", "Join"}}, false, false};
-        j.transient = true;
-        j.button = true;
-        j.get = [] { return std::string("press"); };
-        j.set = [](const std::string&) { g_onlineAsk = g_online ? 0 : 1; };
+        Opt j = actionBtn(
+            "online", "Session", "Multiplayer session", "Join server",
+            "Connect to your multiplayer server or return smoothly to single-player story without restarting the game.",
+            [] { g_onlineAsk = g_online ? 0 : 1; },
+            [] { return std::string(g_onlineAsk == 1 ? "Joining server" : "Leaving server"); }, true);
         o.push_back(j);
     }
-    o.push_back(toggle("autojoin", "Multiplayer", "Join when the game starts", "Off: the game starts in single player, and you join here.", &g_autojoin));
+    o.push_back(toggle("autojoin", "Session", "Auto-join on startup",
+                       "When Off, the game opens in single player until you press Join Server here.", &g_autojoin));
+    o.push_back(actionBtn(
+        "quick_car", "Session", "Spawn a vehicle", "Spawn car",
+        "Spawns a clean ride right in front of you and puts you at the wheel (same as typing /car).",
+        [] { menuSpawnCar(); }, [] { return std::string("Spawning car"); }));
+    o.push_back(actionBtn(
+        "quick_ride", "Session", "Ride with friend", "Hop in",
+        "Seats you in the passenger seat of your nearest friend's car without pulling them out (same as /ride).",
+        [] { menuRideAlong(); }, [] { return std::string("Joining ride"); }));
+    o.push_back(actionBtn(
+        "quick_tp", "Session", "Teleport to friend", "Go to friend",
+        "Warps you directly to your friend's location (same as typing /tp <name>).",
+        [] {
+            std::string who = menuNearestFriend();
+            if (!who.empty()) menuChatCmd("/tp " + who);
+        },
+        [] { return menuNearestFriend().empty() ? std::string("No friend online") : std::string("Teleporting"); }));
+    o.push_back(actionBtn(
+        "quick_bring", "Session", "Bring friend here", "Bring friend",
+        "Brings your friend straight to your spot (same as typing /bring).",
+        [] { menuChatCmd("/bring"); }, [] { return std::string("Bring sent"); }));
+
+    // ---- TAB 1: STREETS ----
     {
-        Opt l{"crowd_traffic", "Streets", "Traffic",
-              "How many there are, for everyone. The player whose streets are shared has them; it takes a minute to show.",
+        Opt l{"crowd_traffic", "Streets", "Traffic density",
+              "Sets road traffic for everyone. Lowering traffic to 20-40% helps keep framerates smooth on lower-end PCs.",
               {{"0", "None"}, {"20", "20%"}, {"40", "40%"}, {"60", "60%"}, {"80", "80%"}, {"100", "100%"}}, false, true};
         l.transient = true;
         l.get = [] { return std::to_string(crowd::level(0)); };
         l.set = [](const std::string& v) { crowd::askLevel(0, std::atoi(v.c_str())); };
         o.push_back(l);
     }
-    o.push_back(toggle("debug", "Interface", "Debug panel", "The network and sync panel, top left, and the world marks.",
-                       &g_cfg.debug, [](bool on) { if (on) g_debugShown = true; }));
-    o.push_back(toggle("tags", "Interface", "Name tags", "Names, health and state over other players.", &g_cfg.tags));
-    o.push_back(toggle("map_friends", "Interface", "Friends on the map", "A marker on the minimap and the map for players near you.", &g_cfg.mapFriends));
-    o.push_back(number("tag_range", "Interface", "Name tag distance", "Players further away get no tag.", &ui::s.tagRange,
+    o.push_back(actionBtn(
+        "quick_cop", "Streets", "Police duty", "Go on duty",
+        "Join the police force to chase robbers in progress (same as /cop or holding D-pad Left).",
+        [] { menuChatCmd("/cop"); }, [] { return std::string("Police duty"); }));
+    o.push_back(actionBtn(
+        "quick_patrol", "Streets", "Call patrol car", "Request cruiser",
+        "Spawns a police cruiser on the nearest road while you are on police duty (same as /patrol).",
+        [] { menuChatCmd("/patrol"); }, [] { return std::string("Cruiser requested"); }));
+    o.push_back(actionBtn(
+        "quick_quit_heist", "Streets", "Leave robbery / duty", "Stand down",
+        "Leaves your current robbery crew or goes off police duty (same as /quit).",
+        [] { menuChatCmd("/quit"); }, [] { return std::string("Stood down"); }));
+    o.push_back(actionBtn(
+        "quick_cash", "Streets", "Robbery earnings", "Check cash",
+        "Shows your shared robbery cash balance in chat (same as /cash).",
+        [] { menuChatCmd("/cash"); }, [] { return std::string("Checked cash"); }));
+
+    // ---- TAB 2: COMBAT ----
+    o.push_back(actionBtn(
+        "pvp_passive", "Combat", "Passive mode", "Go passive",
+        "Turns on passive protection so other players cannot hurt you and you cannot hurt them (same as /passive).",
+        [] { menuChatCmd("/passive"); }, [] { return std::string("Passive requested"); }));
+    o.push_back(actionBtn(
+        "pvp_enable", "Combat", "Enable PvP", "Turn PvP on",
+        "Leaves passive mode so you can fight other players again (same as /pvp).",
+        [] { menuChatCmd("/pvp"); }, [] { return std::string("PvP requested"); }));
+    o.push_back(toggle("damage_sync", "Combat", "Player damage sync",
+                       "Reports your shots, punches and car rams on other players and applies incoming hits to you.",
+                       &g_cfg.damageSync));
+    o.push_back(toggle("death_sync", "Combat", "Death & respawn sync",
+                       "Dead players fall and stay down until they respawn, then their copy comes back automatically.",
+                       &g_cfg.deathSync));
+    o.push_back(toggle("copy_target", "Combat", "Targetable players",
+                       "Allows aiming and locking onto other players when server PvP is enabled.",
+                       &g_cfg.copyTarget));
+    {
+        Opt mr{"melee_react", "Combat", "Melee hit feedback",
+               "Adds a pain reaction and small knockback push when another player punches or strikes you.",
+               {{"1", "On"}, {"0", "Off"}}, true, false};
+        mr.get = [] { return std::string(g_cfg.meleeReact > 0 ? "1" : "0"); };
+        mr.set = [](const std::string& v) { g_cfg.meleeReact = v != "0" ? 1 : 0; };
+        o.push_back(mr);
+    }
+
+    // ---- TAB 3: HUD ----
+    o.push_back(toggle("tags", "HUD", "Name tags", "Shows player names, health bars and distance over their heads.", &g_cfg.tags));
+    o.push_back(toggle("map_friends", "HUD", "Friends on the map", "Marks online players on the minimap and pause map.", &g_cfg.mapFriends));
+    o.push_back(number("tag_range", "HUD", "Name tag distance", "Hides name tags for players beyond this distance.", &ui::s.tagRange,
                        numbers({50, 100, 150, 250, 500}, metresLabel)));
-    o.push_back(number("tag_lead_ms", "Interface", "Name tag timing",
-                       "Turn the camera: if the tags trail their players, raise it; if they run ahead, lower it.",
+    o.push_back(number("tag_lead_ms", "HUD", "Name tag timing",
+                       "Compensates camera lag: raise if tags trail behind players when turning, lower if they run ahead.",
                        &ui::s.leadMs, numbers({-100, -67, -33, 0, 17, 33, 50, 67, 100, 133}, msLabel)));
-    o.push_back(toggle("players_list", "Interface", "Player list", "Top right; its key shows and hides it.", &ui::s.list,
+    o.push_back(toggle("players_list", "HUD", "Player list", "Shows the roster card at the top right (toggle anytime with F3).", &ui::s.list,
                        [](bool on) { if (on) ui::g_listShown = true; }));
-    o.push_back(toggle("notices", "Interface", "Notices", "When a player comes near or leaves, and when the link drops.",
+    o.push_back(toggle("notices", "HUD", "Event notices", "Shows toast notifications when players join, arrive nearby or disconnect.",
                        &ui::s.notices));
-    o.push_back(toggle("chat", "Interface", "Text chat", "Off: no chat lines and T does nothing.", &ui::g_chatOn));
-    o.push_back(number("ui_scale", "Interface", "Interface size", "Everything VI:MP draws, bigger or smaller.", &ui::s.scale,
+    o.push_back(toggle("chat", "HUD", "Text chat", "Shows chat lines and enables pressing T to send messages and commands.", &ui::g_chatOn));
+    o.push_back(number("ui_scale", "HUD", "Interface scale", "Scales the entire LISAN // VI:MP HUD and mod menu up or down.", &ui::s.scale,
                        numbers({0.75f, 0.9f, 1, 1.1f, 1.25f, 1.5f}, percent)));
-    o.push_back(toggle("voice", "Voice", "Voice chat", "Off: you neither hear nor are heard.", &g_cfg.voice, [](bool on) {
+    o.push_back(toggle("debug", "HUD", "Debug overlay", "Shows network diagnostics, entity positions and world markers (F11).",
+                       &g_cfg.debug, [](bool on) { if (on) g_debugShown = true; }));
+
+    // ---- TAB 4: VOICE ----
+    o.push_back(toggle("voice", "Voice", "Voice chat", "Turns proximity voice chat on or off.", &g_cfg.voice, [](bool on) {
         if (on && !g_voiceOn) voiceStart();
     }));
     {
-        Opt m{"voice_mode", "Voice", "Talk", "", {{"ptt", "Push to talk"}, {"open", "Open microphone"}}, false, false};
-        static std::string hint = "Push to talk: hold " + keyName(g_cfg.voiceKey) + ". Open: whenever the microphone hears you.";
+        Opt m{"voice_mode", "Voice", "Talk mode", "", {{"ptt", "Push to talk"}, {"open", "Open microphone"}}, false, false};
+        static std::string hint = "Push to talk: hold " + keyName(g_cfg.voiceKey) + ". Open mic transmits automatically above threshold.";
         m.hint = hint.c_str();
         m.get = [] { return std::string(g_cfg.voiceOpen ? "open" : "ptt"); };
         m.set = [](const std::string& v) { g_cfg.voiceOpen = v == "open"; };
         o.push_back(m);
     }
-    o.push_back(number("voice_volume", "Voice", "Voice volume", "How loud the others are.", &g_cfg.voiceVolume,
+    o.push_back(number("voice_volume", "Voice", "Voice volume", "Controls how loud other players' voices are.", &g_cfg.voiceVolume,
                        numbers({0, 0.25f, 0.5f, 0.75f, 1, 1.25f, 1.5f, 2}, percent)));
-    o.push_back(number("mic_gain", "Voice", "Microphone gain", "How loud you are to the others.", &g_cfg.micGain,
+    o.push_back(number("mic_gain", "Voice", "Microphone gain", "Boosts or lowers your voice volume for other players.", &g_cfg.micGain,
                        numbers({0.5f, 0.75f, 1, 1.5f, 2, 3}, percent)));
     voiceRows(o);
     return o;
@@ -342,11 +429,25 @@ void watch(uint64_t now) {
     ui::notice("Settings", "updated from the launcher", kit::kAqua);
 }
 
-// ---- the menu -------------------------------------------------------------------------------------------
+// ---- the menu (Leonida Deck: 5 category tabs) -----------------------------------------------------------
+constexpr int kTabCount = 5;
+const char* const kTabNames[kTabCount] = {"Session", "Streets", "Combat", "HUD", "Voice"};
+
 bool g_open = false;
-int g_sel = 0;
+int g_tab = 0;
+int g_tabSel[kTabCount] = {};
 int g_menuKey = VK_F2;
 uint64_t g_now = 0;
+
+// Indices into opts() belonging to tab `t`.
+std::vector<int> tabIndices(int t) {
+    std::vector<int> out;
+    const char* want = kTabNames[std::clamp(t, 0, kTabCount - 1)];
+    auto& all = opts();
+    for (int i = 0; i < static_cast<int>(all.size()); ++i)
+        if (!std::strcmp(all[i].group, want)) out.push_back(i);
+    return out;
+}
 
 // The key that closed the menu: the game still gets no keys until it is released and a few frames more, or the
 // game sees the end of an Esc and opens its own menu.
@@ -360,23 +461,27 @@ void close(DWORD key) {
 }
 
 void change(int dir) {
-    Opt& o = opts()[g_sel];
+    auto idxs = tabIndices(g_tab);
+    if (idxs.empty()) return;
+    int& sel = g_tabSel[g_tab];
+    sel = std::clamp(sel, 0, static_cast<int>(idxs.size()) - 1);
+    Opt& o = opts()[idxs[sel]];
     if (o.button) {
         o.set(o.choices[0].value);
         logf("settings: %s", o.key);
-        g_status = std::strcmp(o.key, "online") ? "Playing" : g_onlineAsk == 1 ? "Joining" : "Leaving";
+        g_status = o.statusMsg ? o.statusMsg() : std::string("Done");
         g_statusAt = g_now;
         return;
     }
     if (o.meter) return;
-    if (o.transient) {
-        int n = static_cast<int>(o.choices.size());
-        o.set(o.choices[(indexOf(o, o.get()) + dir + n) % n].value);
-        return;
-    }
     int n = static_cast<int>(o.choices.size());
     int i = (indexOf(o, o.get()) + dir + n) % n;
     o.set(o.choices[i].value);
+    if (o.transient) {
+        g_status = o.choices[i].label;
+        g_statusAt = g_now;
+        return;
+    }
     write(o, o.choices[i].value);
     logf("settings: %s=%s", o.key, o.choices[i].value.c_str());
     g_status = "Saved";
@@ -399,10 +504,24 @@ void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         }
         return;
     }
-    int n = static_cast<int>(opts().size());
-    if ((static_cast<int>(key) == g_menuKey && !wasDown) || key == VK_ESCAPE || key == VK_GAMEPAD_B) close(key);
-    else if (key == VK_UP || key == VK_GAMEPAD_DPAD_UP) g_sel = (g_sel + n - 1) % n;
-    else if (key == VK_DOWN || key == VK_GAMEPAD_DPAD_DOWN) g_sel = (g_sel + 1) % n;
+    if ((static_cast<int>(key) == g_menuKey && !wasDown) || key == VK_ESCAPE || key == VK_GAMEPAD_B) {
+        close(key);
+        return;
+    }
+    if (key == 'Q' || key == VK_PRIOR || key == VK_GAMEPAD_LEFT_SHOULDER) {
+        g_tab = (g_tab + kTabCount - 1) % kTabCount;
+        return;
+    }
+    if (key == 'E' || key == VK_NEXT || key == VK_TAB || key == VK_GAMEPAD_RIGHT_SHOULDER) {
+        g_tab = (g_tab + 1) % kTabCount;
+        return;
+    }
+    auto idxs = tabIndices(g_tab);
+    int n = static_cast<int>(idxs.size());
+    if (n <= 0) return;
+    int& sel = g_tabSel[g_tab];
+    if (key == VK_UP || key == VK_GAMEPAD_DPAD_UP) sel = (sel + n - 1) % n;
+    else if (key == VK_DOWN || key == VK_GAMEPAD_DPAD_DOWN) sel = (sel + 1) % n;
     else if (key == VK_LEFT || key == VK_GAMEPAD_DPAD_LEFT) change(-1);
     else if (key == VK_RIGHT || key == VK_GAMEPAD_DPAD_RIGHT || key == VK_RETURN || key == VK_SPACE || key == VK_GAMEPAD_A) change(1);
 }
@@ -414,7 +533,8 @@ void load() {
     else if (k.size() == 1 && std::isalnum(static_cast<unsigned char>(k[0]))) g_menuKey = std::toupper(static_cast<unsigned char>(k[0]));
     readAll();
     keyboardHandlerRegister(onKey);
-    logf("settings: menu on %s, %zu rows, watching %s", keyName(g_menuKey).c_str(), opts().size(), iniPath().c_str());
+    logf("settings: Leonida Deck menu on %s, %zu controls across %d tabs, watching %s", keyName(g_menuKey).c_str(), opts().size(),
+         kTabCount, iniPath().c_str());
 }
 
 // Every frame, after ui::draw (which starts the kit's frame).
@@ -435,10 +555,32 @@ void frame(uint64_t now) {
     blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV);
     kit::MenuView v;
     v.keyName = keyName(g_menuKey);
-    v.sel = g_sel;
+    v.tab = g_tab;
     if (!g_status.empty() && now - g_statusAt < 2500) v.status = g_status;
-    for (auto& o : opts()) {
-        if (!std::strcmp(o.key, "online")) o.choices[0].label = g_online ? "Leave" : "Join";
+
+    // Live telemetry card.
+    v.telem.online = g_online.load();
+    v.telem.joined = g_myId >= 0;
+    v.telem.server = g_cfg.server;
+    v.telem.ping = (g_myId >= 0 && g_clock.rttMs >= 0) ? g_clock.rttMs : -1;
+    v.telem.players = menuOnlinePlayers();
+    v.telem.traffic = crowd::level(0);
+    v.telem.pvpRule = csync::serverReady() ? kit::upper(csync::ruleName(csync::pvpRule())) : "WAITING";
+    v.telem.lookSync = (clothes::g_people && clothes::g_cars) ? (clothes::g_colours ? "OUTFIT + PAINT" : "OUTFIT + PRESET")
+                     : clothes::g_people ? "OUTFITS ONLY" : "OFF";
+
+    for (int t = 0; t < kTabCount; ++t) {
+        v.tabs.push_back({kTabNames[t], t, static_cast<int>(tabIndices(t).size())});
+    }
+    auto idxs = tabIndices(g_tab);
+    int& sel = g_tabSel[g_tab];
+    if (!idxs.empty()) sel = std::clamp(sel, 0, static_cast<int>(idxs.size()) - 1);
+    v.sel = sel;
+
+    auto& all = opts();
+    for (int idx : idxs) {
+        Opt& o = all[idx];
+        if (!std::strcmp(o.key, "online")) o.choices[0].label = g_online ? "Leave server" : "Join server";
         kit::MenuRow r;
         r.group = o.group;
         r.label = o.label;
@@ -451,6 +593,7 @@ void frame(uint64_t now) {
         if (o.meter) r.meter = o.meter();
         if (o.mark) r.mark = o.mark();
         r.button = o.button;
+        r.accentButton = o.accentButton;
         v.rows.push_back(r);
     }
     kit::menu(v);

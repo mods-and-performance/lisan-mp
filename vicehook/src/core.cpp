@@ -279,9 +279,10 @@ void pollKeyboard() {
         }
         if (down == (g_keyWas[vk] != 0)) continue;
         g_keyWas[vk] = down;
-        // ViceHook's own keys: ` (left of 1) opens the console, Insert reloads the plugins.
+        // ViceHook's own keys: ` (left of 1) opens the console; Ctrl+Shift+Insert reloads the plugins
+        // (bare Insert was too easy to bump by accident).
         if (down && vk == VK_OEM_3) { consoleToggle(); continue; }
-        if (down && vk == VK_INSERT) { requestReload(); continue; }
+        if (down && vk == VK_INSERT && keyDownRaw(VK_CONTROL) && keyDownRaw(VK_SHIFT)) { requestReload(); continue; }
         if (consoleOpen()) {
             if (down) consoleKey(vk);
             continue;

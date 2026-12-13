@@ -35,6 +35,7 @@
 #include "pedals.h"
 #include "parking.h"
 #include "look.h"
+#include "combat.h"
 #include "ui_kit.h"
 #include "scripts.h"
 #include "voice.h"
@@ -114,6 +115,16 @@ struct Settings {
                                              // Triangle/F near a friend's car and seat beside them (+ slide/seat guards)
     int aimWay = 0;                          // aim_way: auto (0), 1 or 2 (guardedAimStand), test (-1): both in turn
     bool mapFriends = true;                  // map_friends=0: no marker for other players on the minimap and the map
+    bool copyTarget = true;                  // copy_target=1: player copies can be aimed at and hurt when PvP is on
+    bool damageSync = true;                  // damage_sync=1: report hits on player copies and take server HURTs
+    bool deathSync = true;                   // death_sync=1: dead players' copies fall and respawn with their player
+    int damageByMe = 1;                      // damage_by_me: 1 damage record + shot line + melee (default), 2 record only, 0 any
+    bool meleeBlame = true;                  // melee_blame=1: punches in reach count even if damage record misses them
+    int meleeReact = 1;                      // melee_react=1: cry + push on incoming melee hit
+    int hurtApply = 1;                       // hurt_apply=1: APPLY_DAMAGE_TO_PED with SET_ENTITY_HEALTH fallback
+    bool copyHitGuard = true;                // copy_hit_guard=1: undo incidental local damage from player copies
+    int copyHealthFloor = 100;               // copy_health_floor: living player copy keeps at least this much health
+    int respawnMs = 400;                     // respawn_ms: how soon a dead copy respawns once its player is alive again
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
     bool shotFx = true;                      // shot_fx=0: another player's shots are not shown
     bool aimPose = true;                     // aim_pose=0: an aiming copy keeps its gun lowered
@@ -156,7 +167,22 @@ void logf(const char* fmt, ...) {
     va_start(a, fmt);
     vsnprintf(line, sizeof line, fmt, a);
     va_end(a);
-    if (!g_log) g_log = _fsopen((g_dir + g_logName).c_str(), "w", _SH_DENYNO);
+    if (!g_log) {
+        std::string cur = g_dir + g_logName;
+        // Preserve up to two prior logs so an accidental reload or restart never wipes an earlier session's log.
+        WIN32_FILE_ATTRIBUTE_DATA attr;
+        if (GetFileAttributesExA(cur.c_str(), GetFileExInfoStandard, &attr) &&
+            (attr.nFileSizeLow > 0 || attr.nFileSizeHigh > 0)) {
+            auto prevName = [&](const char* suffix) {
+                size_t dot = g_logName.rfind('.');
+                return g_dir + (dot == std::string::npos ? g_logName + suffix : g_logName.substr(0, dot) + suffix + g_logName.substr(dot));
+            };
+            std::string p1 = prevName(".prev"), p2 = prevName(".prev2");
+            MoveFileExA(p1.c_str(), p2.c_str(), MOVEFILE_REPLACE_EXISTING);
+            MoveFileExA(cur.c_str(), p1.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+        g_log = _fsopen(cur.c_str(), "w", _SH_DENYNO);
+    }
     if (g_log) {
         SYSTEMTIME t;
         GetLocalTime(&t);
@@ -345,6 +371,16 @@ void loadSettings() {
     g_cfg.shotFx = iniString("shot_fx", "1") != "0";
     g_cfg.aimPose = iniString("aim_pose", "1") != "0";
     g_cfg.mapFriends = iniString("map_friends", "1") != "0";
+    g_cfg.copyTarget = iniString("copy_target", "1") != "0";
+    g_cfg.damageSync = iniString("damage_sync", "1") != "0";
+    g_cfg.deathSync = iniString("death_sync", "1") != "0";
+    g_cfg.damageByMe = std::clamp(std::atoi(iniString("damage_by_me", "1").c_str()), 0, 2);
+    g_cfg.meleeBlame = iniString("melee_blame", "1") != "0";
+    g_cfg.meleeReact = std::atoi(iniString("melee_react", "1").c_str());
+    g_cfg.hurtApply = std::atoi(iniString("hurt_apply", "1").c_str());
+    g_cfg.copyHitGuard = iniString("copy_hit_guard", "1") != "0";
+    g_cfg.copyHealthFloor = std::clamp(std::atoi(iniString("copy_health_floor", "100").c_str()), 0, 200);
+    g_cfg.respawnMs = std::clamp(std::atoi(iniString("respawn_ms", "400").c_str()), 0, 5000);
     g_cfg.shotDamage = std::atoi(iniString("shot_damage", "0").c_str());
     g_cfg.placeClear = iniString("place_clear", "0") == "1";
     g_cfg.blendAsSpeed = iniString("blend_as", "gait") == "speed";
@@ -744,6 +780,13 @@ void sendBlob(uint8_t kind, const std::vector<uint8_t>& body) {
 }
 namespace ui { void onChat(const std::vector<uint8_t>& body); }
 namespace heist { void onBlob(const std::vector<uint8_t>& body); }
+namespace csync {
+void hello();
+bool onBlob(uint8_t kind, const std::vector<uint8_t>& body, uint64_t now);
+void tame(uint16_t id, Remote& rm);
+bool holdDead(uint16_t id, Remote& rm);
+void forget(uint16_t id);
+}  // namespace csync
 namespace people {
 void onHurt(const std::vector<uint8_t>& b);
 void scare(Ped shooter, uint64_t now);
@@ -835,6 +878,7 @@ void onItem(const Item& it, uint64_t now) {
             if (it.blobKind == 8) ui::onChat(body);  // KIND_CHAT
             else if (it.blobKind == 10) goTo(body);  // KIND_GOTO: the answer to our /tp
             else if (it.blobKind == 11) heist::onBlob(body);  // KIND_HEIST
+            else if (csync::onBlob(it.blobKind, body, now)) {}
             else scripts::onBlob(it.blobKind, body);
         }
         break;
@@ -994,6 +1038,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             g_blobKind = 0;
             if (g_cfg.scripts) sendBlob(1, {});  // KIND_HELLO_SCRIPTS
             sendBlob(9, {});                     // KIND_HELLO_CHAT: send us chat lines
+            csync::hello();                      // KIND_HELLO_COMBAT: player damage, deaths, PvP rule
             if (!g_clock.have) {
                 g_clock.offset = static_cast<int64_t>(serverMs) - static_cast<int64_t>(now);
                 g_clock.have = true;
@@ -1478,34 +1523,47 @@ void carMade(Remote& rm, Vehicle v, uint64_t model) {
 
 // The remote's model, then (every third try) car_fallback or, when that is the same model, another of /car's;
 // never given up: every 3 s, then every 10 s after four failures. Not while someone stands where it goes.
-bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
-    if (!rm.haveInfo) return false;  // its model first
+// Runs on the spawn fiber: re-looks up g_remotes after spawnVehicle() yields.
+bool trySpawnVehicle(uint16_t id, uint64_t now) {
+    auto f = g_remotes.find(id);
+    if (f == g_remotes.end() || f->second.spawned || f->second.left || f->second.kind != ENTITY_VEHICLE || !f->second.haveInfo) return false;
+    Remote& rm0 = f->second;
     Pose p;
-    if (!poseAt(rm, renderTime(rm, now), p)) return false;
-    if (Vehicle had = crowd::handed(rm.owner, p.pos); had.valid()) {  // the very car they took (crowd.h)
-        carMade(rm, had, rm.model);
-        setState(id, rm, "made", now);
-        logf("vehicle %u (owner %u): the car they took, as it stands here", id, rm.owner);
+    if (!poseAt(rm0, renderTime(rm0, now), p)) return false;
+    if (Vehicle had = crowd::handed(rm0.owner, p.pos); had.valid()) {  // the very car they took (crowd.h)
+        carMade(rm0, had, rm0.model);
+        setState(id, rm0, "made", now);
+        logf("vehicle %u (owner %u): the car they took, as it stands here", id, rm0.owner);
         return true;
     }
     if (const char* why = spotTaken(id, p.pos)) {
-        setState(id, rm, std::string("waiting: ") + why, now);
-        rm.nextSpawnTry = now + 1000;
+        setState(id, rm0, std::string("waiting: ") + why, now);
+        rm0.nextSpawnTry = now + 1000;
         return true;
     }
-    uint64_t other = g_cfg.carFallback && g_cfg.carFallback != rm.model ? g_cfg.carFallback
-                   : rm.model != 0xC90B5928E300DA7Full ? 0xC90B5928E300DA7Full : 0xAB8A9425D879B1C4ull;
-    bool fallback = rm.spawnFails % 3 == 2;
-    uint64_t model = fallback ? other : rm.model;
-    if (rm.spawnFails == 0) clearForCopy(id, p.pos);
-    ++rm.spawnTries;
+    uint64_t wantedModel = rm0.model;
+    uint64_t other = g_cfg.carFallback && g_cfg.carFallback != wantedModel ? g_cfg.carFallback
+                   : wantedModel != 0xC90B5928E300DA7Full ? 0xC90B5928E300DA7Full : 0xAB8A9425D879B1C4ull;
+    bool fallback = rm0.spawnFails % 3 == 2;
+    uint64_t model = fallback ? other : wantedModel;
+    if (rm0.spawnFails == 0) clearForCopy(id, p.pos);
+    ++rm0.spawnTries;
     char st[48];
-    snprintf(st, sizeof st, "creating (try %d%s)", rm.spawnTries, fallback ? ", fallback" : "");
-    setState(id, rm, st, now);
+    snprintf(st, sizeof st, "creating (try %d%s)", rm0.spawnTries, fallback ? ", fallback" : "");
+    setState(id, rm0, st, now);
     Vehicle v;
-    g_step = "making a remote car's copy (spawnVehicle)";
     BOOL ok = spawnVehicle(model, vec(p.pos[0], p.pos[1], p.pos[2]), p.heading, &v);
     uint64_t after = nowMs();
+    f = g_remotes.find(id);
+    if (f == g_remotes.end() || f->second.left || f->second.spawned || f->second.kind != ENTITY_VEHICLE) {
+        if (ok && v.valid()) {
+            Remote gone;
+            gone.kind = ENTITY_VEHICLE, gone.ped = v, gone.spawned = true;
+            deletePed(gone);
+        }
+        return true;
+    }
+    Remote& rm = f->second;
     if (!ok || !v.valid()) {
         ++rm.spawnFails;
         rm.nextSpawnTry = after + (rm.spawnFails >= 4 ? 10000 : 3000);
@@ -2395,17 +2453,20 @@ void applyWeapon(uint16_t id, Remote& rm) {
          rm.aiming ? " (aiming)" : "", ok ? "asked" : "crashed (guarded)");
 }
 
-// At most one creation per frame: spawnPed waits a few frames itself.
-bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
-    if (rm.spawned || rm.crowd || now < rm.nextSpawnTry) return false;  // the crowd's: crowd::spawnerMain
-    if (rm.kind == ENTITY_VEHICLE) return trySpawnVehicle(id, rm, now);
-    if (rm.kind != ENTITY_PLAYER) return false;
+// Runs on the spawn fiber (crowd::spawnerMain): re-looks up g_remotes after spawnPed() yields.
+bool trySpawn(uint16_t id, uint64_t now) {
+    auto f = g_remotes.find(id);
+    if (f == g_remotes.end()) return false;
+    Remote& rm0 = f->second;
+    if (rm0.spawned || rm0.crowd || rm0.left || now < rm0.nextSpawnTry) return false;  // the crowd's: crowd::spawnerMain
+    if (rm0.kind == ENTITY_VEHICLE) return trySpawnVehicle(id, now);
+    if (rm0.kind != ENTITY_PLAYER) return false;
     // Wait up to 2 s for the name and model; then go with ours.
-    if (!rm.haveInfo && now - rm.firstSeen < 2000) return false;
+    if (!rm0.haveInfo && now - rm0.firstSeen < 2000) return false;
     Pose p;
-    if (!poseAt(rm, renderTime(rm, now), p)) return false;
+    if (!poseAt(rm0, renderTime(rm0, now), p)) return false;
     // Their own model (Jason, Lucia, a skin...) unless it already failed this session; then ours.
-    uint64_t model = (rm.model && !badModel(rm.model)) ? rm.model : g_cfg.model;
+    uint64_t model = (rm0.model && !badModel(rm0.model)) ? rm0.model : g_cfg.model;
     bool splitTest = iniString("split_test", "0") == "1";  // split_test=1: remote_model on even ids only, collision_fix on odd
     if (splitTest && (id & 1)) {
     } else if (g_cfg.remoteModel == "nearby") {
@@ -2424,9 +2485,18 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
         model = std::strtoull(g_cfg.remoteModel.c_str(), nullptr, 16);
     }
     Ped ped;
-    g_step = "making a remote player's ped (spawnPed)";
     BOOL ok = spawnPed(model, vec(p.pos[0], p.pos[1], p.pos[2]), p.heading, &ped);
     uint64_t after = nowMs();
+    f = g_remotes.find(id);
+    if (f == g_remotes.end() || f->second.left || f->second.spawned || f->second.kind != ENTITY_PLAYER) {
+        if (ok && ped.valid()) {
+            Remote gone;
+            gone.kind = ENTITY_PLAYER, gone.ped = ped, gone.spawned = true;
+            deletePed(gone);
+        }
+        return true;
+    }
+    Remote& rm = f->second;
     if (!ok || !ped.valid()) {
         ++rm.spawnFails;
         if (model != g_cfg.model && !badModel(model)) {
@@ -2468,6 +2538,7 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
     logf("player %u (%s): ped 0x%016llX created in %llu ms at %.1f %.1f %.1f (asked %.1f %.1f %.1f), visible %d", id,
          rm.name.c_str(), (unsigned long long)model, (unsigned long long)(after - now), at.x, at.y, at.z, p.pos[0], p.pos[1], p.pos[2],
          (int)ENTITY::IS_ENTITY_VISIBLE(ped));
+    csync::tame(id, rm);
     setState(id, rm, "made", after);
     return true;
 }
@@ -3032,6 +3103,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         rm.nextSpawnTry = now + 1000;
         return;
     }
+    if (csync::holdDead(id, rm)) return;  // death_sync: a dead player's copy lies where it fell
     Pose p;
     if (!poseAt(rm, renderTime(rm, now), p)) return;
     applyWeapon(id, rm);
@@ -3565,6 +3637,16 @@ void drawDebug(Ped me, uint64_t now) {
     if (worldToScreen(head, sx, sy)) drawText("YO", sx, sy, 0.022f, 0x40FFFFFFu, 1);
 }
 
+// Forward helpers used by the Leonida Deck F2 mod menu (settings.h).
+namespace csync { bool pvpOn(); uint8_t pvpRule(); const char* ruleName(uint8_t r); bool serverReady(); }
+namespace crowd { int level(int what); void askLevel(int what, int percent); }
+namespace clothes { extern bool g_people, g_cars, g_colours; }
+void menuSpawnCar();
+void menuRideAlong();
+void menuChatCmd(const std::string& cmd);
+std::string menuNearestFriend();
+int menuOnlinePlayers();
+
 #include "ui.h"
 #include "settings.h"
 #include "voice_ui.h"
@@ -3622,6 +3704,20 @@ void carStep(Ped me) {
 // "/ride" (or "ride"): into a free passenger seat of the nearest car of another player's, within 12 m (VI's way of
 // getting in beside a driver is not known; the car test, 2026-12-11).
 bool g_rideAsk = false;
+void menuSpawnCar() { g_carAsk = kCarModels[0]; }
+void menuRideAlong() { g_rideAsk = true; }
+void menuChatCmd(const std::string& cmd) { ui::sendChat(cmd); }
+std::string menuNearestFriend() {
+    for (auto& [id, rm] : g_remotes)
+        if (id != kMirrorId && !rm.crowd && rm.kind == ENTITY_PLAYER && !rm.left && !rm.name.empty()) return rm.name;
+    return "";
+}
+int menuOnlinePlayers() {
+    int n = g_myId >= 0 ? 1 : 0;
+    for (auto& [id, rm] : g_remotes)
+        if (id != kMirrorId && !rm.crowd && rm.kind == ENTITY_PLAYER && !rm.left) ++n;
+    return n;
+}
 bool rideCommand(const std::string& line) {
     if (line != "/ride" && line != "ride") return false;
     g_rideAsk = true;
@@ -4518,11 +4614,12 @@ void sendStage2(Ped me, uint64_t now) {
         ++g_mtotal.shotsOut;
     }
 
-    // Health, at most 4 times a second.
+    // Health: send immediately on death or respawn, otherwise at most 4 times a second.
     int hp = ENTITY::GET_ENTITY_HEALTH(me);
     bool dead = ENTITY::IS_ENTITY_DEAD(me);
     int32_t packedH = (hp & 0xFFFF) | (dead ? 1 << 16 : 0);
-    if (connected && packedH != g_sentHealth && now - g_lastHealthSent >= 250) {
+    bool deadFlipped = g_sentHealth != INT32_MIN && ((packedH >> 16) != (g_sentHealth >> 16));
+    if (connected && packedH != g_sentHealth && (deadFlipped || now - g_lastHealthSent >= 250)) {
         int16_t h16 = static_cast<int16_t>(hp);
         std::vector<uint8_t> d(3);
         std::memcpy(d.data(), &h16, 2);
@@ -5370,6 +5467,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "crowd.h"
 #include "people.h"
 #include "population.h"
+#include "combatsync.h"
 
 void tickBody();
 // A pass of ours over 500 ms: the game stood still for it (a copy being made waits up to 300 ticks).
@@ -6040,6 +6138,7 @@ void tickBody() {
     mapFriendsStep(now);
     heist::step(me, now);
     people::step(me, now);
+    csync::step(me, now);
     crowd::frame(me, now);
     pedLab(me, now);
     weaponLab(me, now);
@@ -6173,6 +6272,7 @@ void tickBody() {
                 rm.ped = Ped{};
             }
             deletePed(rm);
+            csync::forget(it->first);
             it = g_remotes.erase(it);
         } else {
             ++it;
@@ -6180,12 +6280,9 @@ void tickBody() {
     }
 
     if (me.valid()) {
-        bool spawnedOne = false;
+        // Spawning runs on crowd::spawnerMain (its own script fiber) so tick() never blocks 100-250 ms on spawnPed/spawnVehicle.
         for (auto& [id, rm] : g_remotes) {
-            if (!rm.spawned) {
-                if (!spawnedOne) spawnedOne = trySpawn(id, rm, now);
-                continue;
-            }
+            if (!rm.spawned) continue;
             drive(id, rm, nowMs());
         }
     }
@@ -6229,7 +6326,7 @@ void tickBody() {
     }
     clothes::step(me, now);
     entsStep(me, now);
-    population::loudness(me, now);
+    if (g_cfg.dev) population::loudness(me, now);
     markStep(me);
     diagFrame(me, now);
     crowd::report(now);

@@ -35,7 +35,8 @@ std::atomic<ULONGLONG> g_blockAt;
 uint32_t g_blockNext;  // asked during the current tick
 
 constexpr WORD kPadNav = XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT |
-                         XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B;
+                         XINPUT_GAMEPAD_DPAD_RIGHT | XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B |
+                         XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER;
 
 bool blocked(uint32_t what) {
     // A block lapses when ticks stop (pause menu, loading): never strand the player.
@@ -137,7 +138,10 @@ SdlSeen* sdlSlot(void* pad, ULONGLONG now) {
     return nullptr;  // more than kSdlMax pads: the rest still reach the game, just not plugins
 }
 
-bool sdlNav(int b) { return b == kSdlSouth || b == kSdlEast || (b >= kSdlUp && b <= kSdlRight); }
+bool sdlNav(int b) {
+    return b == kSdlSouth || b == kSdlEast || b == kSdlLeftShoulder || b == kSdlRightShoulder ||
+           (b >= kSdlUp && b <= kSdlRight);
+}
 
 bool __cdecl hkSdlButton(void* pad, int b) {
     bool down = g_sdlButton(pad, b);
