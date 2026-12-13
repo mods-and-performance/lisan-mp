@@ -573,7 +573,6 @@ struct Remote {
     uint64_t carSince = 0, carPrevT = 0;
     float carPrevZ = 0;
     bool carPlaced = false;
-    uint64_t boarding = 0;      // getting into a car of ours by the door, since
     bool exclDriver = false;
     bool engineOn = false;
     bool engineNearWoke = false;
@@ -2123,12 +2122,10 @@ void showAgain(uint16_t id, Remote& rm) {
 
 // A remote player in a vehicle (its VEHICLE node): put in its seat, once the vehicle exists here.
 // true: it is in a vehicle, nothing else moves it. Out of one: it gets out, then walks.
-bool guardedEnterSeat(Ped me, Vehicle v, int seat, float speed);
 bool seatPed(uint16_t id, Remote& rm, uint64_t now) {
     bool inAny = PED::IS_PED_IN_ANY_VEHICLE(rm.ped, FALSE, FALSE, FALSE);
     if (!rm.vehNet) {
         showAgain(id, rm);
-        rm.boarding = 0;
         if (!inAny) {
             rm.leaving = 0;
             return false;
@@ -2164,21 +2161,8 @@ bool seatPed(uint16_t id, Remote& rm, uint64_t now) {
     Ped meNow = PLAYER::PLAYER_PED_ID();
     bool weEnter = rm.seat < 0 && (PED::IS_PED_GETTING_INTO_A_VEHICLE(meNow) || PED::IS_PED_JACKING(meNow));
     if (weEnter) rm.lastSeatTry = now;
-    if (in == rm.ped) rm.boarding = 0;
-    // Into a standing car of ours: by the door, as anyone would. Put there if that takes too long or we drive off.
-    if (in != rm.ped && !in.valid() && !inAny && !weEnter && !rm.crowd) {
-        bool ours = false;
-        for (auto& [local, mv] : g_myVehicles) ours = ours || mv.veh == v;
-        if (ours) {
-            Vector3 a = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), b = ENTITY::GET_ENTITY_COORDS(v, FALSE);
-            bool can = std::hypot(a.x - b.x, a.y - b.y) < 12.0f && std::fabs(a.z - b.z) < 3.0f && ENTITY::GET_ENTITY_SPEED(v) < 2.0f;
-            if (!rm.boarding) {
-                rm.boarding = now;
-                if (can && guardedEnterSeat(rm.ped, v, rm.seat, 2.0f)) logf("player %u (%s): gets into our car, seat %d", id, rm.name.c_str(), rm.seat);
-            }
-            if (can && now - rm.boarding < 7000) return true;
-        }
-    }
+    // Straight into the seat, never by the door: told to get in beside us (TASK_ENTER_VEHICLE, seat 0), Rosa went to
+    // the driver's door and pulled us out of our own car (2026-12-12).
     if (in != rm.ped && now - rm.lastSeatTry > 1000) {
         bool first = rm.lastSeatTry == 0;
         rm.lastSeatTry = now;
@@ -3845,7 +3829,7 @@ bool findFriendCarToEnter(Ped me, float maxDist, Vehicle& outVeh, const Remote*&
     outDist = bestDist;
     return true;
 }
-bool guardedEnterSeat(Ped me, Vehicle v, int seat, float speed) {
+bool guardedEnterSeat(Ped me, Vehicle v, int seat, float speed = 1.0f) {
     __try {
         // flag 0: normal walk/open-door/enter animation without auto-resuming if cancelled.
         TASK::TASK_ENTER_VEHICLE(me, v, 10000, seat, speed, 0);
