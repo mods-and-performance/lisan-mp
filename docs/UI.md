@@ -21,7 +21,7 @@ UI, and images, so `ui_kit.h` draws each string in Barlow Condensed into a textu
   typed with the game window's keyboard layout, accents with dead keys included (´ then a gives á). What players type
   is drawn in ViceHook's own Segoe UI, not as textures: every texture stays until the game closes, and a chat would
   run out of them. Each line also goes to `vimp.log` as `chat: ...`.
-- **Settings menu**, in the middle (`menu_key`, F2: Esc is the game's own menu): the debug panel, name tags and their
+- **Settings menu**, a tall panel at the right; Triangle or M moves it (`menu_key`, F2: Esc is the game's own menu): the debug panel, name tags and their
   distance, the player list, notices, the text chat, the interface size, and the voice chat (on or off, push to talk
   or open microphone, volume, microphone gain). Up and down choose a row, left and right or Enter change it, Esc or F2
   close it; a pad's D-pad, A and B work too. While it is open the game gets no keyboard. A change shows at once and is
@@ -48,6 +48,7 @@ without a native that is not tested yet.
 | `chat` | 1 | 0: no chat lines are shown and T does nothing |
 | `chat_key` | T | the key that opens the chat: a letter, a digit or F1 to F24 |
 | `menu_key` | F2 | the key that opens the settings menu: a letter, a digit or F1 to F24 |
+| `menu_x`, `menu_y` | 1, 0.5 | where the settings menu stands: 0 left or top, 1 right or bottom; written when it is moved |
 | `debug` | 0 | the debug panel (`debug_key`, F11, shows and hides it) |
 | `dev` | 0 | 1: the test bench (`mirror`, `probe`, `record`, `autotest`, `observe`, `vista`, `top_cam`, `jump_mode=test`); without it those keys are ignored |
 

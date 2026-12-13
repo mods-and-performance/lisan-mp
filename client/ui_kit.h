@@ -883,6 +883,8 @@ struct MenuView {
     std::vector<MenuRow> rows;   // rows in the active tab (or all rows if tabs is empty)
     int sel = 0;
     MenuTelemetry telem;
+    float px = 1, py = 0.5f;     // where it stands: 0 left or top, 1 right or bottom
+    bool moving = false;         // being moved: the arrows push the panel, not the choice
 };
 
 // Cached bespoke GDI+ surfaces for the Leonida Deck (rendered once per size/state, zero per-frame GDI+ cost).
@@ -1101,295 +1103,156 @@ inline std::vector<std::string> wrapPlain(const std::string& s, float size, floa
     return out;
 }
 
+// The settings menu: a tall panel at a side of the screen, the game in full view beside it. `px`, `py` say where.
+struct MenuPlace { float x, y, w, h; };
+inline MenuPlace menuPlace(float px, float py) {
+    float m = u(24), w = std::min(u(452), W - 2 * m), h = std::min(u(820), H - 2 * m);
+    return {std::round(m + (W - 2 * m - w) * std::clamp(px, 0.0f, 1.0f)), std::round(m + (H - 2 * m - h) * std::clamp(py, 0.0f, 1.0f)),
+            std::round(w), std::round(h)};
+}
+// `s` cut with an ellipsis to fit `maxW`.
+inline std::string fitted(const std::string& s, float size, Font f, int track, float maxW) {
+    if (measure(s, size, f, track) <= maxW) return s;
+    std::wstring w = wide(s);
+    while (w.size() > 1 && measure(narrow(w) + "…", size, f, track) > maxW) w.pop_back();
+    return narrow(w) + "…";
+}
+
 inline void menu(const MenuView& v) {
-    // Soft cinematic backdrop vignette behind the deck.
-    rect(0, 0, static_cast<float>(W), static_cast<float>(H), 0x05030C, 0.46f);
-
-    float w = std::min(u(1080), W * 0.94f);
-    float h = std::min(u(648), H * 0.88f);
-    float x = std::round((W - w) / 2.0f), y = std::round((H - h) / 2.0f);
-    int iw = static_cast<int>(std::round(w)), ih = static_cast<int>(std::round(h));
-
-    // Main Leonida Deck chassis.
-    int bgId = deckBackdropTex(iw, ih);
-    if (bgId >= 0) drawImage(bgId, x / W, y / H, static_cast<float>(iw) / W, static_cast<float>(ih) / H, 1.0f);
+    auto [x, y, w, h] = menuPlace(v.px, v.py);
+    float pad = u(18), ix = x + pad, iw = w - 2 * pad;
+    int bg = deckBackdropTex(static_cast<int>(w), static_cast<int>(h));
+    if (bg >= 0) drawImage(bg, x / W, y / H, w / W, h / H, 1.0f);
     else rect(x, y, w, h, kNight0, 0.94f);
+    stripe(x + u(2), y + u(2), w - u(30), u(4));
+    if (v.moving) {  // a bright frame: the arrows move it now
+        float t = u(3);
+        rect(x - t, y - t, w + 2 * t, t, kAqua), rect(x - t, y + h, w + 2 * t, t, kAqua);
+        rect(x - t, y, t, h, kAqua), rect(x + w, y, t, h, kAqua);
+    }
 
-    // Top spectrum ribbon (kisses the top-right chamfer seamlessly).
-    float band = u(4);
-    stripe(x + u(2), y + u(2), w - u(23), band);
-
-    // ---- HEADER (74 px) ----
-    float headH = u(74), pad = u(24);
-    float hy = y + band + u(4);
-    float lx = x + pad;
-    lx += text("LISAN", lx, hy + u(10), u(36), BLACK_IT, kFlamingo, 1, 0, true, 40);
-    lx += text(" // ", lx + u(4), hy + u(13), u(28), BLACK_IT, kAqua, 1, 0, false, 20);
-    logo(lx + u(4), hy + u(13), u(33), kSand, false);
-    text("LEONIDA MULTIPLAYER COMMAND DECK", x + pad + u(2), hy + u(48), u(13), BOLD, kMist, 0.85f, 0, false, 180);
-
-    // Right side of header: F2 keycap + Live Connection Capsule.
-    float rx = x + w - pad;
+    // ---- name, connection ----
+    float cy = y + u(18);
+    float lx = ix + text("LISAN", ix, cy, u(30), BLACK_IT, kFlamingo, 1, 0, true, 40);
+    logo(lx + u(12), cy + u(1), u(28), kSand, false);
     if (!v.keyName.empty()) {
-        float kw = measure(v.keyName, u(15), XBOLD, 60) + u(18);
-        float kh = u(26);
-        slant(rx - kw, hy + u(22), kw, kh, kMist2, 0.45f);
-        text(v.keyName, rx - kw / 2.0f, hy + u(26), u(15), XBOLD, kSand, 1, 1, false, 60);
-        rx -= kw + u(14);
+        float kw = measure(v.keyName, u(14), XBOLD, 60) + u(16);
+        slant(x + w - pad - kw, cy + u(6), kw, u(24), kMist2, 0.45f);
+        text(v.keyName, x + w - pad - kw / 2, cy + u(9), u(14), XBOLD, kSand, 1, 1, false, 60);
     }
+    cy += u(46);
     {
-        bool live = v.telem.online && v.telem.joined;
-        bool trying = v.telem.online && !v.telem.joined;
-        uint32_t stCol = live ? kOk : (trying ? kWarn : kMist);
-        std::string stText = live ? ("ONLINE · " + std::to_string(std::max(0, v.telem.ping)) + " MS")
-                           : trying ? "CONNECTING..." : "STORY / OFFLINE";
-        float sw = measure(stText, u(15), XBOLD, 80) + u(38);
-        float sh = u(28);
-        rect(rx - sw, hy + u(21), sw, sh, kNight2, 0.92f);
-        rect(rx - sw, hy + u(21), u(4), sh, stCol, 1.0f);
-        float pulse = live ? 1.0f : (0.45f + 0.55f * std::fabs(std::sin(static_cast<float>(g_now % 1400) / 1400.f * 3.14159f)));
-        dot(rx - sw + u(16), hy + u(35), u(8), stCol, pulse);
-        text(stText, rx - u(12), hy + u(26), u(15), XBOLD, stCol, 1, 2, false, 80);
+        bool live = v.telem.online && v.telem.joined, trying = v.telem.online && !v.telem.joined;
+        uint32_t c = live ? kOk : trying ? kWarn : kMist;
+        float pulse = trying ? 0.45f + 0.55f * std::fabs(std::sin(static_cast<float>(g_now % 1400) / 1400.f * 3.14159f)) : 1.0f;
+        dot(ix + u(5), cy + u(9), u(8), c, pulse);
+        text(live ? "ONLINE" : trying ? "CONNECTING" : "STORY / OFFLINE", ix + u(16), cy + u(1), u(14), XBOLD, c, 1, 0, false, 80);
+        std::string facts = live ? std::to_string(std::max(0, v.telem.ping)) + " MS  ·  " + std::to_string(v.telem.players) +
+                                       (v.telem.players == 1 ? " PLAYER  ·  PVP " : " PLAYERS  ·  PVP ") + upper(v.telem.pvpRule)
+                                 : "TRAFFIC " + std::to_string(v.telem.traffic) + "%";
+        text(facts, x + w - pad, cy + u(2), u(13), SEMI, kMist, 1, 2, false, 50);
     }
+    cy += u(30);
 
-    // Header divider.
-    float bodyY = hy + headH;
-    float footH = u(44);
-    float bodyH = (y + h) - footH - bodyY;
-    rect(x + u(16), bodyY, w - u(32), u(1), kMist2, 0.32f);
-
-    // ---- 3-COLUMN BODY: LEFT RAIL | CENTER CONTROLS | RIGHT INSPECTOR ----
-    bool hasTabs = !v.tabs.empty();
-    float railW = hasTabs ? u(210) : 0.0f;
-    float inspW = u(256);
-    float gap = u(16);
-    float railX = x + u(18);
-    float mainX = railX + (hasTabs ? railW + gap : 0.0f);
-    float mainW = w - u(36) - (hasTabs ? railW + gap : 0.0f) - inspW - gap;
-    float inspX = mainX + mainW + gap;
-    float colTop = bodyY + u(14);
-    float colH = bodyH - u(24);
-
-    // ---- LEFT CATEGORY RAIL ----
-    if (hasTabs) {
-        rect(railX, colTop, railW, colH, 0x070512, 0.50f);
-        rect(railX + railW - u(1), colTop, u(1), colH, kMist2, 0.22f);
-        text("MODULES", railX + u(14), colTop + u(10), u(13), BOLD, kMist2, 1, 0, false, 180);
-        float ty = colTop + u(34);
-        float tabH = u(54), tabGap = u(8);
+    // ---- tabs: one icon each, across ----
+    if (!v.tabs.empty()) {
+        float gap = u(6), tw = std::floor((iw - gap * (v.tabs.size() - 1)) / v.tabs.size()), th = u(56);
         for (size_t i = 0; i < v.tabs.size(); ++i) {
-            const MenuTab& t = v.tabs[i];
             bool act = static_cast<int>(i) == v.tab;
-            float tx = railX + u(8), tw = railW - u(16);
-            if (act) {
-                int pid = deckGradientTex(2, static_cast<int>(std::round(tw)), static_cast<int>(std::round(tabH)));
-                if (pid >= 0) drawImage(pid, tx / W, ty / H, tw / W, tabH / H, 1.0f);
-                else rect(tx, ty, tw, tabH, kFlamingo, 0.9f);
-            } else {
-                rect(tx, ty, tw, tabH, kNight2, 0.48f);
-                rect(tx, ty, u(3), tabH, kMist2, 0.35f);
-            }
-            int iconSz = static_cast<int>(std::round(u(22)));
-            int ic = deckIconTex(t.icon, iconSz, act ? kSand : kMist);
-            if (ic >= 0) drawImage(ic, (tx + u(14)) / W, (ty + (tabH - iconSz) / 2.0f) / H,
-                                   static_cast<float>(iconSz) / W, static_cast<float>(iconSz) / H, 1.0f);
-            text(upper(t.label), tx + u(46), ty + u(13), u(19), act ? BLACK_IT : BOLD, act ? kSand : 0xD4CCE6, 1, 0, act, 50);
-            char cnt[16];
-            snprintf(cnt, sizeof cnt, "%02d ITEMS", t.count);
-            text(cnt, tx + u(46), ty + u(34), u(11), SEMI, act ? kNight0 : kMist2, act ? 0.85f : 0.9f, 0, false, 100);
-            ty += tabH + tabGap;
+            float tx = ix + i * (tw + gap);
+            int pill = act ? deckGradientTex(2, static_cast<int>(tw), static_cast<int>(th)) : -1;
+            if (pill >= 0) drawImage(pill, tx / W, cy / H, tw / W, th / H, 1.0f);
+            else rect(tx, cy, tw, th, act ? kFlamingo : kNight2, act ? 0.9f : 0.55f);
+            int sz = static_cast<int>(u(22)), ic = deckIconTex(v.tabs[i].icon, sz, act ? kSand : kMist);
+            if (ic >= 0) drawImage(ic, std::round(tx + (tw - sz) / 2) / W, (cy + u(8)) / H, static_cast<float>(sz) / W, static_cast<float>(sz) / H, 1.0f);
+            text(upper(v.tabs[i].label), tx + tw / 2, cy + u(35), u(12), XBOLD, act ? kSand : kMist, 1, 1, false, 60);
         }
-        // Bottom tab switcher badge.
-        float hintY = colTop + colH - u(44);
-        rect(railX + u(10), hintY, railW - u(20), u(34), kNight2, 0.55f);
-        rect(railX + u(10), hintY, u(3), u(34), kAqua, 0.9f);
-        text("L1 / R1  OR  Q / E", railX + u(22), hintY + u(5), u(13), XBOLD, kAqua, 1, 0, false, 80);
-        text("SWITCH MODULE", railX + u(22), hintY + u(19), u(11), SEMI, kMist, 1, 0, false, 120);
+        cy += th + u(12);
     }
 
-    // ---- CENTER CONTROLS CANVAS ----
-    {
-        std::string catTitle = hasTabs && v.tab >= 0 && v.tab < static_cast<int>(v.tabs.size())
-                                   ? upper(v.tabs[v.tab].label) : upper(v.title);
-        text(catTitle, mainX + u(4), colTop + u(2), u(28), BLACK_IT, kSand, 1, 0, false, 40);
-        char counter[32];
-        snprintf(counter, sizeof counter, "%02d / %02d", v.rows.empty() ? 0 : v.sel + 1, static_cast<int>(v.rows.size()));
-        text(counter, mainX + mainW - u(6), colTop + u(10), u(16), XBOLD, kAqua, 1, 2, false, 100);
-        // Thin accent rule under category header.
-        rect(mainX + u(4), colTop + u(38), u(56), u(3), kFlamingo, 1.0f);
-        rect(mainX + u(64), colTop + u(38), mainW - u(68), u(1), kMist2, 0.28f);
-
-        float listY = colTop + u(50);
-        float listH = colH - u(54);
-        float rowH = u(50), rowGap = u(6);
-        int maxVis = std::max(1, static_cast<int>((listH + rowGap) / (rowH + rowGap)));
-        int total = static_cast<int>(v.rows.size());
-        int start = 0;
-        if (total > maxVis) {
-            start = std::clamp(v.sel - maxVis / 2, 0, total - maxVis);
-        }
-        int end = std::min(total, start + maxVis);
-
-        float ry = listY;
-        for (int i = start; i < end; ++i) {
-            const MenuRow& r = v.rows[i];
-            bool on = i == v.sel;
-            float cy = ry + rowH / 2.0f;
-            if (on) {
-                int fid = deckGradientTex(3, static_cast<int>(std::round(mainW)), static_cast<int>(std::round(rowH)));
-                if (fid >= 0) drawImage(fid, mainX / W, ry / H, mainW / W, rowH / H, 1.0f);
-                else {
-                    rect(mainX, ry, mainW, rowH, kFlamingo, 0.22f);
-                    rect(mainX, ry, u(4), rowH, kFlamingo, 1.0f);
-                }
-            } else {
-                rect(mainX, ry, mainW, rowH, kNight2, (i % 2 == 0) ? 0.42f : 0.28f);
-            }
-
-            // Control label.
-            text(r.label, mainX + u(18), cy - u(20) * 0.62f, u(20), on ? BOLD : SEMI, on ? kSand : 0xD6CFE8, 1, 0, on);
-
-            // Control value / interactive widget (right-aligned).
-            float vx = mainX + mainW - u(16);
-            if (r.meter >= 0) {
-                float mw = u(230), mh = u(14);
-                meterBar(vx - mw, cy - mh / 2.0f, mw, mh, r.meter, r.mark);
-            } else if (r.button) {
-                std::string lbl = upper(r.value);
-                float bw = std::max(u(126), measure(lbl, u(15), XBOLD, 80) + u(34));
-                float bh = u(30);
-                if (on || r.accentButton) {
-                    int bid = deckGradientTex(4, static_cast<int>(std::round(bw)), static_cast<int>(std::round(bh)));
-                    if (bid >= 0) drawImage(bid, (vx - bw) / W, (cy - bh / 2.0f) / H, bw / W, bh / H, on ? 1.0f : 0.82f);
-                    else slant(vx - bw, cy - bh / 2.0f, bw, bh, kFlamingo, on ? 1.0f : 0.8f);
-                } else {
-                    slant(vx - bw, cy - bh / 2.0f, bw, bh, kNight2, 0.95f);
-                    rect(vx - bw + u(6), cy + bh / 2.0f - u(2), bw - u(12), u(2), kAqua, 0.7f);
-                }
-                text(lbl, vx - bw / 2.0f, cy - u(15) * 0.62f, u(15), XBOLD, kSand, 1, 1, false, 80);
-            } else if (r.toggle >= 0) {
-                float tw = u(50), th = u(24);
-                int sid = deckSwitchTex(static_cast<int>(std::round(tw)), static_cast<int>(std::round(th)), r.toggle != 0, on);
-                if (sid >= 0) drawImage(sid, (vx - tw) / W, (cy - th / 2.0f) / H, tw / W, th / H, 1.0f);
-                else rect(vx - tw, cy - th / 2.0f, tw, th, r.toggle ? kOk : kMist2, 0.9f);
-                text(r.toggle ? "ON" : "OFF", vx - tw - u(12), cy - u(15) * 0.62f, u(15), XBOLD, r.toggle ? kOk : kMist, 1, 2, false, 90);
-            } else if (r.level >= 0) {
-                // Neon gradient slider bar + crisp value readout.
-                float barW = u(132), barH = u(7);
-                float valW = measure(r.value, u(18), XBOLD, 20);
-                if (on) {
-                    text("›", vx, cy - u(21) * 0.66f, u(21), BOLD, kFlamingo, 1, 2, false);
-                    vx -= u(14);
-                }
-                text(r.value, vx, cy - u(18) * 0.62f, u(18), XBOLD, on ? kSun : kSand, 1, 2, false, 20);
-                float bx = vx - std::max(valW, u(56)) - u(14) - barW;
-                rect(bx, cy - barH / 2.0f, barW, barH, 0xFFFFFF, 0.14f);
-                float fillW = std::round(barW * std::clamp(r.level, 0.0f, 1.0f));
-                if (fillW >= 2.0f) {
-                    int gid = deckGradientTex(5, static_cast<int>(std::round(fillW)), static_cast<int>(std::round(barH)));
-                    if (gid >= 0) drawImage(gid, bx / W, (cy - barH / 2.0f) / H, fillW / W, barH / H, 1.0f);
-                    else rect(bx, cy - barH / 2.0f, fillW, barH, on ? kFlamingo : kAqua, 1.0f);
-                }
-                // Bright thumb pip.
-                rect(bx + fillW - u(2), cy - barH / 2.0f - u(3), u(4), barH + u(6), on ? kSand : kAqua, 1.0f);
-                if (on) text("‹", bx - u(8), cy - u(21) * 0.66f, u(21), BOLD, kFlamingo, 1, 2, false);
-            } else {
-                // Choice carousel.
-                float vw = measure(r.value, u(18), BOLD, 20);
-                if (on) {
-                    text("›", vx, cy - u(21) * 0.66f, u(21), BOLD, kFlamingo, 1, 2, false);
-                    vx -= u(16);
-                }
-                text(r.value, vx, cy - u(18) * 0.62f, u(18), BOLD, on ? kSun : kSand, 1, 2, false, 20);
-                if (on) text("‹", vx - vw - u(10), cy - u(21) * 0.66f, u(21), BOLD, kFlamingo, 1, 2, false);
-            }
-            ry += rowH + rowGap;
-        }
-        // Subtle scroll indicator aligned exactly to the visible rows.
-        if (total > maxVis) {
-            float visH = maxVis * (rowH + rowGap) - rowGap;
-            float barX = mainX + mainW + u(6);
-            rect(barX, listY, u(3), visH, 0xFFFFFF, 0.10f);
-            float thumbH = std::max(u(28), visH * static_cast<float>(maxVis) / static_cast<float>(total));
-            float thumbY = listY + (visH - thumbH) * static_cast<float>(start) / static_cast<float>(std::max(1, total - maxVis));
-            rect(barX, thumbY, u(3), thumbH, kFlamingo, 0.9f);
-        }
+    // ---- the chosen row explained, and the keys: at the bottom ----
+    float footY = y + h - u(40), hintH = u(98), hintY = footY - hintH - u(8);
+    rect(ix, hintY, iw, hintH, 0x070512, 0.62f);
+    rect(ix, hintY, iw, u(2), v.moving ? kAqua : kFlamingo, 0.9f);
+    int total = static_cast<int>(v.rows.size());
+    if (v.moving) {
+        text("MOVING THE MENU", ix + u(12), hintY + u(11), u(17), BLACK_IT, kAqua, 1, 0, false, 30);
+        plain("Hold the arrows or D-pad to slide it.", ix + u(12), hintY + u(36), u(15), kSand);
+        plain("Enter or ✕ keeps it here. R or L1 puts it back.", ix + u(12), hintY + u(58), u(15), kMist);
+    } else if (v.sel >= 0 && v.sel < total) {
+        text(fitted(upper(v.rows[v.sel].label), u(17), BLACK_IT, 30, iw - u(24)), ix + u(12), hintY + u(9), u(17), BLACK_IT, kSand, 1, 0, false, 30);
+        float ly = hintY + u(33);
+        for (auto& line : wrapPlain(v.rows[v.sel].hint, u(14), iw - u(52), 3)) plain(line, ix + u(12), ly, u(14), kMist, 0.95f), ly += u(20);
     }
-
-    // ---- RIGHT LIVE INSPECTOR & TELEMETRY COLUMN ----
-    {
-        // Card 1: Live Session Telemetry.
-        float c1H = u(232);
-        rect(inspX, colTop, inspW, c1H, 0x070512, 0.62f);
-        rect(inspX, colTop, inspW, u(2), kAqua, 0.9f);
-        text("LIVE TELEMETRY", inspX + u(14), colTop + u(10), u(14), XBOLD, kAqua, 1, 0, false, 150);
-
-        auto kv = [&](float rowY, const char* k, const std::string& val, uint32_t vc) {
-            text(k, inspX + u(14), rowY, u(14), SEMI, kMist, 1, 0, false, 80);
-            std::string trimmed = val;
-            while (trimmed.size() > 4 && plainMeasure(trimmed, u(14)) > inspW - u(105)) trimmed.pop_back();
-            text(trimmed, inspX + inspW - u(14), rowY, u(15), BOLD, vc, 1, 2, false, 30);
-        };
-        float ky = colTop + u(40), kstep = u(30);
-        kv(ky, "SERVER", v.telem.server.empty() ? "LOCAL" : v.telem.server, kSand); ky += kstep;
-        kv(ky, "PLAYERS", std::to_string(v.telem.players) + (v.telem.players == 1 ? " NEAR" : " ONLINE"), kAqua); ky += kstep;
-        kv(ky, "PING", v.telem.ping >= 0 ? (std::to_string(v.telem.ping) + " MS") : "—",
-           v.telem.ping >= 0 ? pingColour(v.telem.ping) : kMist2); ky += kstep;
-        kv(ky, "TRAFFIC", std::to_string(v.telem.traffic) + "%", kSun); ky += kstep;
-        kv(ky, "PVP RULE", upper(v.telem.pvpRule), v.telem.pvpRule == "OFF" ? kMist : kFlamingo); ky += kstep;
-        kv(ky, "SYNC LOOKS", upper(v.telem.lookSync), kOk);
-
-        // Card 2: Selected Control Detail Inspector.
-        float c2Y = colTop + c1H + u(14);
-        float c2H = colH - c1H - u(14);
-        rect(inspX, c2Y, inspW, c2H, 0x070512, 0.62f);
-        rect(inspX, c2Y, inspW, u(2), kFlamingo, 0.9f);
-        text("INSPECTOR", inspX + u(14), c2Y + u(10), u(14), XBOLD, kFlamingo, 1, 0, false, 150);
-        if (v.sel >= 0 && v.sel < static_cast<int>(v.rows.size())) {
-            const MenuRow& sr = v.rows[v.sel];
-            text(upper(sr.label), inspX + u(14), c2Y + u(38), u(21), BLACK_IT, kSand, 1, 0, false, 30);
-            std::string curVal = sr.toggle >= 0 ? (sr.toggle ? "ENABLED" : "DISABLED")
-                               : sr.meter >= 0 ? "LIVE INPUT"
-                               : upper(sr.value);
-            if (!curVal.empty()) {
-                float cw = measure(curVal, u(13), XBOLD, 80) + u(16);
-                rect(inspX + u(14), c2Y + u(68), cw, u(22), kNight2, 0.95f);
-                rect(inspX + u(14), c2Y + u(68), u(3), u(22), kSun, 1.0f);
-                text(curVal, inspX + u(22), c2Y + u(71), u(13), XBOLD, kSun, 1, 0, false, 80);
-            }
-            if (!sr.hint.empty()) {
-                auto lines = wrapPlain(sr.hint, u(15), inspW - u(28), 6);
-                float dy = c2Y + u(104);
-                for (auto& ln : lines) {
-                    plain(ln, inspX + u(14), dy, u(15), kMist, 0.95f);
-                    dy += u(21);
-                }
-            }
-        }
-    }
-
-    // ---- FOOTER BAR ----
-    float fy = y + h - footH;
-    rect(x + u(16), fy, w - u(32), u(1), kMist2, 0.30f);
-    float fx = x + pad;
-    auto keyChip = [&](const char* k, const char* desc) {
-        float kw = measure(k, u(12), XBOLD, 50) + u(12);
-        rect(fx, fy + u(12), kw, u(20), kNight2, 0.95f);
-        rect(fx, fy + u(12), kw, u(2), kAqua, 0.8f);
-        text(k, fx + kw / 2.0f, fy + u(15), u(12), XBOLD, kSand, 1, 1, false, 50);
-        fx += kw + u(7);
-        fx += text(desc, fx, fy + u(15), u(13), SEMI, kMist, 1, 0, false, 80) + u(18);
-    };
-    keyChip("L1/R1 · Q/E", "TABS");
-    keyChip("D-PAD · ↑↓", "MOVE");
-    keyChip("←→ · ✕", "ADJUST");
-    keyChip("○ · ESC", "CLOSE");
-
+    rect(ix, footY, iw, u(1), kMist2, 0.30f);
     if (!v.status.empty()) {
-        std::string st = upper(v.status);
-        float sw = measure(st, u(14), XBOLD, 100) + u(24);
-        slant(x + w - pad - sw, fy + u(10), sw, u(24), kOk, 0.92f);
-        text(st, x + w - pad - sw / 2.0f, fy + u(13), u(14), XBOLD, kNight0, 1, 1, false, 100);
+        std::string st = fitted(upper(v.status), u(13), XBOLD, 60, iw - u(24));
+        rect(ix, footY + u(8), iw, u(24), kOk, 0.92f);
+        text(st, x + w / 2, footY + u(12), u(13), XBOLD, kNight0, 1, 1, false, 60);
+    } else {
+        const char* keys[3][2] = {{v.moving ? "L1 / R" : "L1 R1 / Q E", v.moving ? "RESET" : "TABS"}, {"△ / M", v.moving ? "DONE" : "MOVE"}, {"○ / ESC", "CLOSE"}};
+        float fx = ix;
+        for (auto& k : keys) {
+            float kw = measure(k[0], u(12), XBOLD, 40) + u(12);
+            rect(fx, footY + u(10), kw, u(20), kNight2, 0.95f);
+            text(k[0], fx + kw / 2, footY + u(13), u(12), XBOLD, kSand, 1, 1, false, 40);
+            fx += kw + u(6);
+            fx += text(k[1], fx, footY + u(13), u(12), SEMI, kMist, 1, 0, false, 60) + u(14);
+        }
+    }
+
+    // ---- rows ----
+    float rowH = u(44), gap = u(5), room = hintY - u(10) - cy;
+    int fit = std::max(1, static_cast<int>((room + gap) / (rowH + gap)));
+    int start = total > fit ? std::clamp(v.sel - fit / 2, 0, total - fit) : 0, end = std::min(total, start + fit);
+    for (int i = start; i < end; ++i) {
+        const MenuRow& r = v.rows[i];
+        bool on = i == v.sel && !v.moving;
+        float ry = cy + (i - start) * (rowH + gap), mid = ry + rowH / 2, vx = ix + iw - u(12);
+        int wash = on ? deckGradientTex(3, static_cast<int>(iw), static_cast<int>(rowH)) : -1;
+        if (wash >= 0) drawImage(wash, ix / W, ry / H, iw / W, rowH / H, 1.0f);
+        else rect(ix, ry, iw, rowH, on ? kFlamingo : kNight2, on ? 0.22f : i % 2 ? 0.28f : 0.42f);
+        float labelW = measure(r.label, u(17), on ? BOLD : SEMI);
+        text(r.label, ix + u(13), mid - u(17) * 0.62f, u(17), on ? BOLD : SEMI, on ? kSand : 0xD6CFE8, 1, 0, on);
+        float left = ix + u(13) + labelW + u(14);  // what stands at the right starts no further left
+        auto arrow = [&](const char* a, float ax) { text(a, ax, mid - u(20) * 0.66f, u(20), BOLD, kFlamingo, 1, 2, false); };
+        if (r.meter >= 0) {
+            float mw = std::min(u(190), vx - left);
+            meterBar(vx - mw, mid - u(7), mw, u(14), r.meter, r.mark);
+        } else if (r.button) {
+            std::string lbl = upper(r.value);
+            float bw = std::max(u(104), measure(lbl, u(13), XBOLD, 60) + u(28)), bh = u(28);
+            int b = on || r.accentButton ? deckGradientTex(4, static_cast<int>(std::round(bw)), static_cast<int>(bh)) : -1;
+            if (b >= 0) drawImage(b, (vx - bw) / W, (mid - bh / 2) / H, bw / W, bh / H, on ? 1.0f : 0.82f);
+            else slant(vx - bw, mid - bh / 2, bw, bh, kMist2, 0.40f);
+            text(lbl, vx - bw / 2, mid - u(13) * 0.62f, u(13), XBOLD, kSand, 1, 1, false, 60);
+        } else if (r.toggle >= 0) {
+            float tw = u(46), th = u(22);
+            int sw = deckSwitchTex(static_cast<int>(tw), static_cast<int>(th), r.toggle != 0, on);
+            if (sw >= 0) drawImage(sw, (vx - tw) / W, (mid - th / 2) / H, tw / W, th / H, 1.0f);
+            else rect(vx - tw, mid - th / 2, tw, th, r.toggle ? kOk : kMist2, 0.9f);
+            text(r.toggle ? "ON" : "OFF", vx - tw - u(10), mid - u(14) * 0.62f, u(14), XBOLD, r.toggle ? kOk : kMist, 1, 2, false, 80);
+        } else {
+            if (on) arrow("›", vx), vx -= u(14);
+            std::string val = fitted(r.value, u(16), BOLD, 10, vx - left - (on ? u(16) : 0));
+            float vw = measure(val, u(16), BOLD, 10);
+            text(val, vx, mid - u(16) * 0.62f, u(16), BOLD, on ? kSun : kSand, 1, 2, false, 10);
+            float at = vx - std::max(vw, r.level >= 0 ? u(52) : 0.0f) - u(8);
+            float bw = std::min(u(84), at - u(16) - left);
+            if (r.level >= 0 && bw >= u(36)) {
+                float bx = at - u(4) - bw, fill = std::round(bw * std::clamp(r.level, 0.0f, 1.0f)), bh = u(6);
+                rect(bx, mid - bh / 2, bw, bh, 0xFFFFFF, 0.14f);
+                rect(bx, mid - bh / 2, fill, bh, on ? kFlamingo : kAqua);
+                rect(bx + fill - u(2), mid - bh / 2 - u(3), u(4), bh + u(6), kSand);
+                at = bx - u(6);
+            }
+            if (on) arrow("‹", at);
+        }
+    }
+    if (total > fit) {
+        float all = fit * (rowH + gap) - gap, th = std::max(u(28), all * fit / total), bx = x + w - u(11);
+        rect(bx, cy, u(3), all, 0xFFFFFF, 0.10f);
+        rect(bx, cy + (all - th) * start / (total - fit), u(3), th, kFlamingo, 0.9f);
     }
 }
 

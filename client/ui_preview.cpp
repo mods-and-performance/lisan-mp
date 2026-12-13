@@ -118,7 +118,7 @@ int wmain(int argc, wchar_t** argv) {
             heistMark(0.7f, 0.4f, scene == 8 ? 0 : 1, "320 m", v.colour);
             float used = heistPrompt(0, "HOLD D-PAD RIGHT", "HELP THEM ROB", 0.5f, kFlamingo);
             heistPrompt(used, "HOLD D-PAD LEFT", "RESPOND AS POLICE", 0, 0x5AA2FFu);
-        } else if (scene == 4) {
+        } else if (scene == 4 || scene == 10) {  // 10: being moved, at the left
             // Leonida Deck F2 mod menu preview (Session + HUD + Voice).
             playerList({{"Alex", "you", kSun, false, true, 1.0f, -1}, {"SoloKing", "driving", kOk, false, false, 0.92f, 48}}, 0, "PLAYERS", "1 near", "F3");
             badge({1, "Leonida Online", "Alex", "", 18});
@@ -126,7 +126,7 @@ int wmain(int argc, wchar_t** argv) {
             v.keyName = "F2";
             v.tab = 0;
             v.sel = 0;
-            v.status = "Saved";
+            if (scene == 10) v.px = 0, v.py = 0.2f, v.moving = true;
             v.telem = {true, true, "mods-and-perf:7788", 18, 2, 40, "ON", "OUTFIT + PAINT"};
             v.tabs = {{"Session", 0, 6}, {"Streets", 1, 5}, {"Combat", 2, 6}, {"HUD", 3, 9}, {"Voice", 4, 9}};
             v.rows = {{"Session", "Multiplayer session", "Leave server", "Connect to your multiplayer server or return smoothly to single-player story without restarting the game.", -1, -1, -1, -1, true, true},

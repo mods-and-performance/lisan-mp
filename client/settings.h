@@ -163,6 +163,8 @@ Opt actionBtn(const char* key, const char* group, const char* label, const char*
     return o;
 }
 
+void startMoving();
+
 std::vector<Opt>& opts() {
     static std::vector<Opt> o;
     if (!o.empty()) return o;
@@ -277,6 +279,10 @@ std::vector<Opt>& opts() {
                        numbers({0.75f, 0.9f, 1, 1.1f, 1.25f, 1.5f}, percent)));
     o.push_back(toggle("debug", "HUD", "Debug overlay", "Shows network diagnostics, entity positions and world markers (F11).",
                        &g_cfg.debug, [](bool on) { if (on) g_debugShown = true; }));
+
+    o.push_back(actionBtn("move_menu", "HUD", "Menu position", "Move menu",
+                          "Slide this menu to wherever you like. It stays there next time. Triangle or M does the same.", [] { startMoving(); },
+                          [] { return std::string(); }));
 
     // ---- TAB 4: VOICE ----
     o.push_back(toggle("voice", "Voice", "Voice chat", "Turns proximity voice chat on or off.", &g_cfg.voice, [](bool on) {
@@ -461,7 +467,52 @@ std::vector<int> tabIndices(int t) {
 DWORD g_closingKey = 0;
 int g_holdFrames = 0;
 
+// Where the menu stands (menu_x, menu_y in vimp.ini: 0 left or top, 1 right or bottom), and moving it: while g_moving,
+// the arrows held down push it.
+constexpr float kMenuX = 1, kMenuY = 0.5f;
+float g_menuX = kMenuX, g_menuY = kMenuY;
+bool g_moving = false;
+bool g_push[4] = {};  // left, right, up, down held
+uint64_t g_pushAt = 0;
+
+void startMoving() {
+    g_moving = true;
+    for (bool& p : g_push) p = false;
+    g_pushAt = g_now;
+}
+void stopMoving() {
+    if (!g_moving) return;
+    g_moving = false;
+    char x[16], y[16];
+    snprintf(x, sizeof x, "%.3f", g_menuX), snprintf(y, sizeof y, "%.3f", g_menuY);
+    bool ok = setKey(iniPath(), "menu_x", x) && setKey(iniPath(), "menu_y", y);
+    fileTime(g_seen);
+    logf("settings: menu at %s %s%s", x, y, ok ? "" : " (vimp.ini cannot be written)");
+    g_status = ok ? "Menu position saved" : "Could not save the position";
+    g_statusAt = g_now;
+}
+// Which way a key pushes; -1: none.
+int pushOf(DWORD key) {
+    switch (key) {
+    case VK_LEFT: case VK_GAMEPAD_DPAD_LEFT: return 0;
+    case VK_RIGHT: case VK_GAMEPAD_DPAD_RIGHT: return 1;
+    case VK_UP: case VK_GAMEPAD_DPAD_UP: return 2;
+    case VK_DOWN: case VK_GAMEPAD_DPAD_DOWN: return 3;
+    default: return -1;
+    }
+}
+void push(uint64_t now) {
+    float dt = std::min<uint64_t>(now - g_pushAt, 100) / 1000.0f;
+    g_pushAt = now;
+    kit::MenuPlace far_ = kit::menuPlace(1, 1), near_ = kit::menuPlace(0, 0);
+    float step = kit::u(700) * dt;  // pixels: as fast up as across
+    float roomX = std::max(1.0f, far_.x - near_.x), roomY = std::max(1.0f, far_.y - near_.y);
+    g_menuX = std::clamp(g_menuX + (g_push[1] - g_push[0]) * step / roomX, 0.0f, 1.0f);
+    g_menuY = std::clamp(g_menuY + (g_push[3] - g_push[2]) * step / roomY, 0.0f, 1.0f);
+}
+
 void close(DWORD key) {
+    stopMoving();
     g_open = false;
     g_closingKey = key;
     g_voice.monitor = false;  // hearing yourself is a test: it ends with the menu
@@ -496,6 +547,10 @@ void change(int dir) {
 }
 
 void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
+    if (int p = pushOf(key); p >= 0 && g_moving) {
+        g_push[p] = !isUp;
+        return;
+    }
     if (isUp) {
         if (g_closingKey && key == g_closingKey) { g_closingKey = 0; g_holdFrames = 10; }
         return;
@@ -511,8 +566,18 @@ void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         }
         return;
     }
+    if (g_moving && (key == VK_ESCAPE || key == VK_GAMEPAD_B)) return stopMoving();
     if ((static_cast<int>(key) == g_menuKey && !wasDown) || key == VK_ESCAPE || key == VK_GAMEPAD_B) {
         close(key);
+        return;
+    }
+    if (key == 'M' || key == VK_GAMEPAD_Y) {
+        if (!wasDown) g_moving ? stopMoving() : startMoving();
+        return;
+    }
+    if (g_moving) {
+        if (key == VK_RETURN || key == VK_SPACE || key == VK_GAMEPAD_A) stopMoving();
+        else if (key == 'R' || key == VK_GAMEPAD_LEFT_SHOULDER) g_menuX = kMenuX, g_menuY = kMenuY;
         return;
     }
     if (key == 'Q' || key == VK_PRIOR || key == VK_GAMEPAD_LEFT_SHOULDER) {
@@ -538,6 +603,11 @@ void load() {
     int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
     if (fnum >= 1 && fnum <= 24) g_menuKey = VK_F1 + fnum - 1;
     else if (k.size() == 1 && std::isalnum(static_cast<unsigned char>(k[0]))) g_menuKey = std::toupper(static_cast<unsigned char>(k[0]));
+    auto place = [](const char* at, float def) {
+        std::string v = iniString(at, "");
+        return v.empty() ? def : std::clamp(static_cast<float>(std::atof(v.c_str())), 0.0f, 1.0f);
+    };
+    g_menuX = place("menu_x", kMenuX), g_menuY = place("menu_y", kMenuY);
     readAll();
     keyboardHandlerRegister(onKey);
     logf("settings: Leonida Deck menu on %s, %zu controls across %d tabs, watching %s", keyName(g_menuKey).c_str(), opts().size(),
@@ -552,15 +622,17 @@ void frame(uint64_t now) {
     watch(now);
     if (!g_open) {
         if (g_closingKey || g_holdFrames > 0) {
-            blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV);
+            blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV | VH_BLOCK_PAD_ENTER);
             // Missed the release (the window lost focus): let go once the key is up.
             if (g_closingKey && !(GetAsyncKeyState(static_cast<int>(g_closingKey)) & 0x8000) && g_closingKey < 0xC0) { g_closingKey = 0; g_holdFrames = 10; }
             if (!g_closingKey && --g_holdFrames <= 0) ui::g_menuOpen = false;
         }
         return;
     }
-    blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV);
+    blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV | VH_BLOCK_PAD_ENTER);
+    if (g_moving) push(now);
     kit::MenuView v;
+    v.px = g_menuX, v.py = g_menuY, v.moving = g_moving;
     v.keyName = keyName(g_menuKey);
     v.tab = g_tab;
     if (!g_status.empty() && now - g_statusAt < 2500) v.status = g_status;
