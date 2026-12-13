@@ -30,6 +30,15 @@ pub const ACT_POLICE_CAR: u8 = 9;
 pub const ACT_HOLD: u8 = 10;
 /// We did something to one of the crowd's people, another player's (docs/CROWD.md): u16 their entity, u8 HURT_*, u16 damage.
 pub const ACT_HURT: u8 = 11;
+/// We take one of the crowd's cars: u16 its entity, u8 CAR_*.
+pub const ACT_CAR: u8 = 12;
+/// How busy the shared streets are to be: u8 CROWD_*, u8 percent, u8 1 to say so in the chat.
+pub const ACT_CROWD: u8 = 13;
+/// Getting in (its own game holds it still); in the driver's seat (its own game gives it up).
+pub const CAR_REACH: u8 = 0;
+pub const CAR_TAKEN: u8 = 1;
+pub const CROWD_CARS: u8 = 0;
+pub const CROWD_PEOPLE: u8 = 1;
 /// A gun pointed at them, a blow, a shot.
 pub const HURT_AIM: u8 = 0;
 pub const HURT_BLOW: u8 = 1;
@@ -43,6 +52,10 @@ pub const MSG_GONE: u8 = 2;
 pub const MSG_HELD: u8 = 3;
 /// What another player did to one of our people: their id (u16), then as in ACT_HURT.
 pub const MSG_HURT: u8 = 4;
+/// Another player takes one of our cars: their id (u16), then as in ACT_CAR.
+pub const MSG_CAR: u8 = 5;
+/// How busy the streets are to be, for whoever shares theirs: u8 CROWD_*, u8 percent.
+pub const MSG_CROWD: u8 = 6;
 
 pub const HELD_FREE: u8 = 0;
 pub const HELD_HELD: u8 = 1;
@@ -321,9 +334,46 @@ pub fn read_hurt_by(b: &[u8]) -> Option<(u16, Hurt)> {
     Some((u16::from_le_bytes([b0, b1]), take_hurt(rest)?))
 }
 
+pub fn car(net: u16, what: u8) -> Vec<u8> {
+    let n = net.to_le_bytes();
+    vec![ACT_CAR, n[0], n[1], what]
+}
+
+/// The car's entity and CAR_*.
+pub fn read_car(b: &[u8]) -> Option<(u16, u8)> {
+    let &[ACT_CAR, n0, n1, what] = b else { return None };
+    (what <= CAR_TAKEN).then_some((u16::from_le_bytes([n0, n1]), what))
+}
+
+pub fn car_by(by: u16, net: u16, what: u8) -> Vec<u8> {
+    let (b, n) = (by.to_le_bytes(), net.to_le_bytes());
+    vec![MSG_CAR, b[0], b[1], n[0], n[1], what]
+}
+
+/// Who takes it, the car's entity, CAR_*.
+pub fn read_car_by(b: &[u8]) -> Option<(u16, u16, u8)> {
+    let &[MSG_CAR, b0, b1, n0, n1, what] = b else { return None };
+    (what <= CAR_TAKEN).then_some((u16::from_le_bytes([b0, b1]), u16::from_le_bytes([n0, n1]), what))
+}
+
+/// CROWD_*, percent (at most 100), whether to say it.
+pub fn read_crowd(b: &[u8]) -> Option<(u8, u8, bool)> {
+    let &[ACT_CROWD, what, percent, say] = b else { return None };
+    (what <= CROWD_PEOPLE && percent <= 100).then_some((what, percent, say != 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taking_a_car_and_the_crowd_round_trip() {
+        assert_eq!(read_car(&car(1234, CAR_TAKEN)), Some((1234, CAR_TAKEN)));
+        assert_eq!(read_car(&[ACT_CAR, 1, 2, 9]), None);
+        assert_eq!(read_car_by(&car_by(3, 1234, CAR_REACH)), Some((3, 1234, CAR_REACH)));
+        assert_eq!(read_crowd(&[ACT_CROWD, CROWD_PEOPLE, 75, 1]), Some((CROWD_PEOPLE, 75, true)));
+        assert_eq!(read_crowd(&[ACT_CROWD, CROWD_CARS, 101, 0]), None);
+    }
 
     #[test]
     fn what_was_done_to_someone_round_trips() {

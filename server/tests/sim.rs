@@ -883,3 +883,46 @@ fn a_hosts_crowd_is_seen_by_the_others() {
         assert!(w.cl[b].remotes.values().all(|r| r.kind != ENTITY_PED && r.kind != ENTITY_VEHICLE), "seed {seed}: some stayed");
     }
 }
+
+/// Taking one of the crowd's cars is told to the game it lives in, from beside it only; how busy the streets are to be
+/// reaches everyone, whoever joins later too.
+#[test]
+fn a_car_of_the_crowd_is_taken_and_the_streets_are_set() {
+    use vimp_proto::{blob, heist::*, ENTITY_VEHICLE};
+    let mut w = World::new(Conditions::bad(0.10), 14);
+    let (a, b, c) = (w.add("Ana"), w.add("Beto"), w.add("Carla"));
+    for i in [a, b, c] {
+        w.cl[i].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    }
+    w.cl[a].claim(1000, ENTITY_VEHICLE);
+    let walk = |w: &mut World| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+        w.walk(c, at(200.0));
+        if let Some(&n) = w.cl[a].mine.get(&1000) {
+            w.walk_net(a, n, at(6.0));
+        }
+    };
+    w.run(3000, walk);
+    let net = w.cl[a].mine[&1000];
+    w.cl[b].send_blob(blob::KIND_HEIST, &car(net, CAR_REACH));
+    w.cl[b].send_blob(blob::KIND_HEIST, &car(net, CAR_TAKEN));
+    w.cl[c].send_blob(blob::KIND_HEIST, &car(net, CAR_TAKEN)); // from 194 m off
+    w.cl[a].send_blob(blob::KIND_HEIST, &car(net, CAR_TAKEN)); // its own
+    w.run(1500, walk);
+    let told: Vec<_> = w.cl[a].blobs.iter().filter_map(|(_, body)| read_car_by(body)).collect();
+    let beto = w.cl[b].id.unwrap();
+    assert_eq!(told, [(beto, net, CAR_REACH), (beto, net, CAR_TAKEN)]);
+
+    w.cl[b].send_blob(blob::KIND_CHAT, b"/cars 80%");
+    w.cl[b].send_blob(blob::KIND_CHAT, b"/people lots");
+    w.run(1500, walk);
+    let set = |w: &World, i: usize| w.cl[i].blobs.iter().filter(|(_, b)| b.first() == Some(&MSG_CROWD)).map(|(_, b)| b.clone()).collect::<Vec<_>>();
+    for i in [a, b, c] {
+        assert_eq!(set(&w, i), [vec![MSG_CROWD, CROWD_CARS, 80]]);
+    }
+    let d = w.add("Dora");
+    w.cl[d].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    w.run(2500, walk);
+    assert_eq!(set(&w, d), [vec![MSG_CROWD, CROWD_CARS, 80]]);
+}

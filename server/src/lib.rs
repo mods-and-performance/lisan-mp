@@ -20,7 +20,7 @@ use std::net::SocketAddr;
 use vimp_proto::blob;
 use vimp_proto::{
     newer16, read_appearance, read_health, read_info_request, read_vehicle, Item, Moved, Msg, Pose, RelRecv, RelSend, ServerInfo, DEFAULT_RANGE, DEFAULT_TICK_HZ,
-    ENTITY_PED, ENTITY_PLAYER, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY,
+    ENTITY_PED, ENTITY_VEHICLE, ENTITY_PLAYER, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY,
     NODE_VEHICLE, RANGE_HYSTERESIS, VA_MUTED, VERSION, VF_PROXIMITY,
 };
 
@@ -30,12 +30,14 @@ pub const TIMEOUT_MS: u64 = 20_000;
 /// Entries per snapshot datagram (43 bytes each: under 1200 bytes).
 pub const PER_PACKET: usize = 27;
 /// Entities a player may claim besides its own.
-pub const MAX_CLAIMS: usize = 128;
+pub const MAX_CLAIMS: usize = 250;
 /// Chat: at most this many lines from one player in `CHAT_WINDOW_MS`.
 pub const CHAT_BURST: usize = 5;
 pub const CHAT_WINDOW_MS: u64 = 5_000;
 /// Nobody does anything to one of the crowd's people further off than this (a rifle shot).
 const HURT_M: f32 = 120.0;
+/// A car is taken from this near (it may be a moment ahead of who gets in).
+const TAKE_M: f32 = 40.0;
 /// Voice: the farthest a VF_PROXIMITY frame reaches, whatever the speaker asks (metres).
 pub const MAX_VOICE_RANGE: f32 = 100.0;
 /// Voice: frames a player may send in one second (50 is 20 ms frames; the rest is slack).
@@ -174,6 +176,8 @@ pub struct Core {
     now: u64,
     /// Robberies and the police between players.
     pub heist: heist::Heist,
+    /// How busy the shared streets were last set to be (CROWD_CARS, CROWD_PEOPLE), percent.
+    crowd: [Option<u8>; 2],
 }
 
 impl Core {
@@ -191,6 +195,7 @@ impl Core {
             script_in: Vec::new(),
             now: 0,
             heist: heist::Heist::default(),
+            crowd: [None; 2],
         }
     }
 
@@ -544,9 +549,18 @@ impl Core {
                         p.chat = true;
                         let hi = format!("Welcome to {}. T to chat.", self.cfg.name);
                         self.chat_to(id, 0, "", &hi);
+                        for (what, percent) in self.crowd.into_iter().enumerate().filter_map(|(i, c)| Some((i as u8, c?))) {
+                            self.blob_to(id, blob::KIND_HEIST, &[vimp_proto::heist::MSG_CROWD, what, percent]);
+                        }
                     }
                     blob::KIND_CHAT => self.on_chat(id, &body),
                     blob::KIND_HEIST if body.first() == Some(&vimp_proto::heist::ACT_HURT) => self.hurt(id, &body),
+                    blob::KIND_HEIST if body.first() == Some(&vimp_proto::heist::ACT_CAR) => self.take_car(id, &body),
+                    blob::KIND_HEIST if body.first() == Some(&vimp_proto::heist::ACT_CROWD) => {
+                        if let Some((what, percent, say)) = vimp_proto::heist::read_crowd(&body) {
+                            self.set_crowd(id, what, percent, say);
+                        }
+                    }
                     blob::KIND_HEIST => {
                         if let Some(w) = self.who(id) {
                             let now = self.now;
@@ -592,7 +606,7 @@ impl Core {
             self.bring(id, &name, rest);
             return;
         }
-        if self.heist_command(id, &line) {
+        if self.heist_command(id, &line) || self.crowd_command(id, &line) {
             return;
         }
         self.log.push(format!("chat: {name}: {line}"));
@@ -665,6 +679,52 @@ impl Core {
         }
         let owner = e.owner;
         self.blob_to(owner, blob::KIND_HEIST, &hurt_by(id, &h));
+    }
+
+    /// A player takes one of the crowd's cars: the game it lives in is told (it holds it, then gives it up).
+    fn take_car(&mut self, id: u16, body: &[u8]) {
+        use vimp_proto::heist::{car_by, read_car};
+        let Some((net, what)) = read_car(body) else { return };
+        let Some(e) = self.entities.get(&net).filter(|e| e.kind == ENTITY_VEHICLE && e.owner != id) else { return };
+        let (Some(a), Some((_, b))) = (self.player_pos(id), e.pose) else { return };
+        if (a[0] - b.pos[0]).hypot(a[1] - b.pos[1]) > TAKE_M {
+            return;
+        }
+        let owner = e.owner;
+        self.blob_to(owner, blob::KIND_HEIST, &car_by(id, net, what));
+    }
+
+    /// How busy the shared streets are to be (the chat's /cars and /people, or the game's menu): everyone is told,
+    /// the one who shares theirs does it. Kept for who joins later.
+    fn set_crowd(&mut self, id: u16, what: u8, percent: u8, say: bool) {
+        use vimp_proto::heist::{CROWD_CARS, MSG_CROWD};
+        self.crowd[what as usize] = Some(percent);
+        let to: Vec<u16> = self.players.iter().filter(|(_, p)| p.chat).map(|(&i, _)| i).collect();
+        let name = self.players.get(&id).map(|p| p.name.clone()).unwrap_or_default();
+        let what_is = if what == CROWD_CARS { "Traffic" } else { "People" };
+        for i in to {
+            self.blob_to(i, blob::KIND_HEIST, &[MSG_CROWD, what, percent]);
+            if say {
+                self.chat_to(i, 0, "", &format!("{what_is}: {percent}% (set by {name})."));
+            }
+        }
+    }
+
+    /// The chat's /cars and /people. Whether `line` was one.
+    fn crowd_command(&mut self, id: u16, line: &str) -> bool {
+        use vimp_proto::heist::{CROWD_CARS, CROWD_PEOPLE};
+        for (what, names) in [(CROWD_CARS, ["/cars", "/traffic"]), (CROWD_PEOPLE, ["/people", "/peds"])] {
+            let Some(rest) = command(line, &names) else { continue };
+            match rest.trim().trim_end_matches('%').parse::<u8>() {
+                Ok(n) if n <= 100 => self.set_crowd(id, what, n, true),
+                _ => {
+                    let now = self.crowd[what as usize].map_or(String::new(), |n| format!(" It is {n} now."));
+                    self.chat_to(id, 0, "", &format!("{} <0 to 100>: how many there are.{now}", names[0]));
+                }
+            }
+            return true;
+        }
+        false
     }
 
     /// /tp <name>: the player sent next to that one, wherever it is (the server knows everyone's pose; a client

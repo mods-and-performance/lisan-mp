@@ -6,9 +6,15 @@ nearest of them; everyone else keeps `players_only=1` and sees copies. Code: `cl
 | vimp.ini (the host's) | Default | |
 |---|---|---|
 | `crowd` | `0` | `host`: share ours (then `players_only` does nothing here) |
-| `crowd_cars` | 12 | cars shared at once, at most 40; each brings its driver |
-| `crowd_peds` | 15 | people on foot shared at once, at most 40 |
-| `crowd_density` | 0.5 | how busy the host's own streets are (0 to 1): what is past the limits only the host sees |
+| `crowd_traffic` | 40 | how busy the roads are, percent: how many cars the host's game puts there, and how many are shared (half that number) |
+| `crowd_people` | 40 | the same for people on foot (shared: two fifths of it) |
+| `crowd_cars` | 50 | never more cars shared at once than this; each brings who is in it |
+| `crowd_peds` | 40 | never more people on foot than this |
+
+**How busy.** Anyone can change it while playing: `/cars 60` or `/people 60` in the chat (0 to 100), or Traffic and
+People in the settings menu (F2). Everyone is told; the host's game does it and writes it into its `vimp.ini`. More come
+over the next minute; fewer as the ones there drive off. Each copy costs the others' PCs something: lower it if a
+friend's game runs badly.
 
 Only one player should be the host: two would each show the other their own traffic, on the same streets.
 
@@ -33,8 +39,18 @@ gives that copy a tuned exhaust's level besides. In `vimp.log`: `loud:`, the cop
 **Standing still** (`client/parking.h`). A copy parks on its spot, not near it, and is held there by its brakes every
 frame until its owner moves.
 
-**Not yet.** Copies' cars cannot be stolen (their doors are locked). Passengers, clothes and paint are not
-sent. The host's people are only there where the host's game has them: a player far away sees empty streets.
+**Taking a car.** Any of them can be taken, by the same button as in the story. The thief's game says when it gets in
+(ACT_CAR): the host's game holds the real car still. At the wheel: the host's game puts whoever is in it out (they run,
+or hit back) and lets go of it. The thief keeps the copy, now their own car; the host's real car shows it. When the host
+takes a shared car, the others' copy becomes the host's car the same way.
 
-**Testing.** `vimp-bot --crowd` is a host with no game (4 cars, 8 people, in circles round the first real player).
+**Looks** (`client/clothes.h`, `client/look.h`). Cars go with their paint and parts, people and players with the clothes
+they wear: read from the real one once (a player's own every 2 s, a player's car every 3 s) and put on the copies, 3
+people at a time. `same_look=0` turns it off. In `vimp.log`: `look:`.
+
+**Not yet.** The host's people are only there where the host's game has them: a player far away sees empty streets.
+
+**Testing.** With one PC, `dev=1` and `crowd_twins=1` on the host: the first 4 cars and 5 people shared get a copy beside
+them in the host's own game, made, dressed and moved as another player would see it. `vimp-bot --heist holdup`: "rosa
+steal" has the bot take one of the host's cars. `vimp-bot --crowd` is a host with no game (4 cars, 8 people, in circles round the first real player).
 In `vimp.log`: `crowd: sharing ...` (host) and `crowd: copies: ...` (the others), every 10 s.

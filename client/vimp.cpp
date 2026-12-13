@@ -23,6 +23,7 @@
 #include <map>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "natives.h"
@@ -33,6 +34,7 @@
 #include "held.h"
 #include "pedals.h"
 #include "parking.h"
+#include "look.h"
 #include "ui_kit.h"
 #include "scripts.h"
 #include "voice.h"
@@ -556,6 +558,18 @@ struct Remote {
     uint64_t revsAt = 0;
     int carDriveAct = 0, carDriveLogN = 0;
     uint64_t carDriveAt = 0, carAccelAt = 0;
+    // Its clothes or paint, as its owner sent them (clothes.h), and how far its copy is with them.
+    look::Inbox clothesIn;
+    look::Clothes clothes, clothesPut;
+    look::Dressing dressing;
+    uint32_t clothesSum = 0, outfit = 0xFFFFFFFFu;
+    Entity lookFor{};
+    look::Paint paint;
+    int paintTries = 0;
+    uint64_t paintAt = 0;
+    // One of the crowd's cars that we get into or drive off with (crowd.h).
+    uint64_t takenAt = 0, toldTaken = 0;
+    bool taken = false;
 };
 
 // Our own vehicles: one we drive (or drove) gets a network id from the server and we send its pose.
@@ -568,6 +582,8 @@ struct MyVehicle {
     uint64_t lastNear = 0;
     float prev[3] = {0, 0, 0};
     uint64_t prevT = 0;
+    uint64_t paintAt = 0;   // when its paint was last read, and what was sent
+    look::Paint paint;
     uint64_t pedalsAt = 0;  // when its pedals were last sent, and which
     std::vector<uint8_t> pedals;
 };
@@ -650,6 +666,12 @@ bool logServerTime(uint32_t& ms) {
 bool badModel(uint64_t m);
 void deletePed(Remote& rm);
 void goTo(const std::vector<uint8_t>& b);
+namespace clothes {
+bool onNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d);
+void forget(Remote& rm);
+void newSession();
+bool painted(Vehicle v, look::Paint& out);
+}  // namespace clothes
 
 // VEHICLE, WEAPON and HEALTH nodes (stage 2), for a remote or the mirror. false: not one of these.
 bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
@@ -688,7 +710,7 @@ bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
         rm.pedalsAt = nowMs();
         return true;
     }
-    return false;
+    return clothes::onNode(rm, node, d);
 }
 
 // Adds a pose taken at `t`, in time order whatever order it arrived in (proto/src/timeline.rs).
@@ -726,6 +748,8 @@ namespace people {
 void onHurt(const std::vector<uint8_t>& b);
 void scare(Ped shooter, uint64_t now);
 bool show(uint16_t id, Remote& rm, uint64_t now);
+bool orderable(Ped p);
+void robbed(uint16_t local, uint16_t by, bool drove, uint64_t now);
 bool punching(Remote& rm, uint64_t now);
 }  // namespace people
 namespace crowd {
@@ -733,6 +757,13 @@ void newSession();
 bool onMine(uint16_t local, uint16_t net);
 void drivePed(uint16_t id, Remote& rm, uint64_t now);
 void hostStep(Ped me, uint64_t now);
+void onCar(uint16_t by, uint16_t net, uint8_t what);
+int level(int what);
+void setLevel(int what, int percent);
+void askLevel(int what, int percent);
+Vehicle handed(uint16_t owner, const float at[3]);
+Vehicle carOf(uint16_t net);
+bool keptFor(uint16_t id, const Remote& rm);
 }  // namespace crowd
 
 
@@ -968,12 +999,14 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
                 g_clock.have = true;
             }
             g_sentModel = 0;  // tell this server our model
+            clothes::newSession();
             g_sentVeh = -1;
             g_sentWeapon = ~0ull;
             g_sentHealth = INT32_MIN;
             for (auto& [local, mv] : g_myVehicles) {  // and ask again for ids for our vehicles
                 mv.net = 0;
                 mv.modelSent = false;
+                mv.paint = {}, mv.paintAt = 0;
                 Item c;
                 c.kind = ITEM_CLAIM;
                 c.local = local;
@@ -1327,6 +1360,7 @@ void mapFriendsStep(uint64_t now) {
 // ---- remote peds --------------------------------------------------------------------------------
 void deletePed(Remote& rm) {
     dropBlip(rm);
+    clothes::forget(rm);
     rm.aimOrder = aimorder::State{};
     if (rm.pinnedInterior) INTERIOR::UNPIN_INTERIOR(rm.pinnedInterior), rm.pinnedInterior = 0;
     rm.floating = false;
@@ -1355,7 +1389,7 @@ Vehicle vehicleFor(uint16_t net) {
     if (f != g_remotes.end() && f->second.kind == ENTITY_VEHICLE && f->second.spawned) return f->second.ped;
     for (auto& [local, mv] : g_myVehicles)
         if (mv.net == net) return mv.veh;
-    return Vehicle{};
+    return crowd::carOf(net);
 }
 
 // CLEAR_AREA (VI: position, radius, flags), guarded: the flags are a guess.
@@ -1448,6 +1482,12 @@ bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
     if (!rm.haveInfo) return false;  // its model first
     Pose p;
     if (!poseAt(rm, renderTime(rm, now), p)) return false;
+    if (Vehicle had = crowd::handed(rm.owner, p.pos); had.valid()) {  // the very car they took (crowd.h)
+        carMade(rm, had, rm.model);
+        setState(id, rm, "made", now);
+        logf("vehicle %u (owner %u): the car they took, as it stands here", id, rm.owner);
+        return true;
+    }
     if (const char* why = spotTaken(id, p.pos)) {
         setState(id, rm, std::string("waiting: ") + why, now);
         rm.nextSpawnTry = now + 1000;
@@ -1738,6 +1778,12 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         rm.nextSpawnTry = now + 1000;
         return;
     }
+    // We get into it, or sit at its wheel: it stands still for us, then it is ours to drive (crowd.h).
+    if (rm.takenAt && now - rm.takenAt < 2000) {
+        if (!rm.taken) writePedals(rm.ped, pedals::hold(pedInSeat(rm.ped, -1).valid()), false);
+        return;
+    }
+    rm.takenAt = rm.toldTaken = 0, rm.taken = false;
     Pose p;
     if (!poseAt(rm, renderTime(rm, now), p)) return;
     Vector3 cur = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
@@ -1958,7 +2004,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             if (pr.kind == ENTITY_PLAYER && pr.spawned && pr.ped == drv) friendDrives = true;
         Ped meNow = PLAYER::PLAYER_PED_ID();
         bool weIn = vh::invoke<Entity>(0xE5D157829F6B52FEull, meNow, FALSE) == rm.ped && PED::IS_PED_IN_ANY_VEHICLE(meNow, FALSE, FALSE, FALSE);
-        int lock = rm.crowd || (g_cfg.noJack == 1 && friendDrives && !weIn) ? 2 : 1;
+        int lock = g_cfg.noJack == 1 && friendDrives && !weIn ? 2 : 1;
         // no_jack=2: the driver copy told the game not to be dragged out and to let a friend in beside it. GTA V's
         // numbers (citizenfx natives, SetPedConfigFlag.md): 26 DontDragMeOutCar, 255 AIDriverAllowFriendlyPassenger-
         // SeatEntry, 398 PlayersDontDragMeOutOfCar. Read back once each, to see they took.
@@ -4388,6 +4434,16 @@ void sendStage2(Ped me, uint64_t now) {
             w.pose(vp);
             sendMsg(w);
         }
+        // Its paint and parts, which a garage may change.
+        if (now - mv.paintAt >= 3000 && (mv.net || !connected)) {
+            mv.paintAt = now;
+            look::Paint is;
+            if (clothes::painted(mv.veh, is) && !(is == mv.paint)) {
+                mv.paint = is;
+                logf("look: our car %u: %08X %08X %08X", local, is.preset, is.first, is.second);
+                if (connected) pushNode(mv.net, look::NODE_PAINT, look::pack(is));
+            }
+        }
         // Its pedals while we drive it: for its copies' engines and wheels.
         if (inVeh && seat == -1 && mv.veh == vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE) &&
             now - mv.pedalsAt >= 100) {
@@ -4404,6 +4460,7 @@ void sendStage2(Ped me, uint64_t now) {
         }
         if (g_cfg.mirror) {
             feedMirrorVehicle(local, mv.model, vp, now);
+            if (mv.paint.known()) applyNode(g_remotes[mirrorVehNet(local)], look::NODE_PAINT, look::pack(mv.paint));
             // As late as its poses: at once, its engine was 1.5 s ahead of it (12-12).
             while (!g_mirrorPedals.empty() && g_mirrorPedals.front().at <= now) {
                 auto mr = g_remotes.find(mirrorVehNet(g_mirrorPedals.front().local));
@@ -5309,6 +5366,7 @@ void observeStep(Ped me, uint64_t now) {
 
 // ---- the script ---------------------------------------------------------------------------------
 #include "freeroam.h"
+#include "clothes.h"
 #include "crowd.h"
 #include "people.h"
 #include "population.h"
@@ -5982,6 +6040,7 @@ void tickBody() {
     mapFriendsStep(now);
     heist::step(me, now);
     people::step(me, now);
+    crowd::frame(me, now);
     pedLab(me, now);
     weaponLab(me, now);
     taskSweep(now);
@@ -6106,6 +6165,10 @@ void tickBody() {
             if (rm.kind == ENTITY_VEHICLE && rm.spawned && me.valid() && ENTITY::DOES_ENTITY_EXIST(rm.ped) &&
                 vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE) == rm.ped) {  // GET_VEHICLE_PED_IS_USING
                 logf("car %u: gone while we sit in it: it stays, ours now", it->first);
+                ENTITY::SET_ENTITY_INVINCIBLE(rm.ped, FALSE);
+                rm.spawned = false;
+                rm.ped = Ped{};
+            } else if (crowd::keptFor(it->first, rm)) {
                 rm.spawned = false;
                 rm.ped = Ped{};
             }
@@ -6164,6 +6227,7 @@ void tickBody() {
         if (!PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) calibrate(me, now);
         drawDebug(me, now);
     }
+    clothes::step(me, now);
     entsStep(me, now);
     population::loudness(me, now);
     markStep(me);

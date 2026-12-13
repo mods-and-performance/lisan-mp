@@ -69,14 +69,16 @@ Nodes:
 | 5 | HEALTH | i16 health, u8 dead | the owner, when it changes (at most 4 times a second) |
 | 6 | MOOD | u8 what one of the crowd's people does about a player (0 nothing, 1 gives up, 2 dead, 3 cowers, 4 runs, 5 fights), u16 the player | the person's owner, when it changes |
 | 7 | PEDALS | i8 steering (-127..127), u8 throttle, u8 brake, u8 handbrake (0..255), u8 1 when the throttle is backwards, u8 revs (0: not told, else 1 idle .. 255 the red line; older clients send no such byte) | a vehicle's driver, when they change (at most 10 times a second) and once a second besides |
+| 8 | PAINT | u32 the game's number for a car's variant, paint and parts, u32 first colour's part, u32 second's (0: not known) | a car's owner, once, and when it changes |
+| 9, 10, 11 | CLOTHES | u8 nodes used (1 to 3), u8 pieces in all (at most 72), u32 their sum (`client/look.h`), then up to 24 pieces: u32 item, u32 variant | a person's owner, once; a player, when they change |
 
 Event data: JUMP none; ENTER_VEHICLE u16 vehicle net, i8 seat; LEAVE_VEHICLE u16 vehicle net;
 SHOOT f32 x, y, z (where the shot went: it is shown, nothing is hit).
 
 Vehicles: the player who drives a vehicle of its own game CLAIMs it, sends its APPEARANCE (model) and
 its MOVE while it keeps it (near it), and GONE when it leaves it behind. A passenger of someone
-else's vehicle only says so in its VEHICLE node. The owner stays the owner: there is no handing over
-yet.
+else's vehicle only says so in its VEHICLE node. The owner stays the owner, but for the crowd's cars: those change
+hands by one GONE and another CLAIM, see ACT_CAR in `proto/src/heist.rs` and [CROWD.md](CROWD.md).
 
 Blobs (`proto/src/blob.rs`) carry what does not fit in one item: resource files and script events.
 The lane is in order, so the receiver appends pieces until one has `more` 0. Strings inside a blob are a

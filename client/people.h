@@ -182,6 +182,12 @@ void onHurt(const std::vector<uint8_t>& b) {
         return;
     }
 }
+// Their car was taken (crowd.h): the driver takes it as a blow, the others run.
+void robbed(uint16_t local, uint16_t by, bool drove, uint64_t now) {
+    Track& t = g_tracks[local];
+    t.by = by;
+    mood::happened(t.react, drove ? mood::wants(mood::BLOW, local, held::FREE) : held::FLEES, now);
+}
 void hostMoods(uint64_t now) {
     static uint64_t next = 0;
     if (now < next) return;
@@ -205,7 +211,7 @@ void hostMoods(uint64_t now) {
         if (is == t.said && (is != held::FIGHTS || about == t.saidBy)) continue;
         if (now - t.saidAt < 500) continue;
         t.said = is, t.saidBy = about, t.saidAt = now;
-        pushNode(m.net, NODE_MOOD, {is, static_cast<uint8_t>(about), static_cast<uint8_t>(about >> 8)});
+        crowd::tell(m, NODE_MOOD, {is, static_cast<uint8_t>(about), static_cast<uint8_t>(about >> 8)});
         static int said = 0;
         if (said++ < 80) logf("people: our person %u %s (about player %u), told", local, name(is), about);
     }

@@ -7,8 +7,9 @@
 // has as a mission entity (clerks, a story's people, our copies, cars players took) is left out, and so are people
 // indoors. crowd_cars (12) and crowd_peds (15, on foot) are the most shared at once; drivers come with their cars.
 // Others: the copies are made by a script of their own (spawnerMain). Making one holds the script that asks for up
-// to a second, and the main one must go on sending our pose and moving the others. Copies cannot be hurt and their
-// doors are locked (their owner's game drives them).
+// to a second, and the main one must go on sending our pose and moving the others. Copies cannot be hurt.
+// Taking one of those cars (ACT_CAR): getting in, its own game holds it still; in the driver's seat, its own game puts
+// whoever is in it out, gives it up, and shows its car as the thief's from then on. The copy is the thief's own car.
 #pragma once
 
 namespace crowd {
@@ -22,7 +23,13 @@ struct Mine {
     uint16_t net = 0;
     uint64_t model = 0;
     bool told = false;
-    uint16_t car = 0;       // a driver: our number of its car
+    uint16_t car = 0;       // someone in a car: our number of it, and their seat
+    int seat = -1;
+    uint64_t lookAt = 0;    // when to read its clothes or paint (0: sent); how often that failed
+    int lookFails = 0;
+    uint64_t sentAt = 0;    // its pose
+    uint64_t heldUntil = 0; // a car: someone gets in
+    uint16_t twin = 0;      // crowd_twins: its copy here
     int32_t sentCar = -1;   // the VEHICLE node last sent (its car's net)
     float prev[3] = {};
     uint64_t prevT = 0;
@@ -35,12 +42,58 @@ std::map<uint16_t, Mine> g_mine;
 uint16_t g_next = kFirstLocal;
 uint64_t g_lookAt = 0, g_sayAt = 0;
 int g_seenPeds = 0, g_seenCars = 0;  // the last look: fit to share, before the limits
+int g_looks = 0, g_noLooks = 0;      // clothes and paint read, and not
+
+// How busy the streets are: percent, for cars and for people (proto/src/heist.rs CROWD_*). It is both how many the
+// game puts there and how many are shared, so both see about the same. The chat's /cars and /people, the menu, or
+// crowd_traffic and crowd_people in vimp.ini.
+const char* const kLevelKeys[2] = {"crowd_traffic", "crowd_people"};
+int g_level[2] = {-1, -1};
+bool g_levelsTold = false;
+int level(int what) {
+    int& l = g_level[what & 1];
+    if (l < 0) l = std::clamp(std::atoi(iniString(kLevelKeys[what & 1], "40").c_str()), 0, 100);
+    return l;
+}
 
 bool hosting() {
     static const bool on = iniString("crowd", "0") == "host";
     return on;
 }
 int limitOf(const char* key, const char* def, int top) { return std::clamp(std::atoi(iniString(key, def).c_str()), 0, top); }
+void setLevel(int what, int percent) {
+    if (what < 0 || what > 1 || percent < 0 || percent > 100 || percent == level(what)) return;
+    g_level[what] = percent;
+    if (!hosting()) return;
+    logf("crowd: %s %d%%", what ? "people" : "traffic", percent);
+    settings::setKey(settings::iniPath(), kLevelKeys[what], std::to_string(percent));
+}
+// From the menu: through the server, so every game knows it and the one that shares its streets does it.
+void askLevel(int what, int percent) {
+    if (g_myId >= 0) sendBlob(11, {heist::ACT_CROWD, static_cast<uint8_t>(what), static_cast<uint8_t>(percent), 1});
+    else setLevel(what, percent);
+}
+
+// crowd_twins=1 (a test with one PC): the first few shared ones get a copy here too, beside them, as another player
+// would see it. Their numbers start here, where the server's never get.
+constexpr uint16_t kTwins = 0xE000;
+bool isTwin(uint16_t id) { return id >= kTwins && id < 0xFF00; }
+void toTwin(const Mine& m, Item it) {
+    if (!m.twin) return;
+    it.net = m.twin;
+    onItem(it, nowMs());
+}
+void tell(const Mine& m, uint8_t node, const std::vector<uint8_t>& d) {
+    pushNode(m.net, node, d);
+    if (!m.twin) return;
+    Item it;
+    it.kind = ITEM_NODE, it.node = node, it.data = d;
+    if (node == NODE_VEHICLE) {
+        auto car = g_mine.find(m.car);
+        it.data = vehicleData(car != g_mine.end() ? car->second.twin : 0, m.seat);
+    }
+    toTwin(m, it);
+}
 
 // GET_PED_NEARBY_VEHICLES, read as guardedNearbyPeds reads the people (an array object in the out cell). Not proven in
 // this build: 0 or -1 here still leaves the cars of the drivers nearby.
@@ -68,12 +121,13 @@ void letGo(std::map<uint16_t, Mine>::iterator& it) {
         g.kind = ITEM_GONE;
         g.net = it->second.net;
         g_relSend.push(g);
+        toTwin(it->second, g);
     }
     it = g_mine.erase(it);
 }
 
 // The server welcomed us anew: it has none of these any more.
-void newSession() { g_mine.clear(); }
+void newSession() { g_mine.clear(), g_levelsTold = false; }
 
 // The server's answer to a CLAIM of ours. false: not one of these.
 bool onMine(uint16_t local, uint16_t net) {
@@ -94,6 +148,12 @@ float toPlayers(const Vector3& at, const std::vector<Vector3>& players) {
     float best = 1e9f;
     for (auto& p : players) best = std::min(best, std::hypot(at.x - p.x, at.y - p.y));
     return best;
+}
+
+uint16_t localOf(Entity e) {
+    for (auto& [l, m] : g_mine)
+        if (m.e == e) return l;
+    return 0;
 }
 
 bool ofAPlayer(Entity e, Ped me) {
@@ -118,18 +178,14 @@ bool fit(Entity e, uint8_t kind, Ped me) {
     }
     for (int s = -1; s < 4; ++s) {
         Entity in = pedInSeat(e, s);
-        if (in.valid() && ofAPlayer(in, me)) return ++g_why.ours, false;
+        // Another player's copy in a car we share: they ride in it, or are about to take it.
+        if (in.valid() && (in == me || (ofAPlayer(in, me) && !localOf(e)))) return ++g_why.ours, false;
     }
     return true;
 }
 
-uint16_t localOf(Entity e) {
-    for (auto& [l, m] : g_mine)
-        if (m.e == e) return l;
-    return 0;
-}
-
-uint16_t share(Entity e, uint8_t kind, float dist, uint16_t car) {
+uint16_t share(Entity e, uint8_t kind, float dist, uint16_t car, int seat = -1) {
+    if (g_mine.size() >= 220) return 0;  // the server takes 250 of one player's
     uint64_t model = modelOf(e);
     if (!model) model = modelKeyOf(e);
     if (!model) return 0;
@@ -137,7 +193,8 @@ uint16_t share(Entity e, uint8_t kind, float dist, uint16_t car) {
     g_next = g_next >= 60000 ? kFirstLocal : static_cast<uint16_t>(g_next + 1);
     Mine& m = g_mine[local];
     m = Mine{};
-    m.e = e, m.kind = kind, m.model = model, m.dist = dist, m.car = car;
+    m.e = e, m.kind = kind, m.model = model, m.dist = dist, m.car = car, m.seat = seat;
+    m.lookAt = nowMs() + 800;
     Item c;
     c.kind = ITEM_CLAIM;
     c.local = local;
@@ -147,7 +204,8 @@ uint16_t share(Entity e, uint8_t kind, float dist, uint16_t car) {
 }
 
 void look(Ped me, uint64_t now) {
-    static const int maxCars = limitOf("crowd_cars", "12", 40), maxPeds = limitOf("crowd_peds", "15", 40);
+    static const int mostCars = limitOf("crowd_cars", "50", 50), mostPeds = limitOf("crowd_peds", "40", 40);
+    const int maxCars = std::min(mostCars, (level(0) + 1) / 2), maxPeds = std::min(mostPeds, (level(1) * 2 + 4) / 5);
     g_why = Why{};
     std::vector<Ped> centers{me};
     for (auto& [id, rm] : g_remotes)
@@ -212,7 +270,11 @@ void look(Ped me, uint64_t now) {
             if (keep && m.kind == ENTITY_PED) {
                 bool in = PED::IS_PED_IN_ANY_VEHICLE(m.e, FALSE, FALSE, FALSE);
                 auto car = g_mine.find(m.car);
-                keep = m.car ? in && car != g_mine.end() && pedInSeat(car->second.e, -1) == m.e : !in;
+                if (m.car && !in) {  // got out: on foot from here
+                    m.car = 0, m.sentCar = 0, m.seat = -1;
+                    if (m.net) tell(m, NODE_VEHICLE, vehicleData(0, 0));
+                }
+                keep = m.car ? car != g_mine.end() && pedInSeat(car->second.e, m.seat) == m.e : !in;
             }
             if (!keep) { letGo(it); continue; }
             if (m.kind == ENTITY_VEHICLE) ++nCars;
@@ -247,6 +309,10 @@ void look(Ped me, uint64_t now) {
             ++nCars;
         }
         if (c.driver.valid() && !localOf(c.driver)) share(c.driver, ENTITY_PED, c.d, local);
+        for (int s = 0; s < 3; ++s) {
+            Entity in = pedInSeat(c.e, s);
+            if (in.valid() && !ofAPlayer(in, me) && !localOf(in) && fit(in, ENTITY_PED, me)) share(in, ENTITY_PED, c.d, local, s);
+        }
     }
     roomMade = false;
     for (auto& p : peds) {
@@ -264,9 +330,9 @@ void look(Ped me, uint64_t now) {
         for (auto& p : peds) within += p.d <= kTakeM;
         for (auto& c : cars) withinCars += c.d <= kTakeM;
         logf("crowd: sharing %d cars and %d people on foot (%zu entities) of %d and %d within %.0f m; the game listed %d cars, %d people; "
-             "left out: %d dead, %d players', %d the story's, %d indoors, %d in the air; this look took %llu ms",
+             "left out: %d dead, %d players', %d the story's, %d indoors, %d in the air; looks read %d, not %d; this look took %llu ms",
              nCars, nPeds, g_mine.size(), withinCars, within, kTakeM, rawCars, rawPeds, g_why.dead, g_why.ours, g_why.mission,
-             g_why.indoors, g_why.air, (unsigned long long)(nowMs() - now));
+             g_why.indoors, g_why.air, g_looks, g_noLooks, (unsigned long long)(nowMs() - now));
     }
 }
 
@@ -274,6 +340,10 @@ void look(Ped me, uint64_t now) {
 void hostStep(Ped me, uint64_t now) {
     if (!hosting() || !me.valid()) return;
     if (g_myId < 0) return;
+    if (!g_levelsTold) {
+        g_levelsTold = true;
+        for (int what : {0, 1}) sendBlob(11, {heist::ACT_CROWD, static_cast<uint8_t>(what), static_cast<uint8_t>(level(what)), 0});
+    }
     bool others = false;
     for (auto& [id, rm] : g_remotes) others = others || (rm.kind == ENTITY_PLAYER && id != kMirrorId && !rm.left);
     if (!others) {
@@ -284,6 +354,30 @@ void hostStep(Ped me, uint64_t now) {
         g_lookAt = now;
         look(me, now);
     }
+    static const bool twins = g_cfg.dev && iniString("crowd_twins", "0") == "1";
+    if (twins) {
+        int cars = 0, feet = 0;
+        for (auto& [local, m] : g_mine)
+            if (m.twin && m.kind == ENTITY_VEHICLE) ++cars;
+            else if (m.twin && !m.car) ++feet;
+        for (auto& [local, m] : g_mine) {
+            if (m.twin || !m.net) continue;
+            if (m.car) {
+                auto car = g_mine.find(m.car);
+                if (car == g_mine.end() || !car->second.twin) continue;
+            } else if (m.kind == ENTITY_VEHICLE ? cars++ >= 4 : feet++ >= 5) {
+                continue;
+            }
+            m.twin = static_cast<uint16_t>(kTwins | (local & 0xFFF));
+            m.told = false, m.sentAt = 0;  // all of it again, for the twin
+            if (m.car) m.sentCar = -1;
+            if (!m.lookAt) m.lookAt = now, m.lookFails = 0;
+            Item it;
+            it.kind = ITEM_ENTITY, it.entityKind = m.kind, it.owner = 0xFFFE;
+            toTwin(m, it);
+        }
+    }
+    bool looked = false;  // one a tick: reading clothes costs the game a little
     for (auto& [local, m] : g_mine) {
         if (!m.net || !ENTITY::DOES_ENTITY_EXIST(m.e)) continue;
         if (!m.told || (m.kind == ENTITY_VEHICLE && m.ride.news())) {
@@ -291,14 +385,27 @@ void hostStep(Ped me, uint64_t now) {
             std::memcpy(d.data(), &m.model, 8);
             d[8] = 1;  // APPEARANCE's second word: 1, the crowd's
             m.ride.put(d);
-            pushNode(m.net, NODE_APPEARANCE, d);
+            tell(m, NODE_APPEARANCE, d);
             m.told = true;
+        }
+        if (m.lookAt && now >= m.lookAt && !looked) {
+            looked = true;
+            look::Paint paint;
+            look::Clothes worn;
+            bool ok = m.kind == ENTITY_VEHICLE ? clothes::painted(m.e, paint) : clothes::worn(m.e, worn);
+            if (ok && m.kind == ENTITY_VEHICLE) tell(m, look::NODE_PAINT, look::pack(paint));
+            else if (ok) {
+                auto nodes = look::pack(worn);
+                for (size_t i = 0; i < nodes.size(); ++i) tell(m, static_cast<uint8_t>(look::NODE_CLOTHES + i), nodes[i]);
+            }
+            (ok ? g_looks : g_noLooks)++;
+            m.lookAt = ok || ++m.lookFails >= 10 ? 0 : now + 2000;  // far off they have no clothes yet
         }
         if (m.car) {
             auto car = g_mine.find(m.car);
             int32_t net = car != g_mine.end() ? car->second.net : 0;
             if (net && net != m.sentCar) {
-                pushNode(m.net, NODE_VEHICLE, vehicleData(static_cast<uint16_t>(net), -1));
+                tell(m, NODE_VEHICLE, vehicleData(static_cast<uint16_t>(net), m.seat));
                 m.sentCar = net;
             }
         }
@@ -321,6 +428,20 @@ void hostStep(Ped me, uint64_t now) {
             p.flags |= kCarOnGround;
         std::memcpy(m.prev, p.pos, sizeof m.prev);
         m.prevT = now;
+        // Parked or standing: once a second will do. In a car: the car's poses are what counts.
+        bool still = std::fabs(p.vel[0]) + std::fabs(p.vel[1]) + std::fabs(p.vel[2]) < 0.05f;
+        if (now - m.sentAt < (still ? 1000u : m.car ? 200u : 0u)) continue;
+        m.sentAt = now;
+        if (m.twin) {
+            auto t = g_remotes.find(m.twin);
+            if (t != g_remotes.end()) {
+                Pose q = p;
+                float aside = m.kind == ENTITY_VEHICLE || m.car ? 3.5f : 1.3f;
+                q.pos[0] += std::cos(p.heading) * aside, q.pos[1] += std::sin(p.heading) * aside;
+                pushSample(t->second, g_clock.serverNow(now), q, 40);
+                t->second.lastSeen = now;
+            }
+        }
         Writer w(MOVE);
         w.put<uint16_t>(m.net);
         w.put<uint32_t>(++g_seq);
@@ -330,16 +451,138 @@ void hostStep(Ped me, uint64_t now) {
     }
 }
 
-// The host's game keeps its people and traffic, thinned by crowd_density (0.5): what is past the limits, only the host
-// sees. From population::step, in place of players_only's clearing.
+// The host's game keeps its people and traffic, as many as the levels say. From population::step, in place of
+// players_only's clearing.
 void density() {
-    static const float k = std::clamp(static_cast<float>(std::atof(iniString("crowd_density", "0.5").c_str())), 0.0f, 1.0f);
-    if (k >= 1.0f) return;
-    PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME(k);
-    PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME(k);
-    VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(k);
-    VEHICLE::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(k);
-    VEHICLE::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(k);
+    float cars = level(0) / 100.0f, people = level(1) / 100.0f;
+    if (people < 1.0f) {
+        PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME(people);
+        PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME(people);
+    }
+    if (cars < 1.0f) {
+        VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(cars);
+        VEHICLE::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(cars);
+        VEHICLE::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(cars);
+    }
+}
+
+// ---- a car changes hands ------------------------------------------------------------------------------------------
+// Cars that stay in this game while another player's claim for them is on its way: shown as theirs from then on.
+struct Handed { uint16_t to, net; Vehicle v; uint64_t until; };
+std::vector<Handed> g_handed;
+
+void hand(uint16_t to, uint16_t net, Vehicle v, uint64_t ms) {
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(v, TRUE, TRUE);
+    g_handed.push_back({to, net, v, nowMs() + ms});
+}
+// The car kept for player `owner`'s new car at `at`, if there is one.
+Vehicle handed(uint16_t owner, const float at[3]) {
+    for (auto it = g_handed.begin(); it != g_handed.end(); ++it) {
+        if (it->to != owner || !ENTITY::DOES_ENTITY_EXIST(it->v)) continue;
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(it->v, FALSE);
+        if (std::hypot(c.x - at[0], c.y - at[1]) > 40.0f) continue;
+        Vehicle v = it->v;
+        g_handed.erase(it);
+        return v;
+    }
+    return Vehicle{};
+}
+// One of our shared cars (or one being handed over) by its entity number: a player who rides in it sits in the real one.
+Vehicle carOf(uint16_t net) {
+    for (auto& [l, m] : g_mine)
+        if (m.net == net && m.kind == ENTITY_VEHICLE) return m.e;
+    for (auto& h : g_handed)
+        if (h.net == net) return h.v;
+    return Vehicle{};
+}
+// A copy of a car whose owner no longer shares it, with that player at its door: they took it themselves.
+bool keptFor(uint16_t id, const Remote& rm) {
+    if (!rm.crowd || rm.kind != ENTITY_VEHICLE || !rm.spawned || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) return false;
+    auto o = g_remotes.find(rm.owner);
+    if (o == g_remotes.end() || o->second.kind != ENTITY_PLAYER || !o->second.spawned) return false;
+    Vector3 a = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), b = ENTITY::GET_ENTITY_COORDS(o->second.ped, FALSE);
+    if (std::hypot(a.x - b.x, a.y - b.y) > 6.0f) return false;
+    hand(rm.owner, id, rm.ped, 5000);
+    return true;
+}
+
+// Out of the car, at once, to the side of their seat.
+void putOut(Entity who, Vehicle car, int seat) {
+    if (people::orderable(who)) clothes::safe([&] { return TASK::CLEAR_PED_TASKS_IMMEDIATELY(who, FALSE, FALSE), 0; }, 0);
+    Vector3 c = ENTITY::GET_ENTITY_COORDS(car, FALSE);
+    float h = ENTITY::GET_ENTITY_HEADING(car), side = seat == -1 || seat == 1 ? -2.0f : 2.0f, back = seat > 0 ? -1.0f : 0.3f;
+    ENTITY::SET_ENTITY_COORDS(who, vec(c.x + std::cos(h) * side - std::sin(h) * back, c.y + std::sin(h) * side + std::cos(h) * back, c.z), FALSE, FALSE,
+                              FALSE, FALSE, -1.0f);
+}
+// MSG_CAR: player `by` gets into our car `net` (heist::CAR_REACH) or sits at its wheel (CAR_TAKEN).
+void onCar(uint16_t by, uint16_t net, uint8_t what) {
+    uint64_t now = nowMs();
+    auto car = std::find_if(g_mine.begin(), g_mine.end(), [&](auto& x) { return x.second.net == net && x.second.kind == ENTITY_VEHICLE; });
+    if (car == g_mine.end() || !ENTITY::DOES_ENTITY_EXIST(car->second.e)) return;
+    if (what == heist::CAR_REACH) {
+        if (car->second.heldUntil < now) logf("crowd: player %u gets into our car %u: held still", by, net);
+        car->second.heldUntil = now + 4000;
+        return;
+    }
+    uint16_t local = car->first;
+    Vehicle v = car->second.e;
+    int out = 0;
+    for (auto& [l, m] : g_mine) {
+        if (m.car != local || !ENTITY::DOES_ENTITY_EXIST(m.e)) continue;
+        putOut(m.e, v, m.seat);
+        bool drove = m.seat == -1;
+        m.car = 0, m.seat = -1, m.sentCar = 0;
+        tell(m, NODE_VEHICLE, vehicleData(0, 0));
+        people::robbed(l, by, drove, now);
+        ++out;
+    }
+    logf("crowd: player %u takes our car %u: %d put out, the car is theirs", by, net, out);
+    hand(by, net, v, by == g_myId ? 1 : 15000);
+    letGo(car);
+}
+
+// Every frame: the cars held still, the ones nobody claimed, and whether we are taking one ourselves.
+void frame(Ped me, uint64_t now) {
+    for (auto& [l, m] : g_mine)
+        if (m.kind == ENTITY_VEHICLE && now < m.heldUntil && ENTITY::DOES_ENTITY_EXIST(m.e)) writePedals(m.e, pedals::hold(pedInSeat(m.e, -1).valid()), false);
+    for (auto it = g_handed.begin(); it != g_handed.end();) {
+        if (now < it->until) { ++it; continue; }
+        if (ENTITY::DOES_ENTITY_EXIST(it->v) && !(me.valid() && vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE) == it->v)) {
+            Remote gone;
+            gone.kind = ENTITY_VEHICLE, gone.ped = it->v, gone.spawned = true;
+            deletePed(gone);
+        }
+        it = g_handed.erase(it);
+    }
+    if (!me.valid() || g_myId < 0) return;
+    bool in = PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
+    Entity v;
+    if (in) {
+        v = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING
+        if (!v.valid() || !(pedInSeat(v, -1) == me)) return;
+    } else {
+        if (!PED::IS_PED_GETTING_INTO_A_VEHICLE(me) && !PED::IS_PED_JACKING(me)) return;
+        v = clothes::safe([&] { return PED::GET_VEHICLE_PED_IS_ENTERING(me, FALSE); }, Entity{});
+        if (!v.valid() || PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me) > -1) return;
+    }
+    for (auto& [id, rm] : g_remotes) {
+        if (!rm.crowd || rm.kind != ENTITY_VEHICLE || !rm.spawned || !(rm.ped == v)) continue;
+        rm.takenAt = now;
+        if (in && !rm.taken) {
+            rm.taken = true, rm.toldTaken = 0;
+            ENTITY::SET_ENTITY_INVINCIBLE(v, FALSE);
+            logf("crowd: we sit at the wheel of car %u: ours from here", id);
+        }
+        if (now - rm.toldTaken < (in ? 700u : 1500u)) return;
+        if (!in && !rm.toldTaken) logf("crowd: we get into car %u", id);
+        rm.toldTaken = now;
+        uint8_t what = in ? heist::CAR_TAKEN : heist::CAR_REACH;
+        if (!isTwin(id)) return sendBlob(11, {heist::ACT_CAR, static_cast<uint8_t>(id), static_cast<uint8_t>(id >> 8), what});
+        for (auto& [l, m] : g_mine)
+            if (m.twin == id) return onCar(static_cast<uint16_t>(g_myId), m.net, what);
+        rm.left = in;  // the one it is a copy of has gone
+        return;
+    }
 }
 
 // ---- the others: copies ---------------------------------------------------------------------------------------------

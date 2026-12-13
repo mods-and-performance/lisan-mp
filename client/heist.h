@@ -9,7 +9,8 @@
 
 namespace heist {
 
-enum : uint8_t { ACT_HELLO, ACT_HELP = 2, ACT_COP, ACT_QUIT, ACT_INSIDE, ACT_THREATEN, ACT_TAKE, ACT_WANTED, ACT_POLICE_CAR, ACT_HOLD, ACT_HURT };
+enum : uint8_t { ACT_HELLO, ACT_HELP = 2, ACT_COP, ACT_QUIT, ACT_INSIDE, ACT_THREATEN, ACT_TAKE, ACT_WANTED, ACT_POLICE_CAR, ACT_HOLD, ACT_HURT, ACT_CAR, ACT_CROWD };
+enum : uint8_t { CAR_REACH, CAR_TAKEN };
 enum : uint8_t { ROLE_CIV, ROLE_ROBBER, ROLE_COP };
 enum : uint8_t { PHASE_NONE, PHASE_ROBBING, PHASE_GETAWAY };
 enum : uint8_t { VF_SAFE = 1, VF_OFFER = 2, VF_CUFFED = 4, VF_PLACE = 8, VF_HEAT = 16 };
@@ -138,6 +139,8 @@ void onBlob(const std::vector<uint8_t>& b) {
     if (!b.empty() && b[0] == 2) { onGone(b); return; }
     if (!b.empty() && b[0] == 3) { onHeld(b); return; }
     if (!b.empty() && b[0] == 4) { people::onHurt(b); return; }
+    if (b.size() == 6 && b[0] == 5) { crowd::onCar(static_cast<uint16_t>(b[1] | b[2] << 8), static_cast<uint16_t>(b[3] | b[4] << 8), b[5]); return; }
+    if (b.size() == 3 && b[0] == 6) { crowd::setLevel(b[1], b[2]); return; }
     if (b.size() < 41 || b[0] != 0) return;
     View v;
     v.role = b[1]; v.phase = b[2]; v.flags = b[3]; v.progress = b[4]; v.crew = b[5]; v.cops = b[6];
