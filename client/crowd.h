@@ -1,9 +1,11 @@
-// The same people and traffic for everyone (docs/CROWD.md). One game is the host (crowd=host in its vimp.ini): the
-// nearest of its own people and cars are claimed as entities of its own (ENTITY_PED, ENTITY_VEHICLE) and their poses
-// sent, as a player's car is. The other games keep their own population off (players_only=1) and show copies.
+// The same people and traffic for everyone (docs/CROWD.md). A game only fills the streets around its own player, so
+// the server says whose game runs them where (server/src/streets.rs): players apart each run their own; together, one
+// does (the one with crowd=host first) and the others keep theirs off. Every game shares what it has of its own near
+// any player, claimed as entities (ENTITY_PED, ENTITY_VEHICLE) with their poses, as a player's car is, so whoever
+// meets sees the same: the cars one came with stay a while, shared, and drive off.
 //
 // Included inside vimp.cpp's namespace, before population.h.
-// Host: only while another player is here. Every 500 ms the people and cars near any player are listed; what the game
+// Sharing: only while another player is here. Every 500 ms the people and cars near any player are listed; what the game
 // has as a mission entity (clerks, a story's people, our copies, cars players took) is left out, and so are people
 // indoors. crowd_cars (12) and crowd_peds (15, on foot) are the most shared at once; drivers come with their cars.
 // Others: the copies are made by a script of their own (spawnerMain). Making one holds the script that asks for up
@@ -60,6 +62,25 @@ int level(int what) {
 bool hosting() {
     static const bool on = iniString("crowd", "0") == "host";
     return on;
+}
+// Whether this game's own people and traffic are on. A server that does not say (an older one): the host's only.
+bool g_run = false;
+uint64_t g_stoppedAt = 0;             // when they went off here (0: they never were on)
+constexpr uint64_t kLeaveMs = 45000;  // what was here then may drive off before the rest is cleared
+bool canRun() {
+    static const bool off = iniString("crowd", "0") == "off";
+    return hosting() || (!off && g_cfg.playersOnly && !freeroam::g.on);
+}
+bool running() { return canRun() && g_run; }
+// After a WELCOME: ask the server to say (MSG_STREETS). Until it does, as an older one.
+void askStreets() {
+    g_run = hosting(), g_stoppedAt = 0;
+    if (canRun()) sendBlob(11, {heist::ACT_STREETS, static_cast<uint8_t>(hosting() ? 1 : 0)});
+}
+void onStreets(bool own) {
+    if (own != g_run) g_stoppedAt = own ? 0 : nowMs();
+    g_run = own;
+    logf("crowd: the streets around us are %s", own ? "our own game's" : "another player's: ours go off");
 }
 int limitOf(const char* key, const char* def, int top) { return std::clamp(std::atoi(iniString(key, def).c_str()), 0, top); }
 void setLevel(int what, int percent) {
@@ -339,9 +360,9 @@ void look(Ped me, uint64_t now) {
 
 // Every tick of ours (20 a second), from sendStage2's place: the host's side.
 void hostStep(Ped me, uint64_t now) {
-    if (!hosting() || !me.valid()) return;
+    if (!canRun() || !me.valid()) return;
     if (g_myId < 0) return;
-    if (!g_levelsTold) {
+    if (hosting() && !g_levelsTold) {
         g_levelsTold = true;
         sendBlob(11, {heist::ACT_CROWD, 0, static_cast<uint8_t>(level(0)), 0});
     }
@@ -454,7 +475,7 @@ void hostStep(Ped me, uint64_t now) {
     }
 }
 
-// The host's game keeps its people and traffic, as many as the levels say. From population::step, in place of
+// The game that runs the streets keeps its people and traffic, as many as the levels say. From population::step, in place of
 // players_only's clearing.
 void density() {
     float cars = level(0) / 100.0f, people = level(1) / 100.0f;
@@ -663,6 +684,23 @@ void drivePed(uint16_t id, Remote& rm, uint64_t now) {
     if (o.setVel) ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(o.vel[0], o.vel[1], o.vel[2]));
 }
 
+// Copies further off than this are not made, and past kHideM they go: another player's streets, far down the road, cost
+// as much as ours.
+constexpr float kShowM = 180.f, kHideM = 230.f;
+void hideFar(Ped me, uint64_t now) {
+    static uint64_t next = 0;
+    if (now < next || !me.valid()) return;
+    next = now + 500;
+    Vector3 mine = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    for (auto& [id, rm] : g_remotes) {
+        if (!rm.crowd || !rm.spawned || rm.left || rm.taken || isTwin(id) || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
+        Vector3 at = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+        if (std::hypot(at.x - mine.x, at.y - mine.y) < kHideM) continue;
+        deletePed(rm);
+        rm.nextSpawnTry = now + 1000;
+    }
+}
+
 // The next copy to make: the nearest to us; a driver only once its car is here.
 uint16_t nextToMake(Ped me, uint64_t now, Pose& at) {
     Vector3 mine = ENTITY::GET_ENTITY_COORDS(me, FALSE);
@@ -674,6 +712,7 @@ uint16_t nextToMake(Ped me, uint64_t now, Pose& at) {
         if (!poseAt(rm, renderTime(rm, now), p)) continue;
         if (rm.kind == ENTITY_PED && (p.flags & F_VEHICLE) && !vehicleFor(rm.vehNet).valid()) continue;
         float d = std::hypot(p.pos[0] - mine.x, p.pos[1] - mine.y);
+        if (d > kShowM) continue;
         // A car put down on top of us would throw us about.
         if (rm.kind == ENTITY_VEHICLE && d < 4.0f) continue;
         if (d < bestD) bestD = d, best = id, at = p;

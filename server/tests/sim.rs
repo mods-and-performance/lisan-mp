@@ -926,3 +926,28 @@ fn a_car_of_the_crowd_is_taken_and_the_streets_are_set() {
     w.run(2500, walk);
     assert_eq!(set(&w, d), [vec![MSG_CROWD, CROWD_CARS, 80]]);
 }
+
+/// Two players apart each run their own streets; as one comes to the other, the one with crowd=host runs them for both,
+/// and gives them back as they part or leave. Who never asked is told nothing.
+#[test]
+fn streets_are_one_games_where_players_meet() {
+    use vimp_proto::{blob, heist::*};
+    for seed in 1..=3 {
+        let mut w = World::new(Conditions::bad(0.20), seed);
+        let (friend, host, old) = (w.add("Friend"), w.add("Host"), w.add("Old"));
+        w.cl[friend].send_blob(blob::KIND_HEIST, &[ACT_STREETS, 0]);
+        w.cl[host].send_blob(blob::KIND_HEIST, &[ACT_STREETS, 1]);
+        let told = |w: &World, i: usize| w.cl[i].blobs.iter().filter(|(_, b)| b.first() == Some(&MSG_STREETS)).map(|(_, b)| b[1]).collect::<Vec<_>>();
+        for (x, own) in [(1000.0, vec![1]), (60.0, vec![1, 0]), (140.0, vec![1, 0]), (400.0, vec![1, 0, 1]), (20.0, vec![1, 0, 1, 0])] {
+            w.run(3000, |w| { w.walk(friend, at(x)); w.walk(host, at(0.0)); w.walk(old, at(1.0)); });
+            assert_eq!(told(&w, friend), own, "seed {seed}, at {x} m");
+        }
+        assert_eq!(told(&w, host), [1], "seed {seed}");
+        assert_eq!(told(&w, old), [] as [u8; 0], "seed {seed}");
+        let id = w.cl[host].id.unwrap();
+        w.dead[host] = true;
+        w.core.drop_player(id, "left");
+        w.run(1500, |w| w.walk(friend, at(20.0)));
+        assert_eq!(told(&w, friend), [1, 0, 1, 0, 1], "seed {seed}: the host left");
+    }
+}

@@ -1,11 +1,15 @@
 # The same people and traffic for everyone
 
-One player's game is the host (`crowd=host` in its `vimp.ini`). It keeps its own people and traffic and shares the
-nearest of them; everyone else keeps `players_only=1` and sees copies. Code: `client/crowd.h`.
+A game only fills the streets around its own player. So players apart each have their own game's people and traffic;
+when they meet (100 m), one game runs them for everyone there and the others' go off, until they part (150 m). The server
+says who (`server/src/streets.rs`, MSG_STREETS): `crowd=host` in `vimp.ini` goes before the others, then who joined
+first. Every game shares what it has of its own near other players, so whoever meets sees the same: the cars one came with
+are shared too, drive off, and what is left of them is cleared after 45 s. Copies are shown up to 180 m away.
+`crowd=off`: never ours, only copies. Code: `client/crowd.h`.
 
 | vimp.ini (the host's) | Default | |
 |---|---|---|
-| `crowd` | `0` | `host`: share ours (then `players_only` does nothing here) |
+| `crowd` | `0` | `host`: ours before the others' where players meet; `off`: never ours |
 | `crowd_traffic` | 40 | how busy the roads are, percent: how many cars the host's game puts there, and how many are shared (half that number) |
 | `crowd_people` | 40 | the same for people on foot (shared: two fifths of it) |
 | `crowd_cars` | 50 | never more cars shared at once than this; each brings who is in it |
@@ -16,7 +20,7 @@ menu (F2). Everyone is told; the host's game does it and writes it into its `vim
 fewer as the ones there drive off. People on foot stay as `crowd_people` says. Each copy costs the others' PCs something:
 lower it if a friend's game runs badly.
 
-Only one player should be the host: two would each show the other their own traffic, on the same streets.
+Who hosts the session should have `crowd=host`; with it on two, who joined first goes first.
 
 **How.** The host claims each as an entity (`ENTITY_VEHICLE`, `ENTITY_PED`; numbers from 1000), with APPEARANCE (its
 second word 1: the crowd's), VEHICLE for drivers, and 20 poses a second. Shared from 110 m of any player, let go past
@@ -47,8 +51,6 @@ takes a shared car, the others' copy becomes the host's car the same way.
 **Looks** (`client/clothes.h`, `client/look.h`). Cars go with their paint and parts, people and players with the clothes
 they wear: read from the real one once (a player's own every 2 s, a player's car every 3 s) and put on the copies, 3
 people at a time. `same_look=0` turns it off. In `vimp.log`: `look:`.
-
-**Not yet.** The host's people are only there where the host's game has them: a player far away sees empty streets.
 
 **Testing.** With one PC, `dev=1` and `crowd_twins=1` on the host: the first 4 cars and 5 people shared get a copy beside
 them in the host's own game, made, dressed and moved as another player would see it. `vimp-bot --heist holdup`: "rosa

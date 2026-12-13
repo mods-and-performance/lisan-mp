@@ -303,6 +303,7 @@ fn crowd_step(b: &mut Bot, id: u16, c: &Cfg, ctr: [f32; 3], now: u64) {
     const FEET: u16 = 8;
     if b.crowd_at.is_none() {
         b.crowd_at = Some(now);
+        b.cl.send_blob(blob::KIND_HEIST, &[vimp_proto::heist::ACT_STREETS, 1]); // the streets near us are ours
         for l in 0..CARS {
             b.cl.claim(1000 + l, ENTITY_VEHICLE);
             b.cl.claim(2000 + l, ENTITY_PED);

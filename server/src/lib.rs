@@ -15,6 +15,7 @@ pub mod luaval;
 pub mod pvp;
 pub mod resources;
 pub mod script;
+pub mod streets;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -141,6 +142,10 @@ struct Player {
     dead: bool,
     /// The last player whose hit reached it: who, when, with what (0: their car).
     last_hurt: Option<(u16, u64, u64)>,
+    /// It can run the streets around it (ACT_STREETS), and whether before the others; whose it is in; what it was told.
+    streets: Option<bool>,
+    streets_under: Option<u16>,
+    streets_told: Option<bool>,
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -510,6 +515,9 @@ impl Core {
                 hits: combat::Bucket::new(combat::HIT_BURST),
                 dead: false,
                 last_hurt: None,
+                streets: None,
+                streets_under: None,
+                streets_told: None,
             },
         );
         let key = self.pvp_key(id);
@@ -596,6 +604,10 @@ impl Core {
                         if let Some((what, percent, say)) = vimp_proto::heist::read_crowd(&body) {
                             self.set_crowd(id, what, percent, say);
                         }
+                    }
+                    blob::KIND_HEIST if body.first() == Some(&vimp_proto::heist::ACT_STREETS) => {
+                        p.streets = Some(body.get(1) == Some(&1));
+                        p.streets_told = None;
                     }
                     blob::KIND_HEIST => {
                         if let Some(w) = self.who(id) {
@@ -965,6 +977,31 @@ impl Core {
         }
     }
 
+    /// Whose game runs the people and traffic where (`streets`): who it changes for is told.
+    fn streets_step(&mut self) {
+        let at = |id: u16| self.entities.get(&id).and_then(|e| e.pose).map(|(_, p)| p.pos);
+        let who: Vec<streets::Player> = self
+            .players
+            .iter()
+            .filter_map(|(&id, p)| Some(streets::Player { id, first: p.streets?, at: at(id), under: p.streets_under }))
+            .collect();
+        for (id, under) in streets::assign(&who) {
+            let p = self.players.get_mut(&id).unwrap();
+            p.streets_under = under;
+            let own = under.is_none();
+            if p.streets_told == Some(own) {
+                continue;
+            }
+            p.streets_told = Some(own);
+            let line = match under.and_then(|u| self.player_name(u)) {
+                Some(of) => format!("streets: {} (id {id}) is in {of}'s", self.player_name(id).unwrap_or_default()),
+                None => format!("streets: {} (id {id}) runs their own", self.player_name(id).unwrap_or_default()),
+            };
+            self.log.push(line);
+            self.blob_to(id, blob::KIND_HEIST, &[vimp_proto::heist::MSG_STREETS, own as u8]);
+        }
+    }
+
     pub fn drop_player(&mut self, id: u16, why: &str) {
         let key = self.pvp_key(id);
         let Some(p) = self.players.remove(&id) else { return };
@@ -990,6 +1027,7 @@ impl Core {
             self.drop_player(id, "timed out");
         }
         self.heist_step(now);
+        self.streets_step();
 
         let (rin, rout) = (self.cfg.range_in * self.cfg.range_in, self.cfg.range_out * self.cfg.range_out);
         let ids: Vec<u16> = self.players.keys().copied().collect();

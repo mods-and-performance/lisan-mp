@@ -803,6 +803,8 @@ void hostStep(Ped me, uint64_t now);
 void onCar(uint16_t by, uint16_t net, uint8_t what);
 int level(int what);
 void setLevel(int what, int percent);
+void askStreets();
+void onStreets(bool own);
 void askLevel(int what, int percent);
 Vehicle handed(uint16_t owner, const float at[3]);
 Vehicle carOf(uint16_t net);
@@ -1032,6 +1034,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         if (g_myId != id) {
             g_myId = id;
             crowd::newSession();
+            crowd::askStreets();
             // A new session: the server sends the resources again once we say we run scripts.
             scripts::reset();
             g_blob.clear();
@@ -6140,6 +6143,7 @@ void tickBody() {
     people::step(me, now);
     csync::step(me, now);
     crowd::frame(me, now);
+    crowd::hideFar(me, now);
     pedLab(me, now);
     weaponLab(me, now);
     taskSweep(now);

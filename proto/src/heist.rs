@@ -34,6 +34,8 @@ pub const ACT_HURT: u8 = 11;
 pub const ACT_CAR: u8 = 12;
 /// How busy the shared streets are to be: u8 CROWD_*, u8 percent, u8 1 to say so in the chat.
 pub const ACT_CROWD: u8 = 13;
+/// Our game can run the streets around us when the server says so: u8 1 if it goes before the others (`crowd=host`).
+pub const ACT_STREETS: u8 = 14;
 /// Getting in (its own game holds it still); in the driver's seat (its own game gives it up).
 pub const CAR_REACH: u8 = 0;
 pub const CAR_TAKEN: u8 = 1;
@@ -56,6 +58,9 @@ pub const MSG_HURT: u8 = 4;
 pub const MSG_CAR: u8 = 5;
 /// How busy the streets are to be, for whoever shares theirs: u8 CROWD_*, u8 percent.
 pub const MSG_CROWD: u8 = 6;
+/// Whether the people and traffic around us are to be our own game's: u8 1, or 0 in another player's streets. Said to
+/// who sent ACT_STREETS, when it changes.
+pub const MSG_STREETS: u8 = 7;
 
 pub const HELD_FREE: u8 = 0;
 pub const HELD_HELD: u8 = 1;
