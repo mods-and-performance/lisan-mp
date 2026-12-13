@@ -37,6 +37,8 @@ const HOLDUP_MS: u64 = 15_000;
 /// Who was held stays scared until the player is this far from there, or this long.
 const SCARED_M: f32 = 25.0;
 const SCARED_MS: u64 = 180_000;
+/// holdup: the player this far from the store's spot has left it, and we go with them.
+const LEFT_M: f32 = 8.0;
 /// The nearest person is looked for this near; from this near it hits them, so often, so many times.
 const HIT_FIND_M: f32 = 30.0;
 const HIT_M: f32 = 1.1;
@@ -399,8 +401,17 @@ impl Heister {
                     }
                 }
                 // Out when the registers are empty; as a helper, when the player has left.
-                let left = player.is_some_and(|q| gap(q.pos, v.at) > 20.0);
-                if if self.mine { self.takes >= TAKES } else { there && left } {
+                let left = player.is_some_and(|q| gap(q.pos, v.at) > if self.holdup { LEFT_M } else { 20.0 });
+                if self.holdup {
+                    // Not with the gun still up. No part of it for us then: in it we could not be brought along, and
+                    // the robbery would never end.
+                    let gun_up = self.held.as_ref().is_some_and(|(h, ..)| h.state == HELD_HELD);
+                    if left && !gun_up && now >= self.ran_at + 1000 {
+                        self.ran_at = now;
+                        println!("{:7.1} holdup: the player leaves, so do we", now as f32 / 1000.0);
+                        cl.send_blob(blob::KIND_HEIST, &[ACT_QUIT]);
+                    }
+                } else if if self.mine { self.takes >= TAKES } else { there && left } {
                     self.out = true;
                     self.ran_at = now;
                     cl.send_blob(blob::KIND_HEIST, &[ACT_INSIDE, 0]);
