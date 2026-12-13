@@ -172,8 +172,15 @@ std::vector<Opt>& opts() {
         Opt j = actionBtn(
             "online", "Session", "Multiplayer session", "Join server",
             "Connect to your multiplayer server or return smoothly to single-player story without restarting the game.",
-            [] { g_onlineAsk = g_online ? 0 : 1; },
-            [] { return std::string(g_onlineAsk == 1 ? "Joining server" : "Leaving server"); }, true);
+            [] {
+                // Leaving takes a second press: this is the first row, and one press too many left the server.
+                static uint64_t armed = 0;
+                uint64_t t = nowMs();
+                if (g_online && t - armed > 4000) return void(armed = t);
+                armed = 0;
+                g_onlineAsk = g_online ? 0 : 1;
+            },
+            [] { return std::string(g_onlineAsk == 1 ? "Joining server" : g_onlineAsk == 0 ? "Leaving server" : "Press again to leave"); }, true);
         o.push_back(j);
     }
     o.push_back(toggle("autojoin", "Session", "Auto-join on startup",
@@ -197,7 +204,7 @@ std::vector<Opt>& opts() {
     o.push_back(actionBtn(
         "quick_bring", "Session", "Bring friend here", "Bring friend",
         "Brings your friend straight to your spot (same as typing /bring).",
-        [] { menuChatCmd("/bring"); }, [] { return std::string("Bring sent"); }));
+        [] { menuChatCmd("/bring"); }, [] { return std::string(g_myId >= 0 ? "Bring sent" : "Not connected: join the server first"); }));
 
     // ---- TAB 1: STREETS ----
     {

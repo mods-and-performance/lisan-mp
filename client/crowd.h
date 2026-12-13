@@ -345,7 +345,8 @@ void hostStep(Ped me, uint64_t now) {
         g_levelsTold = true;
         sendBlob(11, {heist::ACT_CROWD, 0, static_cast<uint8_t>(level(0)), 0});
     }
-    bool others = false;
+    static const bool twins = g_cfg.dev && iniString("crowd_twins", "0") == "1";
+    bool others = twins;
     for (auto& [id, rm] : g_remotes) others = others || (rm.kind == ENTITY_PLAYER && id != kMirrorId && !rm.left);
     if (!others) {
         for (auto it = g_mine.begin(); it != g_mine.end();) letGo(it);
@@ -355,7 +356,6 @@ void hostStep(Ped me, uint64_t now) {
         g_lookAt = now;
         look(me, now);
     }
-    static const bool twins = g_cfg.dev && iniString("crowd_twins", "0") == "1";
     if (twins) {
         int cars = 0, feet = 0;
         for (auto& [local, m] : g_mine)
@@ -521,7 +521,20 @@ void putOut(Entity who, Vehicle car, int seat) {
 void onCar(uint16_t by, uint16_t net, uint8_t what) {
     uint64_t now = nowMs();
     auto car = std::find_if(g_mine.begin(), g_mine.end(), [&](auto& x) { return x.second.net == net && x.second.kind == ENTITY_VEHICLE; });
-    if (car == g_mine.end() || !ENTITY::DOES_ENTITY_EXIST(car->second.e)) return;
+    if (car == g_mine.end()) {  // a car we left standing: theirs, unless we sit in it
+        auto own = std::find_if(g_myVehicles.begin(), g_myVehicles.end(), [&](auto& x) { return x.second.net == net; });
+        if (what != heist::CAR_TAKEN || !net || own == g_myVehicles.end() || !ENTITY::DOES_ENTITY_EXIST(own->second.veh)) return;
+        Vehicle v = own->second.veh;
+        if (vh::invoke<Entity>(0xE5D157829F6B52FEull, PLAYER::PLAYER_PED_ID(), FALSE) == v) return;
+        logf("crowd: player %u drives off in our own car %u: the car is theirs", by, net);
+        hand(by, net, v, 15000);
+        Item g;
+        g.kind = ITEM_GONE, g.net = net;
+        g_relSend.push(g);
+        g_myVehicles.erase(own);
+        return;
+    }
+    if (!ENTITY::DOES_ENTITY_EXIST(car->second.e)) return;
     if (what == heist::CAR_REACH) {
         if (car->second.heldUntil < now) logf("crowd: player %u gets into our car %u: held still", by, net);
         car->second.heldUntil = now + 4000;
@@ -557,7 +570,7 @@ void frame(Ped me, uint64_t now) {
         }
         it = g_handed.erase(it);
     }
-    if (!me.valid() || g_myId < 0) return;
+    if (!me.valid()) return;
     bool in = PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
     Entity v;
     if (in) {
@@ -569,7 +582,12 @@ void frame(Ped me, uint64_t now) {
         if (!v.valid() || PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(me) > -1) return;
     }
     for (auto& [id, rm] : g_remotes) {
-        if (!rm.crowd || rm.kind != ENTITY_VEHICLE || !rm.spawned || !(rm.ped == v)) continue;
+        if (rm.kind != ENTITY_VEHICLE || !rm.spawned || !(rm.ped == v)) continue;
+        if (!rm.crowd) {  // a player's own car: ours once we sit at its wheel and they do not
+            bool driven = false;
+            for (auto& [pid, pr] : g_remotes) driven = driven || (pr.kind == ENTITY_PLAYER && !pr.left && pr.vehNet == id && pr.seat < 0);
+            if (!in || driven) return;
+        }
         rm.takenAt = now;
         if (in && !rm.taken) {
             rm.taken = true, rm.toldTaken = 0;
@@ -579,6 +597,7 @@ void frame(Ped me, uint64_t now) {
         if (now - rm.toldTaken < (in ? 700u : 1500u)) return;
         if (!in && !rm.toldTaken) logf("crowd: we get into car %u", id);
         rm.toldTaken = now;
+        if (id >= 0xFF00) return;  // the mirror's: there is nobody to tell
         uint8_t what = in ? heist::CAR_TAKEN : heist::CAR_REACH;
         if (!isTwin(id)) return sendBlob(11, {heist::ACT_CAR, static_cast<uint8_t>(id), static_cast<uint8_t>(id >> 8), what});
         for (auto& [l, m] : g_mine)
