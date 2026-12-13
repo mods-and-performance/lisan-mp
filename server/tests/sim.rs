@@ -915,7 +915,7 @@ fn a_car_of_the_crowd_is_taken_and_the_streets_are_set() {
     assert_eq!(told, [(beto, net, CAR_REACH), (beto, net, CAR_TAKEN)]);
 
     w.cl[b].send_blob(blob::KIND_CHAT, b"/cars 80%");
-    w.cl[b].send_blob(blob::KIND_CHAT, b"/people lots");
+    w.cl[b].send_blob(blob::KIND_CHAT, b"/cars lots");
     w.run(1500, walk);
     let set = |w: &World, i: usize| w.cl[i].blobs.iter().filter(|(_, b)| b.first() == Some(&MSG_CROWD)).map(|(_, b)| b.clone()).collect::<Vec<_>>();
     for i in [a, b, c] {

@@ -160,13 +160,13 @@ std::vector<Opt>& opts() {
         o.push_back(j);
     }
     o.push_back(toggle("autojoin", "Multiplayer", "Join when the game starts", "Off: the game starts in single player, and you join here.", &g_autojoin));
-    for (int what : {0, 1}) {
-        Opt l{what ? "crowd_people" : "crowd_traffic", "Streets", what ? "People" : "Traffic",
+    {
+        Opt l{"crowd_traffic", "Streets", "Traffic",
               "How many there are, for everyone. The player whose streets are shared has them; it takes a minute to show.",
               {{"0", "None"}, {"20", "20%"}, {"40", "40%"}, {"60", "60%"}, {"80", "80%"}, {"100", "100%"}}, false, true};
         l.transient = true;
-        l.get = [what] { return std::to_string(crowd::level(what)); };
-        l.set = [what](const std::string& v) { crowd::askLevel(what, std::atoi(v.c_str())); };
+        l.get = [] { return std::to_string(crowd::level(0)); };
+        l.set = [](const std::string& v) { crowd::askLevel(0, std::atoi(v.c_str())); };
         o.push_back(l);
     }
     o.push_back(toggle("debug", "Interface", "Debug panel", "The network and sync panel, top left, and the world marks.",

@@ -694,7 +694,7 @@ impl Core {
         self.blob_to(owner, blob::KIND_HEIST, &car_by(id, net, what));
     }
 
-    /// How busy the shared streets are to be (the chat's /cars and /people, or the game's menu): everyone is told,
+    /// How busy the shared streets are to be (the chat's /cars, or the game's menu): everyone is told,
     /// the one who shares theirs does it. Kept for who joins later.
     fn set_crowd(&mut self, id: u16, what: u8, percent: u8, say: bool) {
         use vimp_proto::heist::{CROWD_CARS, MSG_CROWD};
@@ -710,21 +710,18 @@ impl Core {
         }
     }
 
-    /// The chat's /cars and /people. Whether `line` was one.
+    /// The chat's /cars. Whether `line` was one.
     fn crowd_command(&mut self, id: u16, line: &str) -> bool {
-        use vimp_proto::heist::{CROWD_CARS, CROWD_PEOPLE};
-        for (what, names) in [(CROWD_CARS, ["/cars", "/traffic"]), (CROWD_PEOPLE, ["/people", "/peds"])] {
-            let Some(rest) = command(line, &names) else { continue };
-            match rest.trim().trim_end_matches('%').parse::<u8>() {
-                Ok(n) if n <= 100 => self.set_crowd(id, what, n, true),
-                _ => {
-                    let now = self.crowd[what as usize].map_or(String::new(), |n| format!(" It is {n} now."));
-                    self.chat_to(id, 0, "", &format!("{} <0 to 100>: how many there are.{now}", names[0]));
-                }
+        use vimp_proto::heist::CROWD_CARS;
+        let Some(rest) = command(line, &["/cars", "/traffic"]) else { return false };
+        match rest.trim().trim_end_matches('%').parse::<u8>() {
+            Ok(n) if n <= 100 => self.set_crowd(id, CROWD_CARS, n, true),
+            _ => {
+                let now = self.crowd[CROWD_CARS as usize].map_or(String::new(), |n| format!(" It is {n} now."));
+                self.chat_to(id, 0, "", &format!("/cars <0 to 100>: how many there are.{now}"));
             }
-            return true;
         }
-        false
+        true
     }
 
     /// /tp <name>: the player sent next to that one, wherever it is (the server knows everyone's pose; a client

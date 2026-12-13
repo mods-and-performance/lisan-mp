@@ -45,8 +45,8 @@ int g_seenPeds = 0, g_seenCars = 0;  // the last look: fit to share, before the 
 int g_looks = 0, g_noLooks = 0;      // clothes and paint read, and not
 
 // How busy the streets are: percent, for cars and for people (proto/src/heist.rs CROWD_*). It is both how many the
-// game puts there and how many are shared, so both see about the same. The chat's /cars and /people, the menu, or
-// crowd_traffic and crowd_people in vimp.ini.
+// game puts there and how many are shared, so both see about the same. The cars: the chat's
+// /cars, the menu, or crowd_traffic in vimp.ini. The people: only crowd_people in vimp.ini.
 const char* const kLevelKeys[2] = {"crowd_traffic", "crowd_people"};
 int g_level[2] = {-1, -1};
 bool g_levelsTold = false;
@@ -62,10 +62,10 @@ bool hosting() {
 }
 int limitOf(const char* key, const char* def, int top) { return std::clamp(std::atoi(iniString(key, def).c_str()), 0, top); }
 void setLevel(int what, int percent) {
-    if (what < 0 || what > 1 || percent < 0 || percent > 100 || percent == level(what)) return;
+    if (what != 0 || percent < 0 || percent > 100 || percent == level(what)) return;
     g_level[what] = percent;
     if (!hosting()) return;
-    logf("crowd: %s %d%%", what ? "people" : "traffic", percent);
+    logf("crowd: traffic %d%%", percent);
     settings::setKey(settings::iniPath(), kLevelKeys[what], std::to_string(percent));
 }
 // From the menu: through the server, so every game knows it and the one that shares its streets does it.
@@ -342,7 +342,7 @@ void hostStep(Ped me, uint64_t now) {
     if (g_myId < 0) return;
     if (!g_levelsTold) {
         g_levelsTold = true;
-        for (int what : {0, 1}) sendBlob(11, {heist::ACT_CROWD, static_cast<uint8_t>(what), static_cast<uint8_t>(level(what)), 0});
+        sendBlob(11, {heist::ACT_CROWD, 0, static_cast<uint8_t>(level(0)), 0});
     }
     bool others = false;
     for (auto& [id, rm] : g_remotes) others = others || (rm.kind == ENTITY_PLAYER && id != kMirrorId && !rm.left);

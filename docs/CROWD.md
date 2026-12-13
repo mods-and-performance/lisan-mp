@@ -11,10 +11,10 @@ nearest of them; everyone else keeps `players_only=1` and sees copies. Code: `cl
 | `crowd_cars` | 50 | never more cars shared at once than this; each brings who is in it |
 | `crowd_peds` | 40 | never more people on foot than this |
 
-**How busy.** Anyone can change it while playing: `/cars 60` or `/people 60` in the chat (0 to 100), or Traffic and
-People in the settings menu (F2). Everyone is told; the host's game does it and writes it into its `vimp.ini`. More come
-over the next minute; fewer as the ones there drive off. Each copy costs the others' PCs something: lower it if a
-friend's game runs badly.
+**How busy.** Anyone can change the traffic while playing: `/cars 60` in the chat (0 to 100), or Traffic in the settings
+menu (F2). Everyone is told; the host's game does it and writes it into its `vimp.ini`. More come over the next minute;
+fewer as the ones there drive off. People on foot stay as `crowd_people` says. Each copy costs the others' PCs something:
+lower it if a friend's game runs badly.
 
 Only one player should be the host: two would each show the other their own traffic, on the same streets.
 

@@ -359,7 +359,7 @@ pub fn read_car_by(b: &[u8]) -> Option<(u16, u16, u8)> {
 /// CROWD_*, percent (at most 100), whether to say it.
 pub fn read_crowd(b: &[u8]) -> Option<(u8, u8, bool)> {
     let &[ACT_CROWD, what, percent, say] = b else { return None };
-    (what <= CROWD_PEOPLE && percent <= 100).then_some((what, percent, say != 0))
+    (what == CROWD_CARS && percent <= 100).then_some((what, percent, say != 0))
 }
 
 #[cfg(test)]
@@ -371,7 +371,8 @@ mod tests {
         assert_eq!(read_car(&car(1234, CAR_TAKEN)), Some((1234, CAR_TAKEN)));
         assert_eq!(read_car(&[ACT_CAR, 1, 2, 9]), None);
         assert_eq!(read_car_by(&car_by(3, 1234, CAR_REACH)), Some((3, 1234, CAR_REACH)));
-        assert_eq!(read_crowd(&[ACT_CROWD, CROWD_PEOPLE, 75, 1]), Some((CROWD_PEOPLE, 75, true)));
+        assert_eq!(read_crowd(&[ACT_CROWD, CROWD_CARS, 75, 1]), Some((CROWD_CARS, 75, true)));
+        assert_eq!(read_crowd(&[ACT_CROWD, CROWD_PEOPLE, 75, 1]), None); // not to be set while playing
         assert_eq!(read_crowd(&[ACT_CROWD, CROWD_CARS, 101, 0]), None);
     }
 
