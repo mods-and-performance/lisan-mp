@@ -153,22 +153,155 @@ impl Ctx {
         [d.join("vimp.ini.example"), d.join(r"..\..\client\vimp.ini.example")].into_iter().find(|p| p.exists())
     }
 
-    /// The larp folder: --larp, the config's, else the usual test folder if it is there.
-    fn larp(&self, given: Option<String>) -> Result<PathBuf, String> {
+    /// The compatibility layer runner: --larp, the config's, or VIMP_LARP.
+    /// Accepts either a layer folder (containing larp.exe, vodka.exe, MiniXS.exe,
+    /// revive-runtime.exe, victory*.exe, etc.) or a direct path to a runner .exe.
+    fn runner(&self, given: Option<String>) -> Result<Runner, String> {
         let p = given
             .or_else(|| self.get("larp"))
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("VIMP_LARP").map(PathBuf::from).filter(|p| is_larp(p)))
-            .ok_or("no larp folder: pass --larp DIR or run `vimp config larp DIR`")?;
-        if !is_larp(&p) {
-            return Err(format!("{} is not a larp folder (no bin\\larp.exe)", p.display()));
-        }
-        Ok(p)
+            .ok_or("no layer folder: pass --larp DIR_OR_EXE or run `vimp config larp DIR_OR_EXE`")?;
+        detect_runner(&p).ok_or_else(|| {
+            format!(
+                "{} has no recognized layer executable (expected bin\\larp.exe, vodka.exe, MiniXS.exe, revive-runtime.exe, victory*.exe, or pick the .exe directly)",
+                p.display()
+            )
+        })
+    }
+
+    /// The layer root folder (where mods/, data/, cache/ live).
+    fn larp(&self, given: Option<String>) -> Result<PathBuf, String> {
+        self.runner(given).map(|r| r.root)
     }
 }
 
-fn is_larp(p: &Path) -> bool {
-    p.join("bin").join("larp.exe").is_file()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunnerKind {
+    Larp,
+    Vodka,
+    MiniXS,
+    Revive,
+    Victory,
+    Custom,
+}
+
+impl RunnerKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Larp => "larp",
+            Self::Vodka => "VODKA",
+            Self::MiniXS => "MiniXS",
+            Self::Revive => "ReVIve",
+            Self::Victory => "VIctory",
+            Self::Custom => "Layer",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Runner {
+    pub kind: RunnerKind,
+    pub root: PathBuf,
+    pub exe: PathBuf,
+    pub work_dir: PathBuf,
+}
+
+impl Runner {
+    pub fn build_args(&self, game: &Path, console: &str, extra: &[String]) -> String {
+        let g = quote(&game.display().to_string());
+        let mut args = match self.kind {
+            RunnerKind::MiniXS => {
+                if console == "s" {
+                    format!("play {g} --series-s")
+                } else {
+                    format!("play {g}")
+                }
+            }
+            RunnerKind::Victory => g,
+            RunnerKind::Larp | RunnerKind::Vodka | RunnerKind::Revive | RunnerKind::Custom => {
+                format!("run {g} --console series-{} --execute", if console == "s" { "s" } else { "x" })
+            }
+        };
+        for e in extra {
+            args.push(' ');
+            args.push_str(&if e.contains(' ') { quote(e) } else { e.clone() });
+        }
+        args
+    }
+}
+
+fn classify_exe_name(name: &str) -> RunnerKind {
+    let n = name.to_ascii_lowercase();
+    if n == "larp.exe" || n.starts_with("larp-") || n.starts_with("lisan") {
+        RunnerKind::Larp
+    } else if n == "vodka.exe" || n.starts_with("vodka-") {
+        RunnerKind::Vodka
+    } else if n == "minixs.exe" || n.starts_with("minixs-") {
+        RunnerKind::MiniXS
+    } else if n == "revive-runtime.exe" || n == "revive.exe" {
+        RunnerKind::Revive
+    } else if n == "victory.exe" || n.starts_with("victory-") {
+        RunnerKind::Victory
+    } else {
+        RunnerKind::Custom
+    }
+}
+
+fn root_from_exe(exe: &Path) -> (PathBuf, PathBuf) {
+    let work_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    let root = if work_dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")) {
+        work_dir.parent().map(Path::to_path_buf).unwrap_or_else(|| work_dir.clone())
+    } else {
+        work_dir.clone()
+    };
+    (root, work_dir)
+}
+
+/// Detects a GTA VI compatibility layer runner from either a folder or a direct .exe path.
+/// Supports larp/LarpCity/larp-amd/lisan-al-gaib/Gimmzy, VODKA/vodka-rdna, MiniXS, Project ReVIve,
+/// VIctory forks (victory-bogdy, VIctory-xmem), and any custom .exe picked directly.
+pub fn detect_runner(p: &Path) -> Option<Runner> {
+    if p.is_file() {
+        let name = p.file_name()?.to_string_lossy();
+        if !name.to_ascii_lowercase().ends_with(".exe") {
+            return None;
+        }
+        let (root, work_dir) = root_from_exe(p);
+        return Some(Runner { kind: classify_exe_name(&name), root, exe: p.to_path_buf(), work_dir });
+    }
+    if !p.is_dir() {
+        return None;
+    }
+    let candidates: &[(&[&str], RunnerKind)] = &[
+        (&["bin", "larp.exe"], RunnerKind::Larp),
+        (&["larp.exe"], RunnerKind::Larp),
+        (&["vodka.exe"], RunnerKind::Vodka),
+        (&["bin", "vodka.exe"], RunnerKind::Vodka),
+        (&["MiniXS.exe"], RunnerKind::MiniXS),
+        (&["bin", "MiniXS.exe"], RunnerKind::MiniXS),
+        (&["revive-runtime.exe"], RunnerKind::Revive),
+        (&["bin", "revive-runtime.exe"], RunnerKind::Revive),
+        (&["victory-amd.exe"], RunnerKind::Victory),
+        (&["victory-nvidia.exe"], RunnerKind::Victory),
+        (&["victory.exe"], RunnerKind::Victory),
+        (&["bin", "victory.exe"], RunnerKind::Victory),
+    ];
+    for (parts, kind) in candidates {
+        let mut exe = p.to_path_buf();
+        for part in *parts {
+            exe.push(part);
+        }
+        if exe.is_file() {
+            let work_dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(|| p.to_path_buf());
+            return Some(Runner { kind: *kind, root: p.to_path_buf(), exe, work_dir });
+        }
+    }
+    None
+}
+
+pub fn is_larp(p: &Path) -> bool {
+    detect_runner(p).is_some()
 }
 
 // ---- install ------------------------------------------------------------------------------------
@@ -306,10 +439,11 @@ fn install(ctx: &Ctx, larp: &Path, strict: bool) -> Result<Vec<String>, String> 
 }
 
 fn cmd_install(ctx: &Ctx, a: &mut Args) -> ExitCode {
-    let larp = match ctx.larp(a.opt("--larp")) {
-        Ok(l) => l,
+    let runner = match ctx.runner(a.opt("--larp")) {
+        Ok(r) => r,
         Err(e) => return fail(e),
     };
+    let larp = runner.root.clone();
     a.done();
     match install(ctx, &larp, false) {
         Ok(notes) => {
@@ -322,10 +456,11 @@ fn cmd_install(ctx: &Ctx, a: &mut Args) -> ExitCode {
 }
 
 fn cmd_remove(ctx: &Ctx, a: &mut Args) -> ExitCode {
-    let larp = match ctx.larp(a.opt("--larp")) {
-        Ok(l) => l,
+    let runner = match ctx.runner(a.opt("--larp")) {
+        Ok(r) => r,
         Err(e) => return fail(e),
     };
+    let larp = runner.root.clone();
     a.done();
     for f in ["ViceHook.dll", "vimp.asi", "vimp.ini"] {
         let p = larp.join("mods").join(f);
@@ -341,10 +476,11 @@ fn cmd_remove(ctx: &Ctx, a: &mut Args) -> ExitCode {
 
 fn cmd_status(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let json = a.flag("--json");
-    let larp = match ctx.larp(a.opt("--larp")) {
-        Ok(l) => l,
+    let runner = match ctx.runner(a.opt("--larp")) {
+        Ok(r) => r,
         Err(e) => return fail(e),
     };
+    let larp = runner.root.clone();
     a.done();
     let mods = larp.join("mods");
     let state = |src: Option<PathBuf>, name: &str| -> &'static str {
@@ -553,17 +689,27 @@ fn server_address(ctx: &Ctx, given: Option<String>) -> String {
     }
 }
 
-/// The game exe: --game, the config's, larp\game-dir.txt.
+/// The game exe: --game, the config's, layer's game-dir.txt or play.txt (VODKA), or VIMP_GAME.
 fn game_exe(ctx: &Ctx, larp: &Path, given: Option<String>) -> Result<PathBuf, String> {
     if let Some(g) = given.or_else(|| ctx.get("game")) {
         let p = PathBuf::from(g);
         return if p.is_file() { Ok(p) } else { Err(format!("{} not found", p.display())) };
     }
-    let dir = std::fs::read_to_string(larp.join("game-dir.txt")).unwrap_or_default();
-    let p = PathBuf::from(dir.lines().next().unwrap_or("").trim()).join("game_scarlett_master.exe");
-    if p.is_file() {
-        Ok(p)
-    } else if let Some(g) = std::env::var_os("VIMP_GAME").map(PathBuf::from).filter(|p| p.is_file()) {
+    for hint in ["game-dir.txt", "play.txt"] {
+        let raw = std::fs::read_to_string(larp.join(hint)).unwrap_or_default();
+        let line = raw.lines().next().unwrap_or("").trim().trim_matches('"');
+        if !line.is_empty() {
+            let cand = PathBuf::from(line);
+            if cand.is_file() {
+                return Ok(cand);
+            }
+            let exe = cand.join("game_scarlett_master.exe");
+            if exe.is_file() {
+                return Ok(exe);
+            }
+        }
+    }
+    if let Some(g) = std::env::var_os("VIMP_GAME").map(PathBuf::from).filter(|p| p.is_file()) {
         Ok(g)
     } else {
         Err("game_scarlett_master.exe not found: pass --game EXE or `vimp config game EXE`".into())
@@ -580,10 +726,11 @@ fn quote(s: &str) -> String {
 fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let mut set: Vec<(String, String)> = Vec::new();
     let mut put = |k: &str, v: String| set.push((k.to_string(), v));
-    let larp = match ctx.larp(a.opt("--larp")) {
-        Ok(l) => l,
+    let runner = match ctx.runner(a.opt("--larp")) {
+        Ok(r) => r,
         Err(e) => return fail(e),
     };
+    let larp = runner.root.clone();
     let game = a.opt("--game");
     let name = a.opt("--name").or_else(|| ctx.get("name")).or_else(|| std::env::var("COMPUTERNAME").ok());
     let story = a.flag("--story");
@@ -685,15 +832,25 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         env.insert("LARP_DATA_DIR".into(), to.display().to_string());
     }
     let get = |k: &str, env: &BTreeMap<String, String>| env.get(k).cloned().or_else(|| inherited(k)).unwrap_or_default();
-    let bin = larp.join("bin");
+    let bin = runner.work_dir.clone();
     let wants_dlss = get("LARP_UPSCALER", &env) == "dlss"
         || (!get("LARP_FRAME_GENERATION", &env).is_empty() && get("LARP_FRAME_GENERATOR", &env) == "dlss");
     if get("LARP_DLSS_PATH", &env).is_empty() {
-        let own = bin.join("dlss");
-        if own.is_dir() && std::fs::read_dir(&own).map(|mut d| d.next().is_some()).unwrap_or(false) {
+        let own = [bin.join("dlss"), larp.join("dlss")]
+            .into_iter()
+            .find(|d| d.is_dir() && std::fs::read_dir(d).map(|mut r| r.next().is_some()).unwrap_or(false));
+        if let Some(own) = own {
             env.insert("LARP_DLSS_PATH".into(), own.display().to_string());
         } else if let Some(sl) = std::env::var("VIMP_STREAMLINE").ok().filter(|p| wants_dlss && Path::new(p).is_dir()) {
             env.insert("LARP_DLSS_PATH".into(), sl);
+        }
+    }
+    if get("LARP_FSR_PATH", &env).is_empty() {
+        let own_fsr = [bin.join("fsr"), larp.join("fsr")]
+            .into_iter()
+            .find(|d| d.is_dir() && std::fs::read_dir(d).map(|mut r| r.next().is_some()).unwrap_or(false));
+        if let Some(own_fsr) = own_fsr {
+            env.insert("LARP_FSR_PATH".into(), own_fsr.display().to_string());
         }
     }
     if get("LARP_CONTROLS", &env) == "mnk" && get("LARP_CONTROLS_INI", &env).is_empty() && larp.join("controls.ini").is_file() {
@@ -708,12 +865,8 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         env.insert(k, v);
     }
 
-    let mut args = format!("run {} --console series-{} --execute", quote(&game.display().to_string()), if console == "s" { "s" } else { "x" });
-    for e in &extra {
-        args.push(' ');
-        args.push_str(&if e.contains(' ') { quote(e) } else { e.clone() });
-    }
-    let larp_exe = bin.join("larp.exe");
+    let args = runner.build_args(&game, &console, &extra);
+    let larp_exe = runner.exe.clone();
 
     println!(
         "server {server} as {} ({})",
@@ -1313,5 +1466,67 @@ mod tests {
         assert!(slots(&from).join("SARC0001~aa").is_dir());
         assert_eq!(clear_saves(&to).unwrap(), 0);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_multiple_compatibility_layers() {
+        let base = std::env::temp_dir().join(format!("vimp-layers-{}-{}", std::process::id(), now_ms()));
+        let game = PathBuf::from(r"C:\GTA6\game_scarlett_master.exe");
+
+        // 1. larp (bin\larp.exe)
+        let larp_dir = base.join("larp");
+        std::fs::create_dir_all(larp_dir.join("bin")).unwrap();
+        std::fs::write(larp_dir.join("bin").join("larp.exe"), b"").unwrap();
+        let r = detect_runner(&larp_dir).unwrap();
+        assert_eq!(r.kind, RunnerKind::Larp);
+        assert_eq!(r.root, larp_dir);
+        assert_eq!(r.work_dir, larp_dir.join("bin"));
+        assert_eq!(r.build_args(&game, "x", &[]), "run \"C:\\GTA6\\game_scarlett_master.exe\" --console series-x --execute");
+
+        // 2. VODKA (vodka.exe at root)
+        let vodka_dir = base.join("vodka");
+        std::fs::create_dir_all(&vodka_dir).unwrap();
+        std::fs::write(vodka_dir.join("vodka.exe"), b"").unwrap();
+        let r = detect_runner(&vodka_dir).unwrap();
+        assert_eq!(r.kind, RunnerKind::Vodka);
+        assert_eq!(r.root, vodka_dir);
+        assert_eq!(r.work_dir, vodka_dir);
+        assert_eq!(r.build_args(&game, "x", &[]), "run \"C:\\GTA6\\game_scarlett_master.exe\" --console series-x --execute");
+
+        // 3. MiniXS (MiniXS.exe -> `play <game>`)
+        let minixs_dir = base.join("minixs");
+        std::fs::create_dir_all(&minixs_dir).unwrap();
+        std::fs::write(minixs_dir.join("MiniXS.exe"), b"").unwrap();
+        let r = detect_runner(&minixs_dir).unwrap();
+        assert_eq!(r.kind, RunnerKind::MiniXS);
+        assert_eq!(r.build_args(&game, "x", &[]), "play \"C:\\GTA6\\game_scarlett_master.exe\"");
+        assert_eq!(r.build_args(&game, "s", &[]), "play \"C:\\GTA6\\game_scarlett_master.exe\" --series-s");
+
+        // 4. Project ReVIve (revive-runtime.exe)
+        let revive_dir = base.join("revive");
+        std::fs::create_dir_all(&revive_dir).unwrap();
+        std::fs::write(revive_dir.join("revive-runtime.exe"), b"").unwrap();
+        let r = detect_runner(&revive_dir).unwrap();
+        assert_eq!(r.kind, RunnerKind::Revive);
+
+        // 5. VIctory fork (victory-amd.exe)
+        let vic_dir = base.join("victory-bogdy");
+        std::fs::create_dir_all(&vic_dir).unwrap();
+        std::fs::write(vic_dir.join("victory-amd.exe"), b"").unwrap();
+        let r = detect_runner(&vic_dir).unwrap();
+        assert_eq!(r.kind, RunnerKind::Victory);
+        assert_eq!(r.build_args(&game, "x", &[]), "\"C:\\GTA6\\game_scarlett_master.exe\"");
+
+        // 6. Arbitrary future/custom runner picked directly as .exe
+        let custom_dir = base.join("kestrel-next");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        let custom_exe = custom_dir.join("kestrel.exe");
+        std::fs::write(&custom_exe, b"").unwrap();
+        let r = detect_runner(&custom_exe).unwrap();
+        assert_eq!(r.kind, RunnerKind::Custom);
+        assert_eq!(r.root, custom_dir);
+        assert_eq!(r.exe, custom_exe);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

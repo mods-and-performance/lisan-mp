@@ -101,11 +101,11 @@
 
   // ---- settings ----
   const OPTS = {
-    resolution: [['', "larp's default"], ['1920x1080', '1920 × 1080'], ['2560x1440', '2560 × 1440'], ['3440x1440', '3440 × 1440'], ['3840x2160', '3840 × 2160']],
-    upscaler: [['', "larp's default"], ['off', 'Off'], ['dlss', 'DLSS'], ['fsr', 'FSR'], ['dittosr', 'DittoSR']],
-    quality: [['', "larp's default"], ['native', 'Native'], ['quality', 'Quality'], ['balanced', 'Balanced'], ['performance', 'Performance'], ['ultra-performance', 'Ultra performance']],
-    fg: [['', "larp's default"], ['off', 'Off'], ['2x', '2×'], ['3x', '3×'], ['4x', '4×']],
-    controls: [['', "larp's default"], ['mnk', 'Mouse and keyboard'], ['pad', 'Controller']],
+    resolution: [['', "Layer's default"], ['1920x1080', '1920 × 1080'], ['2560x1440', '2560 × 1440'], ['3440x1440', '3440 × 1440'], ['3840x2160', '3840 × 2160']],
+    upscaler: [['', "Layer's default"], ['off', 'Off'], ['dlss', 'DLSS'], ['fsr', 'FSR'], ['dittosr', 'DittoSR']],
+    quality: [['', "Layer's default"], ['native', 'Native'], ['quality', 'Quality'], ['balanced', 'Balanced'], ['performance', 'Performance'], ['ultra-performance', 'Ultra performance']],
+    fg: [['', "Layer's default"], ['off', 'Off'], ['2x', '2×'], ['3x', '3×'], ['4x', '4×']],
+    controls: [['', "Layer's default"], ['mnk', 'Mouse and keyboard'], ['pad', 'Controller']],
     auto_update: [['auto', 'Install automatically'], ['notify', 'Tell me first'], ['off', 'Never check']],
     update_channel: [['stable', 'Stable'], ['beta', 'Beta (test versions)']],
   };
@@ -142,13 +142,13 @@
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
     $('#settings').innerHTML = `<h1>Settings</h1>
       <h2>Profile</h2>${text('name', 'Name', 'Shown over your head and in the player list.')}
-      <h2>Game</h2>${text('larp', 'larp folder', 'The folder with bin\\larp.exe.', true)}${text('game', 'Game', 'game_scarlett_master.exe. Empty: the one larp knows (game-dir.txt).', true)}
+      <h2>Game</h2>${text('larp', 'Compatibility layer', 'Folder or exe: larp, VODKA, MiniXS, ReVIve, VIctory, or any compatible runner.', true)}${text('game', 'Game', 'game_scarlett_master.exe. Empty: auto-detected from game-dir.txt or play.txt.', true)}
       <h2>Graphics and controls</h2>${pick('resolution', 'Resolution')}${pick('upscaler', 'Upscaler')}${pick('quality', 'Upscaler quality')}
       ${pick('fg', 'Frame generation', 'Needs DLSS or FSR.')}${pick('controls', 'Controls')}
       <h2>Updates</h2>${pick('auto_update', 'New versions', 'VI:MP looks for a new release on GitHub when it opens. Your config.ini, vimp.ini and server.cfg are never touched.')}
       ${pick('update_channel', 'Channel', 'Stable: the releases everyone plays. Beta: test versions from the develop branch before they reach Stable; they can break. Going back to Stable waits for the next stable version.')}
       <div class="row"><label>Version</label><span class="note" id="upd-note">${esc(updNote())}</span><div class="btn2" id="upd-check2">Check now</div></div>
-      <h2>In game</h2>${v.ingame ? '<div class="hint">Also in the game: F2. Saving here changes a running game within a second.</div>' + GAME.map((r) => gamePick(v.ingame, r)).join('') + audioRows(v.ingame) : '<div class="hint">Pick the larp folder first: these live in its mods\\vimp.ini.</div>'}
+      <h2>In game</h2>${v.ingame ? '<div class="hint">Also in the game: F2. Saving here changes a running game within a second.</div>' + GAME.map((r) => gamePick(v.ingame, r)).join('') + audioRows(v.ingame) : '<div class="hint">Pick your compatibility layer first: these live in its mods\\vimp.ini.</div>'}
       <div class="save"><div class="connect" id="s-save"><span>Save</span></div></div>`;
   }
   // ---- microphone and speakers ----
@@ -357,7 +357,7 @@
     $('#profile').textContent = i.profile || 'Player';
     $('#av').textContent = (i.profile || '?').trim().charAt(0).toUpperCase();
     $('#footer').innerHTML = `
-      <span><i class="p" style="${i.game ? '' : 'background:var(--danger)'}"></i>${i.game ? `Game found · <b>${esc(i.game)}</b>` : 'Game not found: pick the larp folder in Settings'}</span>
+      <span><i class="p" style="${i.game ? '' : 'background:var(--danger)'}"></i>${i.game ? `Game found · <b>${esc(i.game)}</b>` : 'Game not found: pick your compatibility layer in Settings'}</span>
       ${i.client ? `<span>Client <b>${esc(i.client)}</b></span>` : ''}${i.vicehook ? `<span ${/^missing:/.test(i.vicehook) ? 'style="color:var(--danger)"' : ''}>ViceHook <b>${esc(i.vicehook)}</b></span>` : ''}
       ${updFooter()}<span class="end">Fan project, not affiliated with Rockstar Games or Take-Two</span>`;
   }

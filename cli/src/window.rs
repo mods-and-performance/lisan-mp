@@ -280,11 +280,14 @@ fn state_json(ctx: &Ctx, hosting: &str) -> String {
         .collect();
 
     let profile = profile_name(ctx);
-    let game = match ctx.larp(None) {
-        Ok(larp) => match game_exe(ctx, &larp, None) {
-            Ok(_) => Some(format!("larp · {}", folder_name(&larp))),
-            Err(_) => Some(format!("larp · {} · game exe not found", folder_name(&larp))),
-        },
+    let game = match ctx.runner(None) {
+        Ok(r) => {
+            let label = r.kind.label();
+            match game_exe(ctx, &r.root, None) {
+                Ok(_) => Some(format!("{label} · {}", folder_name(&r.root))),
+                Err(_) => Some(format!("{label} · {} · game exe not found", folder_name(&r.root))),
+            }
+        }
         Err(_) => None,
     };
     // The client in larp\mods, as Connect will find it.
@@ -507,7 +510,7 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
     match key {
         "name" => Ok(Some(clean_name(v)).filter(|n| !n.is_empty())),
         "larp" if crate::is_larp(std::path::Path::new(v)) => Ok(Some(v.to_string())),
-        "larp" => Err(format!("{v} is not a larp folder (it needs bin\\larp.exe)")),
+        "larp" => Err(format!("{v} has no supported layer exe (larp.exe, vodka.exe, MiniXS.exe, revive-runtime.exe, victory*.exe, or pick the .exe directly)")),
         "game" if std::path::Path::new(v).is_file() => Ok(Some(v.to_string())),
         "game" => Err(format!("{v} is not a file")),
         "resolution" => match v.split_once('x') {
@@ -840,9 +843,24 @@ impl Host {
             "browse" => {
                 let what = field(msg, "what").unwrap_or_default();
                 let picked = match what.as_str() {
-                    "larp" => pick_file("larp.exe\0larp.exe\0\0", "Pick larp.exe (in larp's bin folder)").map(|p| {
+                    "larp" => pick_file(
+                        "Compatibility layers\0larp.exe;vodka.exe;MiniXS.exe;revive-runtime.exe;victory*.exe\0All programs (*.exe)\0*.exe\0\0",
+                        "Pick your compatibility layer exe (larp.exe, vodka.exe, MiniXS.exe, ...)",
+                    )
+                    .map(|p| {
+                        // Store the root folder if auto-detection finds the exact same exe there;
+                        // otherwise keep the exact .exe path so custom/forked runners always launch cleanly.
                         let bin = p.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-                        if bin.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")) { bin.parent().map(std::path::Path::to_path_buf).unwrap_or(bin) } else { bin }
+                        let root = if bin.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")) {
+                            bin.parent().map(std::path::Path::to_path_buf).unwrap_or(bin)
+                        } else {
+                            bin
+                        };
+                        if crate::detect_runner(&root).is_some_and(|r| r.exe == p) {
+                            root
+                        } else {
+                            p
+                        }
                     }),
                     "game" => pick_file("GTA VI\0game_scarlett_master.exe\0Programs\0*.exe\0\0", "Pick game_scarlett_master.exe"),
                     "resources" => pick_folder("Pick the resources folder (the one with a folder per resource)"),
