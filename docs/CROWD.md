@@ -20,7 +20,15 @@ A car's height over the ground on its wheels is measured by the game that has it
 bytes 10-11, cm); pose flag bit 0 says it is on them. Copies, players' cars too, sit that high on the viewer's own floor.
 Copies are made by a script of their own, one at a time, nearest first, so the main one never waits for them.
 
-**Not yet.** Copies cannot be hurt, robbed or stolen (their doors are locked). Passengers, clothes and paint are not
+**Hit or held up** (`client/people.h`, `client/mood.h`). A player who hits a copy, shoots it or points a gun at it: their
+game tells the person's own game (heist blob HURT), which does it to the real one. That one runs or hits back, by the
+game itself or on our order after 0.7 s, and how they take it comes back (MOOD) for every copy to show. The dead stay
+shared for a minute.
+
+**Engines** (`client/pedals.h`). A car's driver sends their pedals (PEDALS), which are written into its copies; without
+them, and for traffic, a guess from how the car moves. `car_pedals=0` turns it off. In `vimp.log`: `engine while moving`.
+
+**Not yet.** Copies' cars cannot be stolen (their doors are locked). Passengers, clothes and paint are not
 sent. The host's people are only there where the host's game has them: a player far away sees empty streets.
 
 **Testing.** `vimp-bot --crowd` is a host with no game (4 cars, 8 people, in circles round the first real player).

@@ -111,6 +111,14 @@ impl World {
             self.cl[i].send_move(id, pose, l);
         }
     }
+
+    /// The same for another entity of theirs.
+    fn walk_net(&mut self, i: usize, net: u16, pose: Pose) {
+        if self.now % 50 == 0 {
+            let l = self.local(i);
+            self.cl[i].send_move(net, pose, l);
+        }
+    }
 }
 
 fn at(x: f32) -> Pose {
@@ -687,6 +695,71 @@ fn tp_sends_you_to_a_player_out_of_range_and_is_not_said_to_all() {
     w.run(2000, |w| w.walk(a, at(0.0)));
     let l = lines(a, &w);
     assert!(l.iter().any(|l| l == "No player called \"zed\".") && l.iter().any(|l| l == "/tp <name>: Beto"), "{l:?}");
+}
+
+#[test]
+fn bring_puts_the_other_player_next_to_you() {
+    use vimp_proto::blob;
+    let mut w = World::new(Conditions::bad(0.10), 12);
+    let (a, b) = (w.add("Ana"), w.add("Rosa"));
+    for i in [a, b] {
+        w.cl[i].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    }
+    let both = |w: &mut World| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(800.0));
+    };
+    w.run(2000, both);
+    let went = |i: usize, w: &World| w.cl[i].blobs.iter().find(|(k, _)| *k == blob::KIND_GOTO).and_then(|(_, body)| blob::read_goto(body));
+    for line in [&b"/bring Rosa"[..], b"/bring"] {
+        w.cl[a].blobs.clear();
+        w.cl[b].blobs.clear();
+        w.cl[a].send_blob(blob::KIND_CHAT, line);
+        w.run(2000, both);
+        let (pos, _, to) = went(b, &w).expect("Rosa was told where to go");
+        assert_eq!(to, "Ana");
+        assert!(pos[0].abs() < 3.0 && pos[1].abs() < 3.0, "{pos:?}");
+        assert!(went(a, &w).is_none(), "Ana stays");
+    }
+}
+
+/// What is done to one of the crowd's people reaches the game they live in, and only from nearby.
+#[test]
+fn a_blow_to_a_copy_reaches_its_owner_and_their_mood_comes_back() {
+    use vimp_proto::{blob, heist::*, ENTITY_PED, NODE_MOOD};
+    let mut w = World::new(Conditions::bad(0.10), 13);
+    let (a, b, c) = (w.add("Ana"), w.add("Beto"), w.add("Carla"));
+    w.run(1500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+        w.walk(c, at(200.0));
+    });
+    w.cl[a].claim(1000, ENTITY_PED);
+    w.run(1500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+        w.walk(c, at(200.0));
+        if let Some(&n) = w.cl[a].mine.get(&1000) {
+            w.walk_net(a, n, at(6.0));
+        }
+    });
+    let net = w.cl[a].mine[&1000];
+    let h = Hurt { net, how: HURT_BLOW, damage: 10 };
+    for i in [a, b, c] {
+        w.cl[i].blobs.clear();
+        w.cl[i].send_blob(blob::KIND_HEIST, &hurt(&h)); // Ana: her own; Carla: 194 m off
+    }
+    let id = w.id(b);
+    w.cl[a].set_node(net, NODE_MOOD, vec![HELD_FIGHTS, id as u8, (id >> 8) as u8]);
+    w.run(1500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+        w.walk(c, at(200.0));
+    });
+    let got: Vec<_> = w.cl[a].blobs.iter().filter(|(k, _)| *k == blob::KIND_HEIST).filter_map(|(_, x)| read_hurt_by(x)).collect();
+    assert_eq!(got, [(id, h)]);
+    assert!(w.cl[b].blobs.iter().all(|(_, x)| read_hurt_by(x).is_none()));
+    assert_eq!(w.cl[b].remotes[&net].nodes[&NODE_MOOD].1, [HELD_FIGHTS, id as u8, (id >> 8) as u8]);
 }
 
 /// A robbery over a lossy network: the other player is asked, goes on duty and arrests the robber.

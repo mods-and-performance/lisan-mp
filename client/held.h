@@ -10,7 +10,9 @@
 
 namespace held {
 
-enum : uint8_t { FREE = 0, HELD = 1, DEAD = 2 };
+// COWERS: no gun on them any more, and they stay scared while the one who held them is there: a robbery is not over
+// because the gun went down. FLEES and FIGHTS: what the holder's game had them do.
+enum : uint8_t { FREE = 0, HELD = 1, DEAD = 2, COWERS = 3, FLEES = 4, FIGHTS = 5 };
 constexpr uint64_t kAimedMs = 1500;    // the gun off them this long: no longer held by the aim alone
 constexpr uint64_t kAgainMs = 2000;    // said again this often while it lasts, for who comes in later
 constexpr uint64_t kSilentMs = 7000;   // not heard of for this long: let go
@@ -37,17 +39,31 @@ inline int pick(const std::vector<Person>& ours, uint64_t model, const float at[
 
 // One we hold, or held: what to tell the others.
 struct Ours {
-    uint64_t aimedAt = 0, saidAt = 0;
+    uint64_t aimedAt = 0, touchedAt = 0, saidAt = 0;  // touched: hit or shot
     uint8_t said = FREE;
 };
-// `gives`: the game has them giving up by our own doing. Not when another player's game made them (then only our gun
-// counts): two players would keep each other's clerk held for ever. True: say `s.said` now.
-inline bool say(Ours& s, bool dead, bool gives, uint64_t now) {
-    uint8_t is = dead ? DEAD : gives || (s.aimedAt && now - s.aimedAt < kAimedMs) ? HELD : FREE;
-    if (is == s.said && (is != HELD || now - s.saidAt < kAgainMs)) return false;
+constexpr uint64_t kTouchedMs = 10000;  // what they do about a blow shows within this
+// What they do now. `gives`, `fights`, `flees`: the game's word, by our own doing. Not when another player's game made
+// them (then only our gun counts): two players would keep each other's clerk held for ever. `left`: we are not in there
+// any more.
+inline uint8_t stateOf(const Ours& s, bool dead, bool gives, bool fights, bool flees, bool left, uint64_t now) {
+    if (dead) return DEAD;
+    if (left) return FREE;
+    if (gives || (s.aimedAt && now - s.aimedAt < kAimedMs)) return HELD;
+    if (fights) return FIGHTS;
+    if (flees) return FLEES;
+    return s.said == FREE ? FREE : COWERS;
+}
+// True: say it now (a change, or again while it lasts).
+inline bool say(Ours& s, uint8_t is, uint64_t now) {
+    if (is == s.said && (is == FREE || is == DEAD || now - s.saidAt < kAgainMs)) return false;
     s.said = is;
     s.saidAt = now;
     return true;
+}
+// Nothing more to say of them.
+inline bool over(const Ours& s, uint64_t now) {
+    return s.said == DEAD || (s.said == FREE && !(s.touchedAt && now - s.touchedAt < kTouchedMs));
 }
 
 // One another player holds, in our game: how to make them show it.

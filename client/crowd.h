@@ -28,7 +28,9 @@ struct Mine {
     uint64_t prevT = 0;
     Ride ride;              // a car: how high it sits
     float dist = 0;         // to the nearest player, at the last look
+    uint64_t diedAt = 0;    // shared dead this long (kDeadMs): the copies lie there too
 };
+constexpr uint64_t kDeadMs = 60000;
 std::map<uint16_t, Mine> g_mine;
 uint16_t g_next = kFirstLocal;
 uint64_t g_lookAt = 0, g_sayAt = 0;
@@ -199,6 +201,10 @@ void look(Ped me, uint64_t now) {
             Mine& m = it->second;
             if ((m.kind == ENTITY_VEHICLE) != (pass == 0)) { ++it; continue; }
             bool keep = fit(m.e, m.kind, me);
+            if (!keep && m.kind == ENTITY_PED && !m.car && ENTITY::DOES_ENTITY_EXIST(m.e) && ENTITY::IS_ENTITY_DEAD(m.e)) {
+                if (!m.diedAt) m.diedAt = now;
+                keep = now - m.diedAt < kDeadMs;
+            }
             if (keep) {
                 m.dist = toPlayers(ENTITY::GET_ENTITY_COORDS(m.e, FALSE), players);
                 keep = m.dist < kKeepM;
@@ -351,6 +357,7 @@ void drivePed(uint16_t id, Remote& rm, uint64_t now) {
     Pose p;
     if (!poseAt(rm, renderTime(rm, now), p)) return;
     if (seatPed(id, rm, now)) return;
+    if (people::show(id, rm, now)) return;  // gives up, fights or is dead (people.h)
     Vector3 cur = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
     float dx = p.pos[0] - cur.x, dy = p.pos[1] - cur.y, dz = p.pos[2] - cur.z;
     rm.lastErr = std::sqrt(dx * dx + dy * dy + dz * dz);
@@ -456,6 +463,7 @@ void spawnerMain() {
             rm.spawned = true;
             rm.spawnedModel = wanted;
             rm.follow = follow::State{};
+            rm.moodShown = 0, rm.moodAt = 0, rm.moodHow = held::Theirs{};
             rm.lastSeatTry = 0;
             ENTITY::SET_ENTITY_AS_MISSION_ENTITY(made, TRUE, TRUE);
             ENTITY::SET_ENTITY_INVINCIBLE(made, TRUE);

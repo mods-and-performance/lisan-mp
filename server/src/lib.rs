@@ -20,7 +20,7 @@ use std::net::SocketAddr;
 use vimp_proto::blob;
 use vimp_proto::{
     newer16, read_appearance, read_health, read_info_request, read_vehicle, Item, Moved, Msg, Pose, RelRecv, RelSend, ServerInfo, DEFAULT_RANGE, DEFAULT_TICK_HZ,
-    ENTITY_PLAYER, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY,
+    ENTITY_PED, ENTITY_PLAYER, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY,
     NODE_VEHICLE, RANGE_HYSTERESIS, VA_MUTED, VERSION, VF_PROXIMITY,
 };
 
@@ -34,6 +34,8 @@ pub const MAX_CLAIMS: usize = 128;
 /// Chat: at most this many lines from one player in `CHAT_WINDOW_MS`.
 pub const CHAT_BURST: usize = 5;
 pub const CHAT_WINDOW_MS: u64 = 5_000;
+/// Nobody does anything to one of the crowd's people further off than this (a rifle shot).
+const HURT_M: f32 = 120.0;
 /// Voice: the farthest a VF_PROXIMITY frame reaches, whatever the speaker asks (metres).
 pub const MAX_VOICE_RANGE: f32 = 100.0;
 /// Voice: frames a player may send in one second (50 is 20 ms frames; the rest is slack).
@@ -544,6 +546,7 @@ impl Core {
                         self.chat_to(id, 0, "", &hi);
                     }
                     blob::KIND_CHAT => self.on_chat(id, &body),
+                    blob::KIND_HEIST if body.first() == Some(&vimp_proto::heist::ACT_HURT) => self.hurt(id, &body),
                     blob::KIND_HEIST => {
                         if let Some(w) = self.who(id) {
                             let now = self.now;
@@ -585,6 +588,10 @@ impl Core {
             self.teleport_to(id, &name, rest);
             return;
         }
+        if let Some(rest) = command(&line, &["/bring"]) {
+            self.bring(id, &name, rest);
+            return;
+        }
         if self.heist_command(id, &line) {
             return;
         }
@@ -596,33 +603,79 @@ impl Core {
         }
     }
 
-    /// /tp <name>: the player sent next to that one, wherever it is (the server knows everyone's pose; a client
-    /// knows only those within range). Exact name first (any case), else the one name that starts so.
-    fn teleport_to(&mut self, id: u16, name: &str, who: &str) {
+    /// The other player `id` means by `who`: the exact name first (any case), else the one name that starts so. None:
+    /// `id` was told why not, with `usage` when no name was given.
+    fn other(&mut self, id: u16, who: &str, usage: &str) -> Option<(u16, String)> {
         let others: Vec<(u16, String)> =
             self.players.iter().filter(|(&i, _)| i != id).map(|(&i, p)| (i, p.name.clone())).collect();
         if who.is_empty() {
             let list = others.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
-            let line = if list.is_empty() { "No one else is here yet.".to_string() } else { format!("/tp <name>: {list}") };
+            let line = if list.is_empty() { "No one else is here yet.".to_string() } else { format!("{usage}: {list}") };
             self.chat_to(id, 0, "", &line);
-            return;
+            return None;
         }
         let low = who.to_lowercase();
         let exact: Vec<_> = others.iter().filter(|(_, n)| n.to_lowercase() == low).collect();
         let start: Vec<_> = others.iter().filter(|(_, n)| n.to_lowercase().starts_with(&low)).collect();
         let found = if exact.len() == 1 { Some(exact[0]) } else if start.len() == 1 { Some(start[0]) } else { None };
-        let Some((tid, tname)) = found.cloned() else {
+        let found = found.cloned();
+        if found.is_none() {
             let line = if start.len() > 1 { format!("More than one name starts with \"{who}\".") } else { format!("No player called \"{who}\".") };
             self.chat_to(id, 0, "", &line);
+        }
+        found
+    }
+
+    /// Next to a player: 2 m behind them, facing the way they face (a game's heading is in radians:
+    /// GET_ENTITY_HEADING in this build).
+    fn behind(pose: &Pose) -> [f32; 3] {
+        let h = pose.heading;
+        [pose.pos[0] + h.sin() * 2.0, pose.pos[1] - h.cos() * 2.0, pose.pos[2]]
+    }
+
+    /// /bring [name]: the other way round, that player sent next to us. No name needed with only one other here.
+    fn bring(&mut self, id: u16, name: &str, who: &str) {
+        let only = self.players.iter().filter(|(&i, _)| i != id).map(|(_, p)| p.name.clone()).collect::<Vec<_>>();
+        let who = if who.is_empty() && only.len() == 1 { only[0].clone() } else { who.to_string() };
+        let Some((tid, tname)) = self.other(id, &who, "/bring <name>") else { return };
+        if self.heist.busy(id) || self.heist.busy(tid) {
+            self.chat_to(id, 0, "", "No /bring during a robbery or a chase.");
+            return;
+        }
+        let Some((_, pose)) = self.entities.get(&id).and_then(|e| e.pose) else {
+            self.chat_to(id, 0, "", "The server does not know where you are yet.");
             return;
         };
+        let at = Self::behind(&pose);
+        self.log.push(format!("bring: {tname} -> {name} at {:.1} {:.1} {:.1}", at[0], at[1], at[2]));
+        self.blob_to(tid, blob::KIND_GOTO, &blob::goto(at, pose.heading, name));
+        self.chat_to(id, 0, "", &format!("Bringing {tname} to you."));
+        self.chat_to(tid, 0, "", &format!("{name} brings you to them."));
+    }
+
+    /// A player did something to one of the crowd's people: the game they live in is told, and shows what they do.
+    fn hurt(&mut self, id: u16, body: &[u8]) {
+        use vimp_proto::heist::{hurt_by, read_hurt};
+        let Some(h) = read_hurt(body) else { return };
+        let Some(e) = self.entities.get(&h.net).filter(|e| e.kind == ENTITY_PED && e.owner != id) else { return };
+        let (Some(a), Some((_, b))) = (self.player_pos(id), e.pose) else { return };
+        let d = [a[0] - b.pos[0], a[1] - b.pos[1], a[2] - b.pos[2]];
+        if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > HURT_M * HURT_M {
+            return;
+        }
+        let owner = e.owner;
+        self.blob_to(owner, blob::KIND_HEIST, &hurt_by(id, &h));
+    }
+
+    /// /tp <name>: the player sent next to that one, wherever it is (the server knows everyone's pose; a client
+    /// knows only those within range).
+    fn teleport_to(&mut self, id: u16, name: &str, who: &str) {
+        let Some((tid, tname)) = self.other(id, who, "/tp <name>") else { return };
         let Some((_, pose)) = self.entities.get(&tid).and_then(|e| e.pose) else {
             self.chat_to(id, 0, "", &format!("{tname} has no position yet."));
             return;
         };
-        // 2 m behind them, facing the way they face (a game's heading is in radians: GET_ENTITY_HEADING in this build).
-        let h = pose.heading;
-        let at = [pose.pos[0] + h.sin() * 2.0, pose.pos[1] - h.cos() * 2.0, pose.pos[2]];
+        let at = Self::behind(&pose);
         self.log.push(format!("tp: {name} -> {tname} at {:.1} {:.1} {:.1}", at[0], at[1], at[2]));
         self.blob_to(id, blob::KIND_GOTO, &blob::goto(at, pose.heading, &tname));
         self.chat_to(id, 0, "", &format!("Taking you to {tname}."));

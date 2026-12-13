@@ -5,15 +5,17 @@
 //! trail; when the player robs, it comes to help: it holds the people there while the player takes the cash.
 //! helper: the same help, but it never robs by itself and stays close to the player all the time, the getaway too.
 //! Its wanted level is made up: a star from what it does until it has run for a while.
-//! holdup: stays with the player; where they stand still for HOLDUP_WAIT_MS it draws a pistol and holds whoever is in
-//! front of them for HOLDUP_MS, then lets go. With --center x,y,z it waits there (outside a store: /tp <its name>)
-//! until the player comes, and it holds nobody up near there. No robbery: it shows that their clerk gives up for someone else.
+//! holdup: stays with the player and does what they type, after its name ("rosa rob"):
+//!   rob: draws a pistol and holds whoever is in front of the player for HOLDUP_MS: a robbery. After that they stay
+//!        scared while the player is there.
+//!   hit: goes to the nearest of the player's people (crowd=host) and hits them: they run, or hit back.
+//! With --center x,y,z it waits there (outside a store: /tp <its name>) until the player comes; /bring works anywhere.
 //! cop: goes on duty when the player robs, and runs after them.
 
 use vimp_proto::blob;
 use vimp_proto::client::Client;
 use vimp_proto::heist::*;
-use vimp_proto::{Pose, ENTITY_PLAYER, F_VEHICLE, NODE_IDENTITY, NODE_WEAPON};
+use vimp_proto::{Pose, ENTITY_PED, ENTITY_PLAYER, F_VEHICLE, NODE_IDENTITY, NODE_MOOD, NODE_WEAPON};
 
 use crate::{gait, heading_of, shot, weapon, PISTOL, SEND_HZ};
 
@@ -31,21 +33,40 @@ const HUNTED_MS: u64 = 15_000;
 /// The helper catches up this fast when it is far behind (the player drives).
 const CATCH_UP: f32 = 30.0;
 
-const HOLDUP_WAIT_MS: u64 = 6_000;
 const HOLDUP_MS: u64 = 15_000;
+/// Who was held stays scared until the player is this far from there, or this long.
+const SCARED_M: f32 = 25.0;
+const SCARED_MS: u64 = 180_000;
+/// The nearest person is looked for this near; from this near it hits them, so often, so many times.
+const HIT_FIND_M: f32 = 30.0;
+const HIT_M: f32 = 1.1;
+const HIT_EACH_MS: u64 = 1_200;
+const HITS: u32 = 3;
+
+/// Someone it goes to hit, off the trail: who, where it is itself, how often it has hit them, when next, until when.
+struct Hitting {
+    net: u16,
+    pos: [f32; 3],
+    hits: u32,
+    next: u64,
+    until: u64,
+    /// Done: on its way back to the trail.
+    back: bool,
+    mood: u8,
+}
 
 #[derive(Default)]
 pub struct Heister {
     cop: bool,
     helper: bool,
     holdup: bool,
-    /// holdup: where the player stands still and since when; what we hold there and when that was last said.
-    still: ([f32; 3], u64),
+    /// holdup: who we hold or held, since when and when that was last said; what the player asked for.
     held: Option<(Held, u64, u64)>,
+    asked: Option<String>,
+    hitting: Option<Hitting>,
     tokens: u16,
     /// holdup: where it waits for the player; None once they came.
     post: Option<[f32; 3]>,
-    posted: Option<[f32; 3]>,
     hello: bool,
     told: bool,
     trail: Vec<[f32; 3]>,
@@ -75,7 +96,122 @@ impl Heister {
     /// `what`: "helper", "robber", "cop" or "holdup" (a helper that also holds people up by itself).
     pub fn new(what: &str, center: Option<[f32; 3]>) -> Heister {
         let post = center.filter(|_| what == "holdup");
-        Heister { post, posted: post, trail: post.into_iter().collect(), cop: what == "cop", helper: what == "helper" || what == "holdup", holdup: what == "holdup", ..Default::default() }
+        Heister { post, trail: post.into_iter().collect(), cop: what == "cop", helper: what == "helper" || what == "holdup", holdup: what == "holdup", ..Default::default() }
+    }
+
+    /// A chat line: "rosa rob" is for us.
+    pub fn on_chat(&mut self, name: &str, line: &str) {
+        let mut words = line.trim_start_matches('/').split([' ', ',']).filter(|w| !w.is_empty());
+        if self.holdup && words.next().is_some_and(|w| w.eq_ignore_ascii_case(name)) {
+            self.asked = Some(words.next().unwrap_or("").to_lowercase());
+        }
+    }
+
+    /// Brought to a player (/bring).
+    pub fn on_goto(&mut self, pos: [f32; 3], now: u64) {
+        println!("{:7.1} brought to {:.1} {:.1} {:.1}", now as f32 / 1000.0, pos[0], pos[1], pos[2]);
+        self.trail = vec![pos];
+        self.at = 0.0;
+        self.post = None;
+        self.hitting = None;
+    }
+
+    fn say(&self, cl: &mut Client, line: &str) {
+        cl.send_blob(blob::KIND_CHAT, line.as_bytes());
+    }
+
+    /// holdup: the player's word, done or answered.
+    fn obey(&mut self, cl: &mut Client, player: Option<Pose>, now: u64) {
+        let Some(word) = self.asked.take() else { return };
+        let s = now as f32 / 1000.0;
+        println!("{s:7.1} holdup: asked to \"{word}\"");
+        let me = self.here();
+        let Some(p) = player.filter(|p| self.post.is_none() && gap(me, p.pos) < 25.0) else {
+            return self.say(cl, "I am not with you. Type: /bring");
+        };
+        if p.flags & F_VEHICLE != 0 {
+            return self.say(cl, "Get out of the car first.");
+        }
+        match word.as_str() {
+            "rob" if self.view.role == ROLE_ROBBER && self.held.is_some() => self.say(cl, "This is a robbery already."),
+            "rob" => {
+                self.tokens += 1;
+                let at = [p.pos[0] - 2.5 * p.heading.sin(), p.pos[1] + 2.5 * p.heading.cos(), p.pos[2]];
+                let h = Held { state: HELD_HELD, token: self.tokens, model: 0, at };
+                println!("{s:7.1} holdup: holds whoever is near {:.1} {:.1} {:.1} (person {})", at[0], at[1], at[2], h.token);
+                cl.send_blob(blob::KIND_HEIST, &hold(&h));
+                cl.send_blob(blob::KIND_HEIST, &[ACT_INSIDE, 1]);
+                cl.send_blob(blob::KIND_HEIST, &[ACT_THREATEN]);
+                self.say(cl, "This is a robbery! Hold D-pad right to help, then take the cash.");
+                self.held = Some((h, now, now));
+            }
+            "hit" => {
+                let near = cl.remotes.iter().filter(|(_, r)| r.kind == ENTITY_PED).filter_map(|(&n, r)| {
+                    let q = r.timeline.last_t().and_then(|t| r.timeline.at(t))?;
+                    let calm = r.nodes.get(&NODE_MOOD).is_none_or(|m| m.1.first() == Some(&HELD_FREE));
+                    (calm && q.flags & F_VEHICLE == 0 && (q.pos[2] - me[2]).abs() < 2.0 && gap(q.pos, me) < HIT_FIND_M).then_some((n, gap(q.pos, me)))
+                });
+                match near.min_by(|a, b| a.1.total_cmp(&b.1)) {
+                    Some((net, d)) => {
+                        println!("{s:7.1} holdup: goes to hit person {net}, {d:.1} m off");
+                        self.say(cl, "Watch this.");
+                        self.hitting = Some(Hitting { net, pos: me, hits: 0, next: now, until: now + 20_000, back: false, mood: HELD_FREE });
+                    }
+                    None => self.say(cl, "Nobody here to hit. Go where people walk by."),
+                }
+            }
+            _ => self.say(cl, "I know: rosa rob (inside a store), rosa hit (on the street). /bring gets me to you."),
+        }
+    }
+
+    /// One step of going to hit someone: where it is now. None: not on it.
+    fn hit_step(&mut self, cl: &mut Client, now: u64) -> Option<[f32; 3]> {
+        let home = self.here();
+        let h = self.hitting.as_mut()?;
+        let s = now as f32 / 1000.0;
+        let m = (RUN + 1.0) / SEND_HZ as f32;
+        let walk = |from: [f32; 3], to: [f32; 3], stop: f32| {
+            let d = gap(from, to);
+            let f = if d > stop { (m / d).min(1.0) } else { 0.0 };
+            [from[0] + (to[0] - from[0]) * f, from[1] + (to[1] - from[1]) * f, from[2] + (to[2] - from[2]) * f.max(0.1)]
+        };
+        let there = cl.remotes.get(&h.net).and_then(|r| r.timeline.last_t().and_then(|t| r.timeline.at(t)).map(|p| p.pos));
+        let mood = cl.remotes.get(&h.net).and_then(|r| r.nodes.get(&NODE_MOOD)).and_then(|m| m.1.first().copied()).unwrap_or(HELD_FREE);
+        if mood != h.mood {
+            h.mood = mood;
+            let (what, line) = match mood {
+                HELD_FIGHTS => ("fights back", "They hit back!"),
+                HELD_FLEES => ("runs", "They run away from me."),
+                HELD_DEAD => ("is down", "They are down."),
+                _ => ("calmed down or gave up", ""),
+            };
+            println!("{s:7.1} holdup: person {} {what}", h.net);
+            if !line.is_empty() {
+                cl.send_blob(blob::KIND_CHAT, line.as_bytes());
+            }
+        }
+        if !h.back && (there.is_none() || now > h.until || h.hits >= HITS || matches!(mood, HELD_FLEES | HELD_DEAD)) && now >= h.next {
+            h.back = true;
+        }
+        if h.back {
+            h.pos = walk(h.pos, home, 0.2);
+            if gap(h.pos, home) <= 0.3 || gap(h.pos, home) > 60.0 {
+                self.hitting = None;
+                return Some(home);
+            }
+            return Some(h.pos);
+        }
+        if let Some(to) = there {
+            h.pos = walk(h.pos, to, HIT_M * 0.8);
+            if gap(h.pos, to) < HIT_M && now >= h.next {
+                h.hits += 1;
+                // Time to see what they do before it goes.
+                h.next = now + HIT_EACH_MS;
+                println!("{s:7.1} holdup: hits person {} ({})", h.net, h.hits);
+                cl.send_blob(blob::KIND_HEIST, &hurt(&Hurt { net: h.net, how: HURT_BLOW, damage: 10 }));
+            }
+        }
+        Some(h.pos)
     }
 
     pub fn on_blob(&mut self, name: &str, body: &[u8], now: u64) {
@@ -90,7 +226,7 @@ impl Heister {
             }
             self.view = v;
         } else if let Some((by, h)) = read_held(body) {
-            let what = ["let go", "at gunpoint", "dead"][h.state as usize];
+            let what = ["let go", "at gunpoint", "dead", "scared", "running", "fighting back"][h.state as usize];
             println!("{s:7.1} {name}: player {by}'s person {} (0x{:X}) at {:.1} {:.1} {:.1}: {what}", h.token, h.model, h.at[0], h.at[1], h.at[2]);
         }
     }
@@ -98,37 +234,27 @@ impl Heister {
     /// holdup, one step: the person held now, to aim at.
     fn hold_up(&mut self, cl: &mut Client, player: Option<Pose>, now: u64) -> Option<[f32; 3]> {
         let s = now as f32 / 1000.0;
-        if let Some((h, since, said)) = self.held {
-            if now - since >= HOLDUP_MS {
-                cl.send_blob(blob::KIND_HEIST, &hold(&Held { state: HELD_FREE, ..h }));
-                println!("{s:7.1} holdup: lets go of person {}", h.token);
-                cl.send_blob(blob::KIND_CHAT, b"I let them go now. Again in about 25 s if you stay.");
-                self.held = None;
-                self.still = (h.at, now + 20_000);
-                return None;
-            }
-            if now - said >= 2000 {
-                cl.send_blob(blob::KIND_HEIST, &hold(&h));
-                self.held = Some((h, since, now));
-            }
-            return Some(h.at);
+        let (mut h, since, said) = self.held?;
+        let mut tell = now - said >= 2000;
+        if h.state == HELD_HELD && now - since >= HOLDUP_MS {
+            h.state = HELD_COWERS;
+            tell = true;
+            println!("{s:7.1} holdup: the gun goes down, person {} stays scared", h.token);
+            self.say(cl, "I put the gun down. They stay scared.");
         }
-        let p = player?;
-        if gap(p.pos, self.still.0) > 1.0 && now >= self.still.1 {
-            self.still = (p.pos, now);
-        }
-        let outside = self.post.is_some() || self.posted.is_some_and(|q| gap(p.pos, q) < 6.0);
-        if outside || p.flags & F_VEHICLE != 0 || now < self.still.1 + HOLDUP_WAIT_MS {
+        let gone = player.is_none_or(|p| gap(p.pos, h.at) > SCARED_M);
+        if h.state == HELD_COWERS && (gone || now - since > SCARED_MS) {
+            h.state = HELD_FREE;
+            println!("{s:7.1} holdup: done with person {}", h.token);
+            cl.send_blob(blob::KIND_HEIST, &hold(&h));
+            self.held = None;
             return None;
         }
-        self.tokens += 1;
-        let at = [p.pos[0] - 2.5 * p.heading.sin(), p.pos[1] + 2.5 * p.heading.cos(), p.pos[2]];
-        let h = Held { state: HELD_HELD, token: self.tokens, model: 0, at };
-        println!("{s:7.1} holdup: holds whoever is near {:.1} {:.1} {:.1} (person {})", at[0], at[1], at[2], h.token);
-        cl.send_blob(blob::KIND_HEIST, &hold(&h));
-        cl.send_blob(blob::KIND_CHAT, b"I hold them up now, for 15 s: watch the clerk.");
-        self.held = Some((h, now, now));
-        Some(at)
+        if tell {
+            cl.send_blob(blob::KIND_HEIST, &hold(&h));
+        }
+        self.held = Some((h, since, if tell { now } else { said }));
+        (h.state == HELD_HELD).then_some(h.at)
     }
 
     fn here(&self) -> [f32; 3] {
@@ -169,7 +295,7 @@ impl Heister {
                 // The player was moved (a respawn, /tp): the old way leads nowhere.
                 self.trail = vec![p];
                 self.at = 0.0;
-                self.told = false;
+                self.told &= self.holdup;
             }
             Some(&q) if gap(p, q) < POINT_M => {}
             _ => self.trail.push(p),
@@ -184,6 +310,7 @@ impl Heister {
         if !self.hello {
             self.hello = true;
             cl.send_blob(blob::KIND_HEIST, &[ACT_HELLO]);
+            cl.send_blob(blob::KIND_HELLO_CHAT, &[]);
             cl.send_blob(blob::KIND_HEIST, &[ACT_INSIDE, 1]);
         }
         let player = cl.remotes.values().find_map(|r| {
@@ -206,7 +333,7 @@ impl Heister {
         if !self.told && self.post.is_none() {
             self.told = true;
             let line = if self.holdup {
-                "Go in and stand still in front of the clerk, gun away. After 6 s I hold them up: they should give up."
+                "In a store, face the clerk and type: rosa rob. On the street: rosa hit. To get me to you: /bring"
             } else if self.helper {
                 "I am with you. Rob a store: I hold the people there, you take the cash."
             } else if self.cop {
@@ -316,7 +443,11 @@ impl Heister {
             }
             _ => {}
         }
-        let p = self.here();
+        if self.holdup {
+            self.obey(cl, player, now);
+        }
+        let was = self.hitting.as_ref().map_or(was, |h| h.pos);
+        let p = self.hit_step(cl, now).unwrap_or_else(|| self.here());
         let vel = [(p[0] - was[0]) / dt, (p[1] - was[1]) / dt, 0.0];
         let look = player.map_or([0.0, 1.0], |q| [q.pos[0] - p[0], q.pos[1] - p[1]]);
         let aim = if self.holdup { self.hold_up(cl, player, now) } else { None };
@@ -330,6 +461,7 @@ impl Heister {
         }
         let look = aim.map_or(look, |a| [a[0] - p[0], a[1] - p[1]]);
         let moving = vel[0].abs() + vel[1].abs() > 0.05;
+        let look = self.hitting.as_ref().and_then(|h| cl.remotes.get(&h.net)).and_then(|r| r.timeline.last_t().and_then(|t| r.timeline.at(t))).map_or(look, |q| [q.pos[0] - p[0], q.pos[1] - p[1]]);
         let heading = if moving { heading_of(vel[0], vel[1]) } else { heading_of(look[0], look[1]) };
         cl.send_move(id, Pose { pos: p, heading, vel, flags: gait(vel), rot: [0.0; 2] }, now);
     }

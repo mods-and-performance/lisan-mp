@@ -13,6 +13,7 @@ The server has the rules (`server/src/heist.rs`); the client says what its playe
 | Respond as police | D-pad left (hold) or `/cop` (again: off duty) |
 | A patrol car (on duty, outside) | D-pad right (hold) or `/patrol` |
 | Leave the robbery, or go off duty | `/quit`; police also D-pad left (hold) |
+| Bring another player to you | `/bring` or `/bring <name>`; `/tp <name>` takes you to them |
 | Your money | `/cash` |
 | Save the place you stand in as a store | `/store <name>` (only gives it a name) |
 | Save the car you sit in as the police car | `/copcar` |
@@ -34,14 +35,14 @@ The server has the rules (`server/src/heist.rs`); the client says what its playe
   half of it, $500 at least. The others keep what they carry.
 - Who dies drops what they carried; one of the crew can pick it up within 2 minutes.
 - Police see a suspect live within 120 m, and farther off where they were, every 6 s.
-- No `/tp` during a robbery or a chase.
+- No `/tp` or `/bring` during a robbery or a chase.
 
 ## Not shared yet
 
 Each game has its own clerks, customers and police, and only the one who did something in their own game gets stars.
 Who one player holds at gunpoint gives up in the others' games too: each picks its own person at that spot
-(`client/held.h`), and lets them go when the holder does. One who is killed goes down everywhere. A customer whom only
-one of the games has is not shown in the other.
+(`client/held.h`). A hold-up stays one: with the gun down they stay scared, they do not go back to normal. One who is
+killed goes down everywhere. A customer whom only one of the games has is not shown in the other.
 
 ## The police car
 
@@ -56,7 +57,9 @@ Stores, the police car and players' money are in `heist.txt` where the server ru
 
 `vimp-bot --names Rosa --count 1 --heist robber` robs where you started once you walked 60 m. When you rob, it comes and
 holds the people there while you take the cash, and gets its part.
-`--heist holdup` stays with you and holds up the clerk in front of you once you stand still for 6 s: yours should give up.
+`--heist holdup` stays with you and does what you type: `rosa rob` inside a store, facing the clerk (a real robbery:
+yours should give up, and stay scared once the gun is down), `rosa hit` on the street (the nearest shared person: they
+run or hit back). `/bring` gets it to you.
 `--heist helper` stays with you from the start and only helps. `--heist cop` comes after you when you rob. All only walk where you walked.
 
 ## The wire

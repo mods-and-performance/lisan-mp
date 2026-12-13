@@ -30,7 +30,8 @@ VI:MP's own code is MIT (`LICENSE`). It includes or builds on the following.
 | What | Licence | What we took |
 |---|---|---|
 | VI-MP (bcortezf), https://github.com/bcortezf/VI-MP, the later versions than the one this is based on; parts of them ported from vimp (gecko-vimp, Geckomacabre), commit c4a47fe | GPL-3.0-or-later | How `TASK_SHOOT_WITH_WEAPON` is told to aim and hold (`client/aim_order.h`), and the marker style and arguments for a player on the map (`mapFriendsStep` in `client/vimp.cpp`). |
-| ReVIved-MP, https://github.com/ReVIvedMP/ReVIved-MP | GPL-3.0 | Their test that a standing copy holds its aim when its goal is a few metres ahead at speed 0 (`standGoal` in `client/aim_order.h`); and that `_TASK_INTIMIDATED_2` makes a store clerk give up (`guardedGiveUp` in `client/heist.h`). |
+| ReVIved-MP, https://github.com/ReVIvedMP/ReVIved-MP | GPL-3.0 | Their test that a standing copy holds its aim when its goal is a few metres ahead at speed 0 (`standGoal` in `client/aim_order.h`); and that `_TASK_INTIMIDATED_2` makes a store clerk give up (`guardedGiveUp` in `client/heist.h`). How people are told to run, fight and cower, how damage is given, and which parts a far-off person lacks (`client/people.h`). |
+| GotTwoApples (TideOPL), https://github.com/TideOPL/GotTwoApples | GPL-3.0 | Their notes on a vehicle's control inputs: the names of the pedals, the script function that writes them and the priority that wins over an AI driver (`writePedals` in `client/vimp.cpp`). |
 
 ## Reference only, no code taken
 

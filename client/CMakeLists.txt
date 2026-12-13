@@ -108,6 +108,13 @@ target_compile_options(aim_order_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(held_test held_test.cpp)
 target_compile_options(held_test PRIVATE /W4 /EHsc /utf-8)
 
+# mood_test: what the game's people do about a blow or a gun (mood.h), no game.
+add_executable(mood_test mood_test.cpp)
+target_compile_options(mood_test PRIVATE /W4 /EHsc /utf-8)
+# pedals_test: the pedals of a car's copy (pedals.h), no game.
+add_executable(pedals_test pedals_test.cpp)
+target_compile_options(pedals_test PRIVATE /W4 /EHsc /utf-8)
+
 # follow_test: replays a recording through follow.h (how a remote ped follows its poses), no game.
 add_executable(follow_test follow_test.cpp)
 target_compile_options(follow_test PRIVATE /W4 /EHsc /utf-8)

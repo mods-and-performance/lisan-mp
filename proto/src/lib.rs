@@ -97,6 +97,10 @@ pub const NODE_WEAPON: u8 = 3;
 pub const NODE_VEHICLE: u8 = 4;
 /// i16 health, u8 dead.
 pub const NODE_HEALTH: u8 = 5;
+/// What one of the crowd's people does about a player (docs/CROWD.md): u8 `heist::HELD_*`, u16 the player.
+pub const NODE_MOOD: u8 = 6;
+/// A driven vehicle's pedals: i8 steering, u8 throttle, u8 brake, u8 handbrake, u8 backwards (client/pedals.h).
+pub const NODE_PEDALS: u8 = 7;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;

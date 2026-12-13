@@ -30,6 +30,8 @@
 #include "wire.h"
 #include "follow.h"
 #include "aim_order.h"
+#include "held.h"
+#include "pedals.h"
 #include "ui_kit.h"
 #include "scripts.h"
 #include "voice.h"
@@ -80,6 +82,7 @@ struct Settings {
     float carClear = 4.0f;                   // car_clear: metres of the game's own cars cleared where a remote's copy appears (0: off)
     bool carCommand = true;                  // car_command=0: no /car in the chat
     float carSnap = 10.0f;                    // car_snap: metres off its pose (across) before a remote car is put back at once
+    bool carPedals = true;                   // car_pedals=0: the game's stand-in driver has a remote car's pedals
     float carPull = 3.0f;                    // car_pull: how hard a remote car is steered toward its pose (1/s)
     // players_only=1 (default): no people or traffic of the game's own, so what moves is players (population.h).
     bool playersOnly = true;
@@ -291,6 +294,7 @@ void loadSettings() {
     g_cfg.carClear = static_cast<float>(std::atof(iniString("car_clear", "4").c_str()));
     g_cfg.carCommand = iniString("car_command", "1") != "0";
     g_cfg.carSnap = std::max(1.0f, static_cast<float>(std::atof(iniString("car_snap", "10").c_str())));
+    g_cfg.carPedals = iniString("car_pedals", "1") != "0";
     g_cfg.carPull = std::clamp(static_cast<float>(std::atof(iniString("car_pull", "3").c_str())), 0.5f, 10.0f);
     g_cfg.playersOnly = iniString("players_only", "1") != "0";
     g_cfg.autotestBump = iniString("autotest_bump", "0") == "1";
@@ -535,6 +539,16 @@ struct Remote {
     float carPrevH = 0, carPrevFwd = 0, carSmoothFwd = 0, carYawRate = 0, carAccel = 0, carRestAgl = 0, carDriveHeading = 0;
     float carRide = 0;         // Ride, as its owner sent it (0: not told; then learned from its poses)
     float carSunk = 0;         // how far under that the copy is now
+    // One of the crowd's people (people.h): what they do about which player, what the copy shows of it, since when.
+    uint8_t mood = 0, moodShown = 0;
+    uint16_t moodBy = 0;
+    uint64_t moodAt = 0;
+    held::Theirs moodHow;
+    uint64_t punchUntil = 0;   // a player's copy throws a punch (people.h): left to the game until then
+    pedals::Pedals pedals;     // its driver's, as sent, and when
+    uint64_t pedalsAt = 0, soundAt = 0;
+    int soundN = 0, soundIdle = 0, soundTold = 0;  // readings of its engine while it moves; at idle; with pedals sent
+    double soundRpm = 0;
     int carDriveAct = 0, carDriveLogN = 0;
     uint64_t carDriveAt = 0, carAccelAt = 0;
 };
@@ -549,6 +563,8 @@ struct MyVehicle {
     uint64_t lastNear = 0;
     float prev[3] = {0, 0, 0};
     uint64_t prevT = 0;
+    uint64_t pedalsAt = 0;  // when its pedals were last sent, and which
+    std::vector<uint8_t> pedals;
 };
 std::map<uint16_t, MyVehicle> g_myVehicles;  // by our own number for it (the CLAIM's local)
 uint16_t g_nextLocal = 1;
@@ -658,6 +674,15 @@ bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
         rm.haveHealth = true;
         return true;
     }
+    if (node == NODE_MOOD && d.size() >= 3) {
+        rm.mood = d[0];
+        std::memcpy(&rm.moodBy, d.data() + 1, 2);
+        return true;
+    }
+    if (node == NODE_PEDALS && pedals::read(d, rm.pedals)) {
+        rm.pedalsAt = nowMs();
+        return true;
+    }
     return false;
 }
 
@@ -692,6 +717,12 @@ void sendBlob(uint8_t kind, const std::vector<uint8_t>& body) {
 }
 namespace ui { void onChat(const std::vector<uint8_t>& body); }
 namespace heist { void onBlob(const std::vector<uint8_t>& body); }
+namespace people {
+void onHurt(const std::vector<uint8_t>& b);
+void scare(Ped shooter, uint64_t now);
+bool show(uint16_t id, Remote& rm, uint64_t now);
+bool punching(Remote& rm, uint64_t now);
+}  // namespace people
 namespace crowd {
 void newSession();
 bool onMine(uint16_t local, uint16_t net);
@@ -1561,6 +1592,61 @@ bool readVehAudioSnap(Vehicle v, VehAudioSnap& out) {
     }
 }
 
+// The pedals of the car we drive, as the game has them this frame.
+bool readPedals(Vehicle v, pedals::Pedals& out) {
+    if (getGameVersion() != 1794606036u || !v.valid()) return false;
+    auto* base = reinterpret_cast<uint8_t*>(getGameBase());
+    if (!base) return false;
+    __try {
+        uint8_t* ent = reinterpret_cast<uint8_t* (*)(const Entity*)>(base + 0x007BA630)(&v);
+        if (!ent) return false;
+        uint8_t* ctrl = reinterpret_cast<uint8_t* (*)(uint32_t)>(base + 0x04EC2D10)(*reinterpret_cast<uint32_t*>(ent + 0x9C));
+        if (!ctrl) return false;
+        using FloatFn = float (*)(uint8_t*);
+        out.steer = reinterpret_cast<FloatFn>(base + 0x054943E0)(ctrl);
+        out.throttle = reinterpret_cast<FloatFn>(base + 0x04EC2D60)(ctrl);
+        out.brake = reinterpret_cast<FloatFn>(base + 0x04EC2F00)(ctrl);
+        out.hand = reinterpret_cast<uint8_t (*)(uint8_t*)>(base + 0x04FCF9D0)(ctrl) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// A copy's pedals for this frame, by the game's own script function. 0x20000: over whatever the stand-in driver
+// asks for (his own orders win over a plain one).
+bool writePedals(Vehicle v, const pedals::Pedals& p, bool steer) {
+    __try {
+        constexpr int kOverAll = 0x20000;
+        auto put = [&](uint64_t what, float is) { vh::invoke<void>(0x67ECBD982B3D09A5ull, v, what, is, kOverAll); };
+        if (steer) put(0x74D5E091ull, p.steer);
+        put(0xEA0151DCull, p.throttle);
+        put(0x0E83633Cull, p.brake);
+        put(0x281E61A5ull, p.hand ? 1.f : 0.f);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Whether a moving copy's engine runs or only idles: read twice a second, said every ten seconds.
+void soundCheck(uint16_t id, Remote& rm, float speed, bool told, uint64_t now) {
+    if (now - rm.soundAt < 500) return;
+    rm.soundAt = now;
+    VehAudioSnap s;
+    if (speed < 3.f || !readVehAudioSnap(rm.ped, s) || s.rpm < 0) return;
+    ++rm.soundN;
+    rm.soundRpm += s.rpm;
+    if (s.rpm <= 110.f) ++rm.soundIdle;
+    if (told) ++rm.soundTold;
+    if (rm.soundN < 20) return;
+    logf("car %u: engine while moving: idle in %d of %d readings, rpm %.0f on average; now %.1f m/s, rpm %.0f, gear %d, throttle %.2f, "
+         "brake %.2f; driver's own pedals in %d", id, rm.soundIdle, rm.soundN, rm.soundRpm / rm.soundN, speed, s.rpm, s.gear, s.thr, s.brk,
+         rm.soundTold);
+    rm.soundN = rm.soundIdle = rm.soundTold = 0;
+    rm.soundRpm = 0;
+}
+
 void logVehAudioDiag(const char* tag, Vehicle v) {
     VehAudioSnap s;
     if (!readVehAudioSnap(v, s)) return;
@@ -1674,6 +1760,22 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             rm.carDriveAct = 0;
             rm.carDriveAt = now;
         }
+        // The pedals are its real driver's, not the stand-in's: he brakes against the speed we give the car, and the
+        // engine idled at full speed (12-12: 16 of 17 readings with his foot on the brake).
+        if (g_cfg.carPedals) {
+            bool told = rm.pedalsAt && now - rm.pedalsAt < pedals::kFreshMs;
+            float speed = std::fabs(rm.carSmoothFwd);
+            pedals::Pedals ask = pedals::forCopy(told ? rm.pedals : pedals::guess(rm.carSmoothFwd, rm.carAccel), speed);
+            static bool off = false;
+            if (!off && (!rm.carParked || ask.throttle != 0)) {
+                if (told) guardedSteerBias(rm.ped, 0);  // it is added to the wheel's own
+                if (!writePedals(rm.ped, ask, told)) {
+                    off = true;
+                    logf("car pedals: the game refused them: off");
+                }
+            }
+        }
+        soundCheck(id, rm, std::fabs(rm.carSmoothFwd), rm.pedalsAt && now - rm.pedalsAt < pedals::kFreshMs, now);
     } else if (rm.engineOn) {
         rm.engineOn = false;
         rm.engineNearWoke = false;
@@ -2811,6 +2913,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (!poseAt(rm, renderTime(rm, now), p)) return;
     applyWeapon(id, rm);
     if (seatPed(id, rm, now)) return;  // in a vehicle: the vehicle carries it
+    if (people::punching(rm, now)) return;
     if (crewStep(id, rm, now)) return;  // fighting beside us: the game moves it
     Vector3 cur = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
     if (now - rm.lastReport >= 5000) {
@@ -2944,6 +3047,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         if (ev.kind == EVENT_JUMP) jumpNow = true;
         if (ev.kind == EVENT_SHOOT) {
             rm.lastShot = now;
+            if (rm.spawned && id != kMirrorId) people::scare(rm.ped, now);
             if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) ++g_mtotal.shotsIn;
             if (rm.shotsLogged++ < 20 && ev.data.size() >= 12) {
                 float at[3];
@@ -4201,6 +4305,21 @@ void sendStage2(Ped me, uint64_t now) {
             w.pose(vp);
             sendMsg(w);
         }
+        // Its pedals while we drive it: for its copies' engines and wheels.
+        if (inVeh && seat == -1 && mv.veh == vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE) &&
+            now - mv.pedalsAt >= 100) {
+            pedals::Pedals foot;
+            if (readPedals(mv.veh, foot)) {
+                std::vector<uint8_t> d = pedals::pack(foot);
+                if (now - mv.pedalsAt >= 1000 || pedals::differs(d, mv.pedals)) {
+                    mv.pedalsAt = now;
+                    mv.pedals = d;
+                    if (connected && mv.net) pushNode(mv.net, NODE_PEDALS, d);
+                    auto mr = g_remotes.find(mirrorVehNet(local));
+                    if (g_cfg.mirror && mr != g_remotes.end()) applyNode(mr->second, NODE_PEDALS, d);
+                }
+            }
+        }
         if (g_cfg.mirror) feedMirrorVehicle(local, mv.model, vp, now);
         ++it;
     }
@@ -5101,6 +5220,7 @@ void observeStep(Ped me, uint64_t now) {
 // ---- the script ---------------------------------------------------------------------------------
 #include "freeroam.h"
 #include "crowd.h"
+#include "people.h"
 #include "population.h"
 
 void tickBody();
@@ -5771,6 +5891,7 @@ void tickBody() {
     noJackStep(me, nowMs());
     mapFriendsStep(now);
     heist::step(me, now);
+    people::step(me, now);
     pedLab(me, now);
     weaponLab(me, now);
     taskSweep(now);

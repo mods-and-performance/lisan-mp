@@ -26,14 +26,20 @@ int main() {
     int said = 0;
     for (; now < 20000; now += 250) {  // held at gunpoint for 5 s, then the gun goes
         if (now < 15000) s.aimedAt = now;
-        said += say(s, false, false, now);
+        said += say(s, stateOf(s, false, false, false, false, false, now), now);
+        if (now == 16000) check(s.said == HELD, "the gun just went: still held");
     }
-    check(said == 5 && s.said == FREE, "held: said at once and every 2 s, then let go");
-    s.aimedAt = now;
-    say(s, false, true, now);
-    for (said = 0; now < 26000; now += 250) said += say(s, false, true, now);
-    check(said >= 2 && s.said == HELD, "they go on giving up after the gun is gone: still held");
-    check(say(s, true, true, now) && s.said == DEAD && !say(s, true, false, now + 5000), "dead: said once");
+    check(said == 6 && s.said == COWERS && !over(s, now), "held: said at once and every 2 s, then scared, not back to normal");
+    check(stateOf(s, false, false, false, true, false, now) == FLEES && stateOf(s, false, false, true, true, false, now) == FIGHTS,
+          "what the holder's game has them do goes first");
+    check(stateOf(s, false, true, false, false, false, now) == HELD, "they go on giving up with the gun gone: held");
+    check(say(s, stateOf(s, false, false, false, false, true, now), now) && s.said == FREE && over(s, now), "we left: it is over");
+    check(say(s, DEAD, now) && !say(s, DEAD, now + 5000) && over(s, now), "dead: said once");
+    Ours hit;
+    hit.touchedAt = now;
+    check(stateOf(hit, false, false, false, false, false, now) == FREE && !over(hit, now + 2000) && over(hit, now + 11000),
+          "hit, and they do nothing: waited for, then forgotten");
+    check(say(hit, stateOf(hit, false, false, true, false, false, now), now) && hit.said == FIGHTS, "hit, and they hit back: said");
 
     Theirs t;
     int up = 0, hands = 0;

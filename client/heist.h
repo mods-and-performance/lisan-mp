@@ -9,7 +9,7 @@
 
 namespace heist {
 
-enum : uint8_t { ACT_HELLO, ACT_HELP = 2, ACT_COP, ACT_QUIT, ACT_INSIDE, ACT_THREATEN, ACT_TAKE, ACT_WANTED, ACT_POLICE_CAR, ACT_HOLD };
+enum : uint8_t { ACT_HELLO, ACT_HELP = 2, ACT_COP, ACT_QUIT, ACT_INSIDE, ACT_THREATEN, ACT_TAKE, ACT_WANTED, ACT_POLICE_CAR, ACT_HOLD, ACT_HURT };
 enum : uint8_t { ROLE_CIV, ROLE_ROBBER, ROLE_COP };
 enum : uint8_t { PHASE_NONE, PHASE_ROBBING, PHASE_GETAWAY };
 enum : uint8_t { VF_SAFE = 1, VF_OFFER = 2, VF_CUFFED = 4, VF_PLACE = 8, VF_HEAT = 16 };
@@ -89,11 +89,17 @@ struct Theirs {
     Ped ped;
     held::Theirs how;
     bool given = false, done = false, saidNone = false;
+    uint8_t shown = held::FREE;  // the state whose order was given, and when
+    uint64_t shownAt = 0;
 };
 std::map<uint32_t, Theirs> g_theirs;  // by the player's id and their number for the person
 std::string nameOfRemote(uint16_t id) {
     auto f = g_remotes.find(id);
     return f != g_remotes.end() ? f->second.name : std::string("?");
+}
+const char* stateName(uint8_t s) {
+    static const char* const kNames[] = {"left alone", "at gunpoint", "dead", "scared", "running", "fighting back"};
+    return s < 6 ? kNames[s] : "?";
 }
 void onHeld(const std::vector<uint8_t>& b) {
     if (b.size() != 26) return;
@@ -105,7 +111,7 @@ void onHeld(const std::vector<uint8_t>& b) {
         std::memcpy(&t.model, &b[6], 8);
     }
     if (t.state != b[3]) logf("heist: held: player %u (%s) says their person %u is %s", by, nameOfRemote(by).c_str(), token,
-                              b[3] == held::DEAD ? "dead" : b[3] == held::HELD ? "at gunpoint" : "let go");
+                              stateName(b[3]));
     t.state = b[3];
     std::memcpy(t.at, &b[14], 12);
 }
@@ -131,6 +137,7 @@ void onBlob(const std::vector<uint8_t>& b) {
     }
     if (!b.empty() && b[0] == 2) { onGone(b); return; }
     if (!b.empty() && b[0] == 3) { onHeld(b); return; }
+    if (!b.empty() && b[0] == 4) { people::onHurt(b); return; }
     if (b.size() < 41 || b[0] != 0) return;
     View v;
     v.role = b[1]; v.phase = b[2]; v.flags = b[3]; v.progress = b[4]; v.crew = b[5]; v.cops = b[6];
@@ -294,7 +301,7 @@ uint64_t personModel(Ped p) {
 }
 bool byOthers(Ped p) {
     for (auto& [k, t] : g_theirs)
-        if (t.given && t.state == held::HELD && t.ped == p) return true;
+        if (t.given && t.state != held::FREE && t.ped == p) return true;
     return false;
 }
 bool byUs(Ped p, uint64_t now) {
@@ -302,15 +309,22 @@ bool byUs(Ped p, uint64_t now) {
         if (m.ped == p) return now - m.say.aimedAt < held::kAimedMs;
     return false;
 }
-void weHold(Ped p, uint64_t now) {
+Mine* mineOf(Ped p) {
     for (auto& m : g_held)
-        if (m.ped == p) { m.say.aimedAt = now; return; }
-    if (g_held.size() >= 8) return;
+        if (m.ped == p) return &m;
+    if (g_held.size() >= 8) return nullptr;
     static uint16_t token = 0;
     Mine m;
     m.ped = p, m.token = ++token, m.model = personModel(p);
-    m.say.aimedAt = now;
     g_held.push_back(m);
+    return &g_held.back();
+}
+void weHold(Ped p, uint64_t now) {
+    if (Mine* m = mineOf(p)) m->say.aimedAt = now;
+}
+// Hit or shot (people.h): whether they run or hit back is told too.
+void weTouch(Ped p, uint64_t now) {
+    if (Mine* m = mineOf(p)) m->say.touchedAt = now;
 }
 // Tells the others whom we hold, while it lasts.
 void sayHeld(uint64_t now) {
@@ -320,8 +334,12 @@ void sayHeld(uint64_t now) {
     for (size_t i = 0; i < g_held.size();) {
         Mine& m = g_held[i];
         bool there = guardedThere(m.ped), dead = there && guardedDead(m.ped);
-        if (!there || g_inside != 1) m.say.aimedAt = 0;
-        if (held::say(m.say, dead, there && g_inside == 1 && guardedGives(m.ped) && !byOthers(m.ped), now)) {
+        bool ours = there && !dead && !byOthers(m.ped);  // what they do is our doing
+        auto yes = [&](auto f) { return ours && guardedInt(f, 0) != 0; };
+        uint8_t is = held::stateOf(m.say, dead, ours && guardedGives(m.ped),
+                                   yes([&] { return PED::IS_PED_IN_COMBAT(m.ped, PLAYER::PLAYER_PED_ID()); }),
+                                   yes([&] { return PED::IS_PED_FLEEING(m.ped); }), !there || g_inside != 1, now);
+        if (held::say(m.say, is, now)) {
             Vector3 at = there ? ENTITY::GET_ENTITY_COORDS(m.ped, FALSE) : Vector3{};
             std::vector<uint8_t> b(24);
             b[0] = ACT_HOLD;
@@ -335,10 +353,10 @@ void sayHeld(uint64_t now) {
             static uint16_t of = 0;
             if (said != m.say.said || of != m.token)
                 logf("heist: held: our person %u (0x%016llX) at %.1f %.1f %.1f: %s", m.token, (unsigned long long)m.model, at.x, at.y, at.z,
-                     m.say.said == held::DEAD ? "dead" : m.say.said == held::HELD ? "at gunpoint, told" : "let go, told");
+                     stateName(m.say.said));
             said = m.say.said, of = m.token;
         }
-        if (m.say.said != held::HELD) g_held.erase(g_held.begin() + static_cast<ptrdiff_t>(i));
+        if (held::over(m.say, now)) g_held.erase(g_held.begin() + static_cast<ptrdiff_t>(i));
         else ++i;
     }
 }
@@ -355,6 +373,17 @@ bool guardedGiveUp(Ped p, Entity to, held::What how) {
 }
 bool guardedFall(Ped p) {
     __try { ENTITY::SET_ENTITY_HEALTH(p, 0, Entity{}, FALSE, FALSE); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+enum Scared { COWER, RUN, FIGHT };
+bool guardedScared(Ped p, Entity of, Scared how, int ms) {
+    __try {
+        if (how == COWER) TASK::TASK_COWER(p, ms, of, 0);
+        else if (how == RUN) TASK::TASK_FLEE_PED(p, of, 0, 0);
+        else TASK::TASK_COMBAT_PED(p, of, 0, 16, 0, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
 }
 bool guardedLetGo(Ped p) {
     __try { TASK::CLEAR_PED_TASKS(p, FALSE, FALSE); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -380,11 +409,13 @@ void showHeld(Ped me, uint64_t now) {
     for (auto it = g_theirs.begin(); it != g_theirs.end();) {
         Theirs& t = it->second;
         uint16_t by = static_cast<uint16_t>(it->first >> 16), token = static_cast<uint16_t>(it->first);
-        if (t.state == held::HELD && now - t.heardAt > held::kSilentMs) t.state = held::FREE;
+        if (t.state != held::DEAD && now - t.heardAt > held::kSilentMs) t.state = held::FREE;
         bool there = guardedThere(t.ped);
         if (t.state == held::FREE || (t.state == held::DEAD && (t.done || now - t.heardAt > held::kSilentMs))) {
-            if (t.state == held::FREE && t.given && there && !guardedDead(t.ped) && !byUs(t.ped, now))
-                logf("heist: held: ours for player %u's %u is let go%s", by, token, guardedLetGo(t.ped) ? "" : " (refused)");
+            // Their hands would stay up for good: scared for a while instead, which ends by itself.
+            if (t.state == held::FREE && t.shown == held::HELD && there && !guardedDead(t.ped) && !byUs(t.ped, now))
+                logf("heist: held: ours for player %u's %u: nobody holds them now, scared for 10 s%s", by, token,
+                     guardedScared(t.ped, me, COWER, 10000) ? "" : " (refused)");
             it = g_theirs.erase(it);
             continue;
         }
@@ -427,11 +458,22 @@ void showHeld(Ped me, uint64_t now) {
             logf("heist: held: ours gives up too, %llu ms after we heard (try %d)", (unsigned long long)(now - t.firstAt), t.how.tries);
         }
         if (byUs(t.ped, now)) continue;  // we hold them ourselves: the game does it
+        auto holder = g_remotes.find(by);
+        Entity of = holder != g_remotes.end() && holder->second.spawned && guardedThere(holder->second.ped) ? Entity(holder->second.ped) : Entity(me);
+        if (t.state != held::HELD) {
+            // As in the holder's game: scared (given again before it runs out), running, fighting back.
+            if (t.shown == t.state && (t.state != held::COWERS || now - t.shownAt < 15000)) continue;
+            if (t.shown != t.state) logf("heist: held: ours is %s now", stateName(t.state));
+            t.shown = t.state, t.shownAt = now, t.given = true;
+            t.how = held::Theirs{};
+            if (!guardedScared(t.ped, of, t.state == held::COWERS ? COWER : t.state == held::FLEES ? RUN : FIGHT, 16000))
+                logf("heist: held: that order CRASHED (guarded)");
+            continue;
+        }
+        t.shown = held::HELD;
         held::What w = held::next(t.how, gives, now);
         if (w == held::NOTHING) continue;
-        auto f = g_remotes.find(by);
-        Entity to = f != g_remotes.end() && f->second.spawned && guardedThere(f->second.ped) ? Entity(f->second.ped) : Entity(me);
-        bool ok = guardedGiveUp(t.ped, to, w);
+        bool ok = guardedGiveUp(t.ped, of, w);
         t.given = true;
         if (t.how.tries <= 4) logf("heist: held: ours is told to %s (try %d)%s", w == held::GIVE_UP ? "give up" : "put their hands up", t.how.tries, ok ? "" : ": CRASHED (guarded)");
     }

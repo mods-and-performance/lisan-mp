@@ -28,6 +28,12 @@ pub const ACT_WANTED: u8 = 8;
 pub const ACT_POLICE_CAR: u8 = 9;
 /// Someone of the game's own people we hold at gunpoint: `Held`. Said again every 2 s while it lasts.
 pub const ACT_HOLD: u8 = 10;
+/// We did something to one of the crowd's people, another player's (docs/CROWD.md): u16 their entity, u8 HURT_*, u16 damage.
+pub const ACT_HURT: u8 = 11;
+/// A gun pointed at them, a blow, a shot.
+pub const HURT_AIM: u8 = 0;
+pub const HURT_BLOW: u8 = 1;
+pub const HURT_SHOT: u8 = 2;
 
 pub const MSG_VIEW: u8 = 0;
 pub const MSG_NOTE: u8 = 1;
@@ -35,10 +41,16 @@ pub const MSG_NOTE: u8 = 1;
 pub const MSG_GONE: u8 = 2;
 /// Who another player holds at gunpoint: their id (u16), then `Held`. The one like it gives up in our game too.
 pub const MSG_HELD: u8 = 3;
+/// What another player did to one of our people: their id (u16), then as in ACT_HURT.
+pub const MSG_HURT: u8 = 4;
 
 pub const HELD_FREE: u8 = 0;
 pub const HELD_HELD: u8 = 1;
 pub const HELD_DEAD: u8 = 2;
+/// No gun on them any more, and they stay scared; they run; they fight back.
+pub const HELD_COWERS: u8 = 3;
+pub const HELD_FLEES: u8 = 4;
+pub const HELD_FIGHTS: u8 = 5;
 
 pub const ROLE_CIV: u8 = 0;
 pub const ROLE_ROBBER: u8 = 1;
@@ -234,7 +246,7 @@ fn put_held(b: &mut Vec<u8>, h: &Held) {
 }
 
 fn take_held(b: &[u8]) -> Option<Held> {
-    if b.len() != 23 || b[0] > HELD_DEAD {
+    if b.len() != 23 || b[0] > HELD_FIGHTS {
         return None;
     }
     let f = |i: usize| f32::from_le_bytes(b[i..i + 4].try_into().unwrap());
@@ -274,9 +286,54 @@ pub fn read_held(b: &[u8]) -> Option<(u16, Held)> {
     Some((u16::from_le_bytes([b[1], b[2]]), take_held(&b[3..])?))
 }
 
+/// Something done to one of the crowd's people.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hurt {
+    pub net: u16,
+    /// HURT_*.
+    pub how: u8,
+    pub damage: u16,
+}
+
+fn take_hurt(b: &[u8]) -> Option<Hurt> {
+    let &[n0, n1, how, d0, d1] = b else { return None };
+    (how <= HURT_SHOT).then_some(Hurt { net: u16::from_le_bytes([n0, n1]), how, damage: u16::from_le_bytes([d0, d1]) })
+}
+
+pub fn hurt(h: &Hurt) -> Vec<u8> {
+    let (n, d) = (h.net.to_le_bytes(), h.damage.to_le_bytes());
+    vec![ACT_HURT, n[0], n[1], h.how, d[0], d[1]]
+}
+
+pub fn read_hurt(b: &[u8]) -> Option<Hurt> {
+    b.split_first().filter(|(a, _)| **a == ACT_HURT).and_then(|(_, r)| take_hurt(r))
+}
+
+pub fn hurt_by(by: u16, h: &Hurt) -> Vec<u8> {
+    let b = by.to_le_bytes();
+    let mut v = vec![MSG_HURT, b[0], b[1]];
+    v.extend_from_slice(&hurt(h)[1..]);
+    v
+}
+
+pub fn read_hurt_by(b: &[u8]) -> Option<(u16, Hurt)> {
+    let &[MSG_HURT, b0, b1, ref rest @ ..] = b else { return None };
+    Some((u16::from_le_bytes([b0, b1]), take_hurt(rest)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_done_to_someone_round_trips() {
+        let h = Hurt { net: 300, how: HURT_BLOW, damage: 12 };
+        assert_eq!(read_hurt(&hurt(&h)), Some(h));
+        assert_eq!(read_hurt_by(&hurt_by(7, &h)), Some((7, h)));
+        assert_eq!(read_hurt(&hurt(&Hurt { how: 3, ..h })), None);
+        assert_eq!(read_hurt(&hurt(&h)[..5]), None);
+        assert_eq!(read_hurt_by(&hurt_by(7, &h)[..4]), None);
+    }
 
     #[test]
     fn views_and_notes_round_trip() {

@@ -66,6 +66,8 @@ struct Cfg {
     /// --crowd: the host's part of docs/CROWD.md with no game: 4 cars with drivers and 8 people on foot, going in
     /// circles round the first real player (or --center). To see the copies alone, with one PC.
     crowd: bool,
+    /// --say "5:rosa hit;20:/bring": chat lines at these seconds (to try the commands with no game).
+    say: Vec<(u64, String)>,
     /// --watch: print what this bot sees of the others (who appears and goes, every node change, every event).
     watch: bool,
     /// --lag ms [--loss percent]: what this bot sends goes that much later (give or take a third), some of it lost.
@@ -81,7 +83,7 @@ fn usage() -> ! {
     eprintln!(
         "vimp-bot [--server 127.0.0.1:{DEFAULT_PORT}] [--count 3] [--prefix bot] [--radius 5] [--speed 1.4]\n\
          \x20        [--center x,y,z] [--model 0x32EDCFD0174003E8] [--wander] [--seconds N] [--names Ana,Mateo] [--showcase] [--crew]\n\
-         \x20        [--tour] [--heist helper|robber|cop|holdup] [--watch] [--crowd] [--lag ms [--loss percent]]\n\
+         \x20        [--tour] [--heist helper|robber|cop|holdup] [--watch] [--crowd] [--say \"5:a line;9:another\"] [--lag ms [--loss percent]]\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
 \n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)"
     );
@@ -113,6 +115,7 @@ fn cfg() -> Cfg {
         heist: None,
         watch: false,
         crowd: false,
+        say: Vec::new(),
         lag: 0,
         loss: 0,
     };
@@ -196,6 +199,9 @@ fn cfg() -> Cfg {
             "--model" => {
                 c.model = u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or_else(|_| usage())
             }
+            "--say" => {
+                c.say = v.split(';').filter_map(|x| x.split_once(':')).filter_map(|(s, l)| Some((s.trim().parse().ok()?, l.to_string()))).collect();
+            }
             "--center" => {
                 let p: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
                 if p.len() != 3 {
@@ -244,6 +250,8 @@ struct Bot {
     watch_listed: u64,
     /// --crowd: since when.
     crowd_at: Option<u64>,
+    /// --say: how many are said.
+    lines: usize,
     /// --lag: datagrams waiting to go (when, what).
     queue: Vec<(u64, Vec<u8>)>,
 }
@@ -778,6 +786,7 @@ fn main() {
                 seen: BTreeMap::new(),
                 watch_listed: 0,
                 crowd_at: None,
+                lines: 0,
                 queue: Vec::new(),
             }
         })
@@ -880,12 +889,37 @@ fn main() {
                             println!("{}: convar {n} = {v}", b.cl.name);
                         }
                     }
+                    // --crowd: who is hit runs, or hits back (every third).
+                    blob::KIND_HEIST if c.crowd => {
+                        if let Some((by, h)) = vimp_proto::heist::read_hurt_by(&body) {
+                            use vimp_proto::heist::{HELD_FIGHTS, HELD_FLEES};
+                            println!("{:7.1} {}: player {by} did {} to person {}", now as f32 / 1000.0, b.cl.name, h.how, h.net);
+                            let m = if h.net % 3 == 0 { HELD_FIGHTS } else { HELD_FLEES };
+                            b.cl.set_node(h.net, vimp_proto::NODE_MOOD, vec![m, by as u8, (by >> 8) as u8]);
+                        }
+                    }
                     blob::KIND_HEIST => {
                         let name = b.cl.name.clone();
                         b.hs.on_blob(&name, &body, now);
                     }
+                    blob::KIND_CHAT if c.heist.is_some() => {
+                        if let Some((from, _, line)) = blob::read_chat(&body).filter(|x| x.0 != id) {
+                            println!("{:7.1} {}: chat from {from}: {line}", now as f32 / 1000.0, b.cl.name);
+                            let name = b.cl.name.clone();
+                            b.hs.on_chat(&name, &line);
+                        }
+                    }
+                    blob::KIND_GOTO if c.heist.is_some() => {
+                        if let Some((pos, _, _)) = blob::read_goto(&body) {
+                            b.hs.on_goto(pos, now);
+                        }
+                    }
                     k => println!("{}: blob kind {k}, {} bytes", b.cl.name, body.len()),
                 }
+            }
+            while let Some((_, line)) = c.say.get(b.lines).filter(|(s, _)| now >= s * 1000) {
+                b.cl.send_blob(blob::KIND_CHAT, line.as_bytes());
+                b.lines += 1;
             }
             if c.showcase && now - b.last_show >= 250 {
                 b.last_show = now;

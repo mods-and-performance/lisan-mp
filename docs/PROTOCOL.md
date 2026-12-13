@@ -67,6 +67,8 @@ Nodes:
 | 3 | WEAPON | u64 weapon (0: unarmed), u8 flags (bit 0 aiming) | the owner, when it changes |
 | 4 | VEHICLE | u16 vehicle net (0: on foot), i8 seat (-1 driver) | the owner, when it changes |
 | 5 | HEALTH | i16 health, u8 dead | the owner, when it changes (at most 4 times a second) |
+| 6 | MOOD | u8 what one of the crowd's people does about a player (0 nothing, 1 gives up, 2 dead, 3 cowers, 4 runs, 5 fights), u16 the player | the person's owner, when it changes |
+| 7 | PEDALS | i8 steering (-127..127), u8 throttle, u8 brake, u8 handbrake (0..255), u8 1 when the throttle is backwards | a vehicle's driver, when they change (at most 10 times a second) and once a second besides |
 
 Event data: JUMP none; ENTER_VEHICLE u16 vehicle net, i8 seat; LEAVE_VEHICLE u16 vehicle net;
 SHOOT f32 x, y, z (where the shot went: it is shown, nothing is hit).
