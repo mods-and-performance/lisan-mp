@@ -35,6 +35,7 @@ constexpr int kAtOnce = 3;  // copies whose outfits load at the same time
 
 uintptr_t g_base = 0;
 bool g_people = false, g_cars = false;
+bool g_colours = false;  // its two colours by themselves: build 1.0.2.1 has no command that reads them; the look has them too
 
 bool there(const Fn& f) {
     __try { return !std::memcmp(reinterpret_cast<const void*>(g_base + f.rva), f.head, sizeof f.head); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -52,9 +53,9 @@ void start() {
     for (uint64_t n : {N_NEW, N_FREE, N_WORN, N_ADD, N_TICKET, N_LOADED, N_PUT_ON, N_BODY, N_SLOT})
         if (!nativeExists(n)) g_people = false, logf("look: no clothes: command 0x%016llX is not in this game", (unsigned long long)n);
     if (!there(kCarLook)) g_cars = false, logf("look: no paint: %s is not where it was in build 1.0.2.1", kCarLook.what);
-    for (uint64_t n : {N_PRESET, N_PART, N_FIT, N_UNFIT})
-        if (!nativeExists(n)) g_cars = false, logf("look: no paint: command 0x%016llX is not in this game", (unsigned long long)n);
-    logf("look: clothes %s, paint %s", g_people ? "on" : "off", g_cars ? "on" : "off");
+    if (!nativeExists(N_PRESET)) g_cars = false, logf("look: no paint: command 0x%016llX is not in this game", (unsigned long long)N_PRESET);
+    g_colours = g_cars && nativeExists(N_PART) && nativeExists(N_FIT) && nativeExists(N_UNFIT);
+    logf("look: clothes %s, paint %s (colours by themselves %s)", g_people ? "on" : "off", g_cars ? "on" : "off", g_colours ? "too" : "no");
 }
 
 // Every call into the game guarded: what fails says so and changes nothing. `T` what comes back, `other` if it fails.
@@ -166,7 +167,7 @@ bool painted(Vehicle v, Paint& out) {
     if (!g_cars) return false;
     uint64_t rec = partOf(kCarLook, v, 0x40000);
     if (rec < 0x10000 || !readU32(rec + kCarPreset, out.preset)) return false;
-    out.first = colour(v, kColour1), out.second = colour(v, kColour2);
+    if (g_colours) out.first = colour(v, kColour1), out.second = colour(v, kColour2);
     return out.known();
 }
 void repaint(Vehicle v, const Paint& is, const Paint& want) {
@@ -174,6 +175,7 @@ void repaint(Vehicle v, const Paint& is, const Paint& want) {
         safe([&] { return vh::invoke<void>(N_PRESET, v, want.preset), 0; }, 0);
         return;  // it may bring the colours with it: looked at again next time
     }
+    if (!g_colours) return;
     auto one = [&](uint32_t now, uint32_t then) {
         if (!then || now == then) return;
         if (now) safe([&] { return vh::invoke<void>(N_UNFIT, v, static_cast<uint64_t>(now)), 0; }, 0);
@@ -262,8 +264,8 @@ void paint(uint16_t id, Remote& rm, uint64_t now) {
     if (!rm.paint.known() || rm.paintTries < 0 || now < rm.paintAt || rm.spawnedModel != rm.model) return;
     Paint is;
     if (!painted(rm.ped, is)) return void(rm.paintAt = now + 1000);
-    bool same = (!rm.paint.preset || is.preset == rm.paint.preset) && (!rm.paint.first || is.first == rm.paint.first) &&
-                (!rm.paint.second || is.second == rm.paint.second);
+    bool same = (!rm.paint.preset || is.preset == rm.paint.preset) &&
+                (!g_colours || ((!rm.paint.first || is.first == rm.paint.first) && (!rm.paint.second || is.second == rm.paint.second)));
     if (same || rm.paintTries >= 4) {
         ++(same ? g_tally.painted : g_tally.notPainted);
         static int said = 0;
