@@ -250,6 +250,8 @@ struct Bot {
     watch_listed: u64,
     /// --crowd: since when.
     crowd_at: Option<u64>,
+    /// --crowd: a car someone gets into stands still where it was, until then.
+    crowd_held: Option<(u16, u64, Option<Pose>)>,
     /// --say: how many are said.
     lines: usize,
     /// --lag: datagrams waiting to go (when, what).
@@ -319,7 +321,14 @@ fn crowd_step(b: &mut Bot, id: u16, c: &Cfg, ctr: [f32; 3], now: u64) {
     b.cl.send_move(id, Pose { pos: [ctr[0] + 4.0, ctr[1], ctr[2]], ..Pose::default() }, now);
     let tau = std::f32::consts::TAU;
     for l in 0..CARS {
-        let p = round(25.0, 8.0, tau * l as f32 / CARS as f32, F_VEHICLE);
+        // The first one is parked, the others drive round.
+        let mut p = round(if l == 0 { 14.0 } else { 25.0 }, if l == 0 { 0.0 } else { 8.0 }, tau * l as f32 / CARS as f32, F_VEHICLE);
+        if let Some((net, until, at)) = b.crowd_held.as_mut().filter(|h| now < h.1) {
+            if b.cl.mine.get(&(1000 + l)) == Some(net) {
+                let _ = until;
+                p = Pose { vel: [0.0; 3], ..*at.get_or_insert(p) };
+            }
+        }
         let (car, driver) = (b.cl.mine.get(&(1000 + l)).copied(), b.cl.mine.get(&(2000 + l)).copied());
         if let Some(car) = car {
             b.cl.set_node(car, NODE_APPEARANCE, appearance(CAR_MODEL, 1 | 47 << 16)); // 0.47 m, measured in the game
@@ -786,6 +795,7 @@ fn main() {
                 seen: BTreeMap::new(),
                 watch_listed: 0,
                 crowd_at: None,
+                crowd_held: None,
                 lines: 0,
                 queue: Vec::new(),
             }
@@ -896,6 +906,18 @@ fn main() {
                             println!("{:7.1} {}: player {by} did {} to person {}", now as f32 / 1000.0, b.cl.name, h.how, h.net);
                             let m = if h.net % 3 == 0 { HELD_FIGHTS } else { HELD_FLEES };
                             b.cl.set_node(h.net, vimp_proto::NODE_MOOD, vec![m, by as u8, (by >> 8) as u8]);
+                        }
+                        // Who takes a car has it: it stands still, then it is not ours any more.
+                        if let Some((by, net, what)) = vimp_proto::heist::read_car_by(&body) {
+                            let local = b.cl.mine.iter().find(|(_, &n)| n == net).map(|(&l, _)| l);
+                            if what == vimp_proto::heist::CAR_REACH {
+                                let was = b.crowd_held.filter(|h| h.0 == net && now < h.1).and_then(|h| h.2);
+                                b.crowd_held = Some((net, now + 4000, was));
+                            } else if let Some(l) = local {
+                                println!("{:7.1} {}: player {by} takes car {net}", now as f32 / 1000.0, b.cl.name);
+                                b.cl.release(l);
+                                b.cl.release(l + 1000);
+                            }
                         }
                     }
                     blob::KIND_HEIST => {
