@@ -208,6 +208,20 @@ std::vector<Opt>& opts() {
         "Brings your friend straight to your spot (same as typing /bring).",
         [] { menuChatCmd("/bring"); }, [] { return std::string(g_myId >= 0 ? "Bring sent" : "Not connected: join the server first"); }));
 
+    o.push_back(actionBtn(
+        "rosa_drive", "Session", "Rosa drives", "Take the wheel",
+        "Test player Rosa takes the wheel of your car once you get out. Then get in beside her. Set a marker on the map to say where.",
+        [] { menuChatCmd("rosa drive"); }, [] { return std::string(g_myId >= 0 ? "Asked Rosa" : "Not connected: join the server first"); }));
+    o.push_back(actionBtn(
+        "rosa_stop", "Session", "Rosa stops", "Stop the car",
+        "Rosa brakes and waits until you ask her to drive again.",
+        [] { menuChatCmd("rosa stop"); }, [] { return std::string(g_myId >= 0 ? "Asked Rosa" : "Not connected: join the server first"); }));
+
+    o.push_back(actionBtn(
+        "rosa_out", "Session", "Rosa gets out", "Give me the wheel",
+        "Rosa leaves the driver's seat, so you can drive the car yourself again.",
+        [] { menuChatCmd("rosa out"); }, [] { return std::string(g_myId >= 0 ? "Asked Rosa" : "Not connected: join the server first"); }));
+
     // ---- TAB 1: STREETS ----
     {
         Opt l{"crowd_traffic", "Streets", "Traffic density",

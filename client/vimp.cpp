@@ -573,6 +573,7 @@ struct Remote {
     uint64_t carSince = 0, carPrevT = 0;
     float carPrevZ = 0;
     bool carPlaced = false;
+    uint64_t boarding = 0;      // getting into a car of ours by the door, since
     bool exclDriver = false;
     bool engineOn = false;
     bool engineNearWoke = false;
@@ -2122,10 +2123,12 @@ void showAgain(uint16_t id, Remote& rm) {
 
 // A remote player in a vehicle (its VEHICLE node): put in its seat, once the vehicle exists here.
 // true: it is in a vehicle, nothing else moves it. Out of one: it gets out, then walks.
+bool guardedEnterSeat(Ped me, Vehicle v, int seat, float speed);
 bool seatPed(uint16_t id, Remote& rm, uint64_t now) {
     bool inAny = PED::IS_PED_IN_ANY_VEHICLE(rm.ped, FALSE, FALSE, FALSE);
     if (!rm.vehNet) {
         showAgain(id, rm);
+        rm.boarding = 0;
         if (!inAny) {
             rm.leaving = 0;
             return false;
@@ -2161,6 +2164,21 @@ bool seatPed(uint16_t id, Remote& rm, uint64_t now) {
     Ped meNow = PLAYER::PLAYER_PED_ID();
     bool weEnter = rm.seat < 0 && (PED::IS_PED_GETTING_INTO_A_VEHICLE(meNow) || PED::IS_PED_JACKING(meNow));
     if (weEnter) rm.lastSeatTry = now;
+    if (in == rm.ped) rm.boarding = 0;
+    // Into a standing car of ours: by the door, as anyone would. Put there if that takes too long or we drive off.
+    if (in != rm.ped && !in.valid() && !inAny && !weEnter && !rm.crowd) {
+        bool ours = false;
+        for (auto& [local, mv] : g_myVehicles) ours = ours || mv.veh == v;
+        if (ours) {
+            Vector3 a = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), b = ENTITY::GET_ENTITY_COORDS(v, FALSE);
+            bool can = std::hypot(a.x - b.x, a.y - b.y) < 12.0f && std::fabs(a.z - b.z) < 3.0f && ENTITY::GET_ENTITY_SPEED(v) < 2.0f;
+            if (!rm.boarding) {
+                rm.boarding = now;
+                if (can && guardedEnterSeat(rm.ped, v, rm.seat, 2.0f)) logf("player %u (%s): gets into our car, seat %d", id, rm.name.c_str(), rm.seat);
+            }
+            if (can && now - rm.boarding < 7000) return true;
+        }
+    }
     if (in != rm.ped && now - rm.lastSeatTry > 1000) {
         bool first = rm.lastSeatTry == 0;
         rm.lastSeatTry = now;
@@ -3800,6 +3818,15 @@ bool findFriendCarToEnter(Ped me, float maxDist, Vehicle& outVeh, const Remote*&
         float d = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
         if (d < bestDist) { bestDist = d; bestVeh = car.ped; bestWho = who; }
     }
+    for (auto& [local, mv] : g_myVehicles) {  // a car of ours someone else is at the wheel of (chauffeur.h)
+        if (!mv.net || !mv.veh.valid() || !ENTITY::DOES_ENTITY_EXIST(mv.veh)) continue;
+        for (auto& [pn, rm] : g_remotes) {
+            if (rm.kind != ENTITY_PLAYER || !rm.spawned || rm.left || rm.vehNet != mv.net || rm.seat >= 0) continue;
+            Vector3 c = ENTITY::GET_ENTITY_COORDS(mv.veh, FALSE);
+            float d = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
+            if (d < bestDist) { bestDist = d; bestVeh = mv.veh; bestWho = &rm; }
+        }
+    }
     if (!bestWho) return false;
     for (auto& [local, mv] : g_myVehicles) {
         if (!mv.veh.valid() || mv.veh == bestVeh || !ENTITY::DOES_ENTITY_EXIST(mv.veh)) continue;
@@ -3818,7 +3845,7 @@ bool findFriendCarToEnter(Ped me, float maxDist, Vehicle& outVeh, const Remote*&
     outDist = bestDist;
     return true;
 }
-bool guardedEnterSeat(Ped me, Vehicle v, int seat, float speed = 1.0f) {
+bool guardedEnterSeat(Ped me, Vehicle v, int seat, float speed) {
     __try {
         // flag 0: normal walk/open-door/enter animation without auto-resuming if cancelled.
         TASK::TASK_ENTER_VEHICLE(me, v, 10000, seat, speed, 0);
@@ -3953,6 +3980,8 @@ void noJackStep(Ped me, uint64_t now) {
         uint16_t carNet = 0;
         for (auto& [net, rm] : g_remotes)
             if (rm.kind == ENTITY_VEHICLE && rm.spawned && rm.ped == v) { carNet = net; break; }
+        for (auto& [local, mv] : g_myVehicles)
+            if (mv.veh == v) carNet = mv.net;
         if (!carNet) return;
         const Remote* who = nullptr;
         Entity drv = pedInSeat(v, -1);
@@ -4304,10 +4333,12 @@ void goTo(const std::vector<uint8_t>& b) {
     ui::notice("/tp", "to " + to, kit::kIce);
 }
 
+namespace chauffeur { void heard(std::string line); }
 // A line we typed, to the server (KIND_CHAT); it comes back to us with everyone else's copy.
 void ui::sendChat(const std::string& line) {
     if (carCommand(line) || rideCommand(line) || heist::command(line)) return;  // ours, not the server's
     if (entsCommand(line) || markCommand(line)) return;
+    chauffeur::heard(line);
     sendBlob(8, std::vector<uint8_t>(line.begin(), line.end()));
     logf("chat: sent %zu bytes", line.size());
 }
@@ -5469,6 +5500,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "clothes.h"
 #include "crowd.h"
 #include "people.h"
+#include "chauffeur.h"
 #include "population.h"
 #include "combatsync.h"
 
@@ -6144,6 +6176,7 @@ void tickBody() {
     csync::step(me, now);
     crowd::frame(me, now);
     crowd::hideFar(me, now);
+    chauffeur::step(me, now);
     pedLab(me, now);
     weaponLab(me, now);
     taskSweep(now);

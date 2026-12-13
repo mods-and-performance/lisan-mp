@@ -11,6 +11,8 @@
 //!   hit: goes to the nearest of the player's people (crowd=host) and hits them: they run, or hit back.
 //!   steal: goes to the nearest of the player's cars (crowd=host), takes it, sits in it for a while and gets out. It does
 //!          not drive it: it has no map.
+//!   drive: takes the wheel of the player's car once they are out of it (ride.rs); stop; out. Unasked, it gets into their
+//!          car beside them, and out with them.
 //! With --center x,y,z it waits there (outside a store: /tp <its name>) until the player comes; /bring works anywhere.
 //! cop: goes on duty when the player robs, and runs after them.
 
@@ -18,10 +20,11 @@ use vimp_proto::blob;
 use vimp_proto::client::Client;
 use vimp_proto::heist::*;
 use vimp_proto::{
-    appearance, read_appearance, vehicle, Pose, ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE, F_VEHICLE, NODE_APPEARANCE, NODE_IDENTITY, NODE_MOOD,
+    appearance, read_appearance, read_vehicle, vehicle, Pose, ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE, F_VEHICLE, NODE_APPEARANCE, NODE_IDENTITY, NODE_MOOD,
     NODE_VEHICLE, NODE_WEAPON,
 };
 
+use crate::ride::{Now, Ride, WHEEL};
 use crate::{gait, heading_of, shot, weapon, PISTOL, SEND_HZ};
 
 const POINT_M: f32 = 0.5;
@@ -100,6 +103,9 @@ pub struct Heister {
     stealing: Option<Stealing>,
     /// The car we took and left there: its pose goes on.
     left_car: Option<Pose>,
+    ride: Ride,
+    /// What we last said of our seat.
+    sat: Option<(u16, i8)>,
     tokens: u16,
     /// holdup: where it waits for the player; None once they came.
     post: Option<[f32; 3]>,
@@ -151,6 +157,7 @@ impl Heister {
         self.post = None;
         self.hitting = None;
         self.stealing = None;
+        self.ride.out();
     }
 
     fn say(&self, cl: &mut Client, line: &str) {
@@ -163,6 +170,17 @@ impl Heister {
         let s = now as f32 / 1000.0;
         println!("{s:7.1} holdup: asked to \"{word}\"");
         let me = self.here();
+        match word.as_str() {
+            "drive" if self.ride.seat.is_some_and(|s| s.1 == WHEEL) => return self.say(cl, "Get in beside me. Set a marker on the map, or I just drive around."),
+            "drive" if self.ride.last.is_none() || self.post.is_some() => return self.say(cl, "Get a car first, with me near you. /bring gets me to you."),
+            "drive" => {
+                self.ride.drive = true;
+                return self.say(cl, if player.is_some_and(|p| p.flags & F_VEHICLE != 0) { "Stop and get out, I take the wheel." } else { "I take the wheel. Get in beside me." });
+            }
+            "stop" => return self.say(cl, if self.ride.seat.is_some_and(|s| s.1 == WHEEL) { "Stopping." } else { "I am not driving." }),
+            "out" => return self.ride.out(),
+            _ => {}
+        }
         let Some(p) = player.filter(|p| self.post.is_none() && gap(me, p.pos) < 25.0) else {
             return self.say(cl, "I am not with you. Type: /bring");
         };
@@ -215,8 +233,60 @@ impl Heister {
                     None => self.say(cl, "No car near here that I can take. Wait for one to stop."),
                 }
             }
-            _ => self.say(cl, "I know: rosa rob (inside a store), rosa hit and rosa steal (on the street). /bring gets me to you."),
+            _ => self.say(cl, "I know: rosa rob (inside a store), rosa hit and rosa steal (on the street), rosa drive and rosa stop (your car). /bring gets me to you."),
         }
+    }
+
+    /// holdup: in and out of the player's car (ride.rs). The pose of the car we are in.
+    fn ride_step(&mut self, cl: &mut Client, id: u16, player: Option<Pose>, theirs: Option<(u16, i8)>, now: u64) -> Option<Pose> {
+        self.ride.player(theirs, now);
+        let pose = |cl: &Client, net: u16| cl.remotes.get(&net).and_then(|r| r.timeline.last_t().and_then(|t| r.timeline.at(t)));
+        if self.post.is_none() && !self.trail.is_empty() {
+            let net = self.ride.car();
+            let car = net.and_then(|n| pose(cl, n));
+            let taken = |s: i8| {
+                cl.remotes.values().any(|r| {
+                    matches!(r.kind, ENTITY_PLAYER | ENTITY_PED) && r.nodes.get(&NODE_VEHICLE).and_then(|x| read_vehicle(&x.1)) == net.map(|n| (n, s))
+                })
+            };
+            let here = self.here();
+            let far = |p: Option<[f32; 3]>| p.zip(car).map_or(f32::MAX, |(p, c)| gap(p, c.pos));
+            let busy = self.hitting.is_some() || self.stealing.is_some() || self.held.as_ref().is_some_and(|h| h.0.state == HELD_HELD);
+            let n = Now {
+                ms: now,
+                theirs,
+                free: (0..3).find(|&s| !taken(s)),
+                there: car.is_some(),
+                ours_m: far(Some(here)),
+                theirs_m: far(player.map(|p| p.pos)),
+                busy,
+            };
+            self.ride.step(&n);
+        }
+        let seat = self.ride.seat;
+        if seat != self.sat {
+            let s = now as f32 / 1000.0;
+            match seat {
+                Some((net, WHEEL)) => println!("{s:7.1} ride: at the wheel of car {net}"),
+                Some((net, at)) => println!("{s:7.1} ride: into car {net}, seat {at}"),
+                None => println!("{s:7.1} ride: out of the car"),
+            }
+            let (net, at) = seat.unwrap_or((0, 0));
+            cl.set_node(id, NODE_VEHICLE, vehicle(net, at));
+            if let (None, Some((net, at))) = (seat, self.sat) {
+                // Beside our door: the way there was by car.
+                if let Some(c) = pose(cl, net).filter(|c| gap(c.pos, self.here()) < 60.0) {
+                    let side = if at == WHEEL { -1.8 } else { 1.8 };
+                    self.trail = vec![[c.pos[0] + side * c.heading.cos(), c.pos[1] + side * c.heading.sin(), c.pos[2]]];
+                    self.at = 0.0;
+                }
+            }
+            self.sat = seat;
+        }
+        let car = pose(cl, seat?.0)?;
+        self.trail = vec![car.pos];
+        self.at = 0.0;
+        Some(car)
     }
 
     /// One step of taking a car: where it is now, and whether it sits in it. None: not on it.
@@ -431,18 +501,21 @@ impl Heister {
             cl.send_blob(blob::KIND_HELLO_CHAT, &[]);
             cl.send_blob(blob::KIND_HEIST, &[ACT_INSIDE, 1]);
         }
-        let player = cl.remotes.values().find_map(|r| {
+        let found = cl.remotes.values().find_map(|r| {
             let name = String::from_utf8_lossy(&r.nodes.get(&NODE_IDENTITY)?.1).into_owned();
             let human = r.kind == ENTITY_PLAYER && !name.starts_with(prefix) && !names.contains(&name);
-            human.then(|| r.timeline.last_t().and_then(|t| r.timeline.at(t))).flatten()
+            let pose = human.then(|| r.timeline.last_t().and_then(|t| r.timeline.at(t))).flatten()?;
+            Some((pose, r.nodes.get(&NODE_VEHICLE).and_then(|x| read_vehicle(&x.1)).filter(|v| v.0 != 0)))
         });
+        let player = found.map(|f| f.0);
         if let (Some(post), Some(p)) = (self.post, player) {
             if gap(post, p.pos) < 15.0 {
                 println!("{:7.1} holdup: the player is here", now as f32 / 1000.0);
                 self.post = None;
             }
         }
-        if let Some(p) = player.filter(|_| self.post.is_none()) {
+        let car = if self.holdup { self.ride_step(cl, id, player, found.and_then(|f| f.1), now) } else { None };
+        if let Some(p) = player.filter(|_| self.post.is_none() && car.is_none()) {
             self.follow(p.pos);
         }
         if self.trail.is_empty() {
@@ -572,6 +645,11 @@ impl Heister {
         }
         if self.holdup {
             self.obey(cl, player, now);
+        }
+        if let Some(car) = car {
+            self.hold_up(cl, player, now);
+            cl.set_node(id, NODE_WEAPON, weapon(0, false));
+            return cl.send_move(id, Pose { flags: F_VEHICLE, ..car }, now);
         }
         let was = self.hitting.as_ref().map_or(was, |h| h.pos);
         let was = self.stealing.as_ref().map_or(was, |h| h.pos);

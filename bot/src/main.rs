@@ -8,6 +8,7 @@
 //! walking, stopping and turning are all seen.
 
 mod heist;
+mod ride;
 
 use vimp_proto::blob;
 use std::collections::BTreeMap;
