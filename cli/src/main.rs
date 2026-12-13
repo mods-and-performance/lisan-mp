@@ -231,6 +231,183 @@ impl Runner {
     }
 }
 
+/// A larp folder may hold two builds: the everyday `larp.exe`, and `larp.exe.mp`, the one that loads
+/// vimp.asi. That one plays, but under the name larp.exe: the graphics driver keeps its compiled shaders by
+/// program name, and under a new name it made them all again while the game ran, until the card gave up
+/// (12-13). The everyday one waits beside it meanwhile and comes back when the game closes (cmd_tidy).
+const MOD_READY: &str = "larp.exe.mp";
+const EVERYDAY: &str = "larp.exe.vimp-everyday";
+
+/// Puts the mod-ready build in larp.exe's place; what to start.
+fn swap_in(mp: &Path) -> Result<PathBuf, String> {
+    let (exe, kept) = (mp.with_file_name("larp.exe"), mp.with_file_name(EVERYDAY));
+    if same_file(&exe, mp) {
+        return Ok(exe); // left there by a start that was cut off: the everyday one is still kept, if there was one
+    }
+    let no = |e: std::io::Error| format!("cannot put the mod-ready larp in place ({e}): is a game still open?");
+    // Never half a file under either name.
+    let part = mp.with_file_name("larp.exe.vimp-part");
+    std::fs::copy(mp, &part).map_err(no)?;
+    if exe.is_file() {
+        if let Err(e) = std::fs::rename(&exe, &kept) {
+            let _ = std::fs::remove_file(&part);
+            return Err(no(e));
+        }
+    }
+    if let Err(e) = std::fs::rename(&part, &exe) {
+        let _ = std::fs::rename(&kept, &exe);
+        return Err(no(e));
+    }
+    Ok(exe)
+}
+
+/// The everyday larp.exe back in its place.
+fn swap_out(bin: &Path) {
+    let (exe, kept) = (bin.join("larp.exe"), bin.join(EVERYDAY));
+    if !kept.is_file() {
+        return;
+    }
+    // Someone else put another larp.exe there meanwhile: that one stays.
+    if !same_file(&exe, &bin.join(MOD_READY)) {
+        let _ = std::fs::remove_file(&kept);
+        return;
+    }
+    for _ in 0..40 {
+        if std::fs::rename(&kept, &exe).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn mod_ready(exe: PathBuf) -> PathBuf {
+    if exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("larp.exe")) {
+        let mp = exe.with_file_name(MOD_READY);
+        if mp.is_file() {
+            return mp;
+        }
+    }
+    exe
+}
+
+impl Runner {
+    /// The everyday larp.exe beside it must not load our mods: they are there only while we play.
+    pub fn split(&self) -> bool {
+        self.exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(MOD_READY))
+    }
+}
+
+/// How a larp package with an options.ini starts the game (its bin\\launch.ps1): the same here.
+#[derive(Default, Debug, PartialEq)]
+struct PackageStart {
+    env: Vec<(String, String)>,
+    args: Vec<String>,
+}
+
+fn package_start(r: &Runner) -> Option<PackageStart> {
+    if r.kind != RunnerKind::Larp || !r.root.join("bin").join("launch.ps1").is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(r.root.join("options.ini")).ok()?;
+    let mut opt: BTreeMap<String, String> = BTreeMap::new();
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let line = line.split([';', '#']).next().unwrap_or("");
+        if let Some((k, v)) = line.split_once('=') {
+            opt.insert(k.trim().to_ascii_lowercase(), v.trim().to_ascii_lowercase());
+        }
+    }
+    let get = |k: &str, none: &str| opt.get(k).filter(|v| !v.is_empty() && *v != none).cloned();
+    let mut s = PackageStart::default();
+    let mut put = |k: &str, v: String| s.env.push((k.into(), v));
+    put("LARP_FRAME_RATE", get("frame_rate", "").unwrap_or_else(|| "60".into()));
+    put("LARP_FSR_VERSION", "3".into());
+    put("LARP_ALIAS_SHARE", "1".into());
+    if let Some(v) = get("pipeline_wait_ms", "0") {
+        put("LARP_PIPELINE_WAIT_MS", v);
+    }
+    if let Some(v) = get("wave_lanes", "default") {
+        put("LARP_HOST_MAX_WAVE", v);
+    }
+    if let Some(v) = get("fsr_fg_version", "default") {
+        put("LARP_FSR_FG_VERSION", v);
+    }
+    if let Some(v) = get("pipeline_threads", "default") {
+        put("LARP_PRELOAD_THREADS", v);
+    }
+    let on = |k: &str| opt.get(k).is_some_and(|v| v == "on");
+    if on("darner_mouse") {
+        put("LARP_MNK", "1".into());
+    }
+    // The card's crash recorder: with the mod-ready build the world came up every time with it on.
+    if on("gpu_debug") || r.split() {
+        put("LARP_D3D12_DRED", "1".into());
+    }
+    if on("gpu_breakdown") {
+        put("LARP_CARD_TIMES", "1".into());
+    }
+    if opt.get("crash_safe_shaders").is_some_and(|v| v == "all") {
+        put("LARP_NO_LIVE_QUADS", "all".into());
+    }
+    if opt.get("heap_dedup").is_none_or(|v| v == "on") {
+        put("RUST_HEAP_DEDUP", "1".into());
+    }
+    if on("frame_times") {
+        put("RUST_FRAME_TIMES", r.root.join("logs").join("frame-times.csv").display().to_string());
+    }
+    for (k, flag) in [("stream_budget", "--stream-budget"), ("card_budget", "--card-budget")] {
+        if let Some(v) = get(k, "default") {
+            s.args.extend([flag.to_string(), v]);
+        }
+    }
+    Some(s)
+}
+
+/// Whether the layer's own settings.ini (data\\<title>\\settings.ini) sets `key`: then we force nothing.
+fn layer_sets(root: &Path, key: &str) -> bool {
+    let Ok(dir) = std::fs::read_dir(root.join("data")) else { return false };
+    dir.flatten().any(|e| {
+        std::fs::read_to_string(e.path().join("settings.ini")).unwrap_or_default().lines().any(|l| {
+            l.split_once('=').is_some_and(|(k, v)| k.trim() == key && !v.trim().is_empty() && v.trim() != "default")
+        })
+    })
+}
+
+/// The layer to start with when none was picked: among the folders beside the usual programs and games,
+/// one with the game behind it; the mod-ready build first, then the one played last.
+fn find_layer(roots: &[PathBuf]) -> Option<PathBuf> {
+    let mut best: Option<((bool, std::time::SystemTime), PathBuf)> = None;
+    for p in roots.iter().filter_map(|r| std::fs::read_dir(r).ok()).flatten().flatten().map(|e| e.path()) {
+        let Some(r) = detect_runner(&p) else { continue };
+        if layer_game(&r.root).is_none() {
+            continue;
+        }
+        let played = ["logs", "data"]
+            .iter()
+            .filter_map(|d| std::fs::metadata(p.join(d)).and_then(|m| m.modified()).ok())
+            .max()
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let rank = (r.split(), played);
+        if best.as_ref().is_none_or(|(b, _)| rank > *b) {
+            best = Some((rank, p));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn layer_roots() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+        v.push(PathBuf::from(l).join("Programs"));
+    }
+    if let Some(u) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        v.extend([u.join("Downloads"), u.join("Desktop")]);
+    }
+    for d in 'C'..='H' {
+        v.extend([PathBuf::from(format!("{d}:\\")), PathBuf::from(format!("{d}:\\Games"))]);
+    }
+    v
+}
+
 fn classify_exe_name(name: &str) -> RunnerKind {
     let n = name.to_ascii_lowercase();
     if n == "larp.exe" || n.starts_with("larp-") || n.starts_with("lisan") {
@@ -268,7 +445,7 @@ pub fn detect_runner(p: &Path) -> Option<Runner> {
             return None;
         }
         let (root, work_dir) = root_from_exe(p);
-        return Some(Runner { kind: classify_exe_name(&name), root, exe: p.to_path_buf(), work_dir });
+        return Some(Runner { kind: classify_exe_name(&name), root, exe: mod_ready(p.to_path_buf()), work_dir });
     }
     if !p.is_dir() {
         return None;
@@ -294,7 +471,7 @@ pub fn detect_runner(p: &Path) -> Option<Runner> {
         }
         if exe.is_file() {
             let work_dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(|| p.to_path_buf());
-            return Some(Runner { kind: *kind, root: p.to_path_buf(), exe, work_dir });
+            return Some(Runner { kind: *kind, root: p.to_path_buf(), exe: mod_ready(exe), work_dir });
         }
     }
     None
@@ -695,19 +872,8 @@ fn game_exe(ctx: &Ctx, larp: &Path, given: Option<String>) -> Result<PathBuf, St
         let p = PathBuf::from(g);
         return if p.is_file() { Ok(p) } else { Err(format!("{} not found", p.display())) };
     }
-    for hint in ["game-dir.txt", "play.txt"] {
-        let raw = std::fs::read_to_string(larp.join(hint)).unwrap_or_default();
-        let line = raw.lines().next().unwrap_or("").trim().trim_matches('"');
-        if !line.is_empty() {
-            let cand = PathBuf::from(line);
-            if cand.is_file() {
-                return Ok(cand);
-            }
-            let exe = cand.join("game_scarlett_master.exe");
-            if exe.is_file() {
-                return Ok(exe);
-            }
-        }
+    if let Some(g) = layer_game(larp) {
+        return Ok(g);
     }
     if let Some(g) = std::env::var_os("VIMP_GAME").map(PathBuf::from).filter(|p| p.is_file()) {
         Ok(g)
@@ -718,6 +884,19 @@ fn game_exe(ctx: &Ctx, larp: &Path, given: Option<String>) -> Result<PathBuf, St
 
 // Last guesses come from the environment: VIMP_LARP (the larp folder), VIMP_GAME (the game executable) and
 // VIMP_STREAMLINE (the folder of NVIDIA Streamline's 64-bit binaries, for DLSS).
+
+/// The game a layer's folder names (game-dir.txt, or VODKA's play.txt).
+fn layer_game(larp: &Path) -> Option<PathBuf> {
+    ["game-dir.txt", "play.txt"].iter().find_map(|hint| {
+        let raw = std::fs::read_to_string(larp.join(hint)).ok()?;
+        let line = raw.trim_start_matches('\u{feff}').lines().next()?.trim().trim_matches('"').to_string();
+        if line.is_empty() {
+            return None;
+        }
+        let p = PathBuf::from(line);
+        [p.clone(), p.join("game_scarlett_master.exe")].into_iter().find(|p| p.is_file())
+    })
+}
 
 fn quote(s: &str) -> String {
     format!("\"{s}\"")
@@ -804,6 +983,7 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // The environment: what we were given (a launcher's LARP_*), then the flags, then VI:MP's.
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     let inherited = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let package = package_start(&runner);
     let defaults = [
         ("LARP_DATA_DIR", larp.join("data").display().to_string()),
         ("LARP_CACHE_DIR", larp.join("cache").display().to_string()),
@@ -814,8 +994,20 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         ("NO_COLOR", "1".into()),
     ];
     for (k, v) in defaults {
-        if inherited(k).is_none() {
+        // What the layer's own settings say stays, unless it was picked here.
+        let own = match k {
+            "LARP_RESOLUTION" => layer_sets(&larp, "resolution"),
+            "LARP_UPSCALER" => layer_sets(&larp, "upscaler"),
+            "LARP_CONTROLS" | "LARP_PROMPTS" => package.is_some(),
+            _ => false,
+        };
+        if !own && inherited(k).is_none() {
             env.insert(k.into(), v);
+        }
+    }
+    for (k, v) in package.iter().flat_map(|p| p.env.iter().cloned()) {
+        if inherited(&k).is_none() {
+            env.insert(k, v);
         }
     }
     for (k, v) in set {
@@ -865,8 +1057,14 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         env.insert(k, v);
     }
 
-    let args = runner.build_args(&game, &console, &extra);
-    let larp_exe = runner.exe.clone();
+    let mut all = package.as_ref().map(|p| p.args.clone()).unwrap_or_default();
+    all.extend(extra.iter().cloned());
+    // Past the intro to the press-a-button screen, as the package's own start does.
+    if package.is_some() && !fresh && !extra.iter().any(|e| e == "--") {
+        all.extend(["--".to_string(), "-skipToIIS".to_string()]);
+    }
+    let args = runner.build_args(&game, &console, &all);
+    let mut larp_exe = if runner.split() { runner.exe.with_file_name("larp.exe") } else { runner.exe.clone() };
 
     println!(
         "server {server} as {} ({})",
@@ -902,6 +1100,20 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         Ok(e) => e,
         Err(e) => return fail(format!("cannot use {}: {e}", log.display())),
     };
+    if runner.split() {
+        larp_exe = match swap_in(&runner.exe) {
+            Ok(p) => p,
+            Err(e) => return fail(e),
+        };
+    }
+    let undo = || {
+        if runner.split() {
+            swap_out(&bin);
+            if !no_install {
+                take_out(&larp);
+            }
+        }
+    };
     // Our own stdout/stderr may be a pipe a caller reads to the end: the game must not inherit it, or the
     // caller waits until the game closes.
     no_inherit_std();
@@ -931,7 +1143,10 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         });
         let mut child = match child {
             Ok(ch) => ch,
-            Err(e) => return fail(format!("cannot start {}: {e}", larp_exe.display())),
+            Err(e) => {
+                undo();
+                return fail(format!("cannot start {}: {e}", larp_exe.display()));
+            }
         };
         // larp stays while the game runs: one that fails within STARTUP did not start it.
         let start = Instant::now();
@@ -939,10 +1154,12 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             match child.try_wait() {
                 // Ended well: it handed the game on (larp normally stays while the game runs; not a failure).
                 Ok(Some(st)) if st.success() => {
+                    undo();
                     println!("larp handed the game on and ended, log {}", log.display());
                     return ExitCode::SUCCESS;
                 }
                 Ok(Some(st)) => {
+                    undo();
                     let tail = log_tail(&log, 6);
                     return fail(format!(
                         "larp stopped at once ({st}): the game did not start. Its log: {}{}",
@@ -955,8 +1172,23 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             }
         }
         println!("started larp (pid {}), log {}", child.id(), log.display());
+        if runner.split() && !wait {
+            // Waits for the game to close, then puts the everyday larp back and takes our mods out (cmd_tidy).
+            if let Ok(me) = std::env::current_exe() {
+                let mut t = Command::new(me);
+                t.args(["tidy", &child.id().to_string(), &larp.display().to_string()]);
+                t.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+                t.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+                if t.spawn().is_err() {
+                    t.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+                    let _ = t.spawn();
+                }
+            }
+        }
         if wait {
-            return match child.wait() {
+            let ended = child.wait();
+            undo();
+            return match ended {
                 Ok(s) => ExitCode::from(s.code().unwrap_or(1).clamp(0, 255) as u8),
                 Err(e) => fail(e.to_string()),
             };
@@ -968,6 +1200,49 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         let _ = (c, wait, args);
         fail("vimp play runs on Windows only")
     }
+}
+
+/// Takes ViceHook.dll and vimp.asi out of `larp`\\mods; vimp.ini and the logs stay. A file the closing game
+/// still holds is tried again for a while.
+fn take_out(larp: &Path) {
+    for f in ["vimp.asi", "ViceHook.dll"] {
+        let p = larp.join("mods").join(f);
+        for _ in 0..20 {
+            if !p.exists() || std::fs::remove_file(&p).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+/// `vimp tidy PID LARP` (started by play): the everyday larp.exe in the same folder must not load our mods.
+fn cmd_tidy(a: &mut Args) -> ExitCode {
+    let (pid, larp) = (a.next().and_then(|p| p.parse::<u32>().ok()), a.next());
+    a.done();
+    let (Some(pid), Some(larp)) = (pid, larp) else { return fail("tidy PID LARP") };
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+            fn WaitForSingleObject(h: *mut std::ffi::c_void, ms: u32) -> u32;
+            fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
+        }
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        unsafe {
+            let h = OpenProcess(SYNCHRONIZE, 0, pid);
+            if !h.is_null() {
+                WaitForSingleObject(h, u32::MAX);
+                CloseHandle(h);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = pid;
+    let larp = Path::new(&larp);
+    swap_out(&larp.join("bin"));
+    take_out(larp);
+    ExitCode::SUCCESS
 }
 
 /// How long a larp that started the game has run at least (it stays until the game closes).
@@ -1018,6 +1293,17 @@ fn log_tail(path: &Path, n: usize) -> Vec<String> {
 /// The profile (and the legal screens it accepted) and the settings stay, so the game goes straight to a new game.
 /// The game autosaves into this folder while it runs (a SARC* slot in the middle of the prologue), and the next
 /// start would load that save instead of a new game: every start clears the save slots again.
+/// The layer's settings.ini changed since our copy was made or changed: ours follows.
+fn newer_settings(from: &Path, to: &Path) {
+    let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    for e in std::fs::read_dir(from).into_iter().flatten().flatten() {
+        let (a, b) = (e.path().join("settings.ini"), to.join(e.file_name()).join("settings.ini"));
+        if time(&a).is_some() && time(&a) > time(&b) && b.parent().is_some_and(Path::is_dir) {
+            let _ = std::fs::copy(&a, &b);
+        }
+    }
+}
+
 fn fresh_data(from: &Path, to: &Path) -> Result<(), String> {
     let mark = to.with_extension("made");
     if mark.exists() {
@@ -1025,6 +1311,7 @@ fn fresh_data(from: &Path, to: &Path) -> Result<(), String> {
         if n > 0 {
             println!("  cleared {n} autosave(s) from {}", to.display());
         }
+        newer_settings(from, to);
         return Ok(());
     }
     if !from.is_dir() {
@@ -1184,9 +1471,11 @@ fn cmd_update(ctx: &Ctx, a: &mut Args) -> ExitCode {
             if !done.kept.is_empty() {
                 println!("Yours, kept as they are: {}", done.kept.join(", "));
             }
-            // The new client goes into larp's mods now (vimp.ini there stays as it is).
+            // The new client goes into larp's mods now (vimp.ini there stays as it is). Not where the everyday
+            // larp would load it: there each start puts it in and takes it out.
             let ctx = Ctx::load();
-            if let Ok(larp) = ctx.larp(None) {
+            let split = |l: &PathBuf| detect_runner(l).is_some_and(|r| r.split());
+            if let Some(larp) = ctx.larp(None).ok().filter(|l| !split(l)) {
                 match install(&ctx, &larp, false) {
                     Ok(notes) => notes.iter().for_each(|n| println!("  {n}")),
                     Err(e) => println!("  larp's mods: {e}"),
@@ -1328,6 +1617,7 @@ fn main() -> ExitCode {
         "servers" | "list" => cmd_servers(&mut ctx, &mut a),
         "info" => cmd_info(&mut a),
         "install" => cmd_install(&ctx, &mut a),
+        "tidy" => cmd_tidy(&mut a),
         "remove" | "uninstall" => cmd_remove(&ctx, &mut a),
         "status" => cmd_status(&ctx, &mut a),
         "play" | "connect" => cmd_play(&ctx, &mut a),
@@ -1465,6 +1755,81 @@ mod tests {
         // larp's own data keeps its saves.
         assert!(slots(&from).join("SARC0001~aa").is_dir());
         assert_eq!(clear_saves(&to).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_larp_package_starts_as_its_own_launcher_does() {
+        let root = std::env::temp_dir().join(format!("vimp-package-{}-{}", std::process::id(), now_ms()));
+        let layer = |name: &str, mp: bool| {
+            let d = root.join(name);
+            std::fs::create_dir_all(d.join("bin")).unwrap();
+            std::fs::write(d.join("bin").join("larp.exe"), b"").unwrap();
+            if mp {
+                std::fs::write(d.join("bin").join("larp.exe.mp"), b"").unwrap();
+            }
+            d
+        };
+        let (plain, two) = (layer("a-plain", false), layer("b-two", true));
+        let r = detect_runner(&two).unwrap();
+        assert!(r.split() && r.kind == RunnerKind::Larp && r.root == two);
+        // larp.exe picked by hand is the same.
+        assert_eq!(detect_runner(&two.join("bin").join("larp.exe")), Some(r.clone()));
+        assert!(!detect_runner(&plain).unwrap().split());
+
+        // options.ini counts only in a package with its own launch.ps1.
+        std::fs::write(two.join("options.ini"), "; a comment\nstream_budget = 5000\ncard_budget = default\r\ndarner_mouse = on ; x\ncrash_safe_shaders = all\npipeline_threads = max\nframe_rate = 40\nheap_dedup = off\n").unwrap();
+        assert_eq!(package_start(&r), None);
+        std::fs::write(two.join("bin").join("launch.ps1"), b"").unwrap();
+        let s = package_start(&r).unwrap();
+        assert_eq!(s.args, ["--stream-budget", "5000"]);
+        let env: BTreeMap<_, _> = s.env.into_iter().collect();
+        for (k, v) in [("LARP_FRAME_RATE", "40"), ("LARP_MNK", "1"), ("LARP_NO_LIVE_QUADS", "all"), ("LARP_PRELOAD_THREADS", "max"), ("LARP_D3D12_DRED", "1")] {
+            assert_eq!(env.get(k).map(String::as_str), Some(v), "{k}");
+        }
+        assert!(!env.contains_key("RUST_HEAP_DEDUP") && !env.contains_key("LARP_HOST_MAX_WAVE"));
+
+        let data = two.join("data").join("T");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("settings.ini"), "resolution = 1920x1080\nupscaler = default\n").unwrap();
+        assert!(layer_sets(&two, "resolution") && !layer_sets(&two, "upscaler") && !layer_sets(&plain, "resolution"));
+
+        // Found without being told: only with a game behind it, the mod-ready one first.
+        assert_eq!(find_layer(&[root.clone()]), None);
+        std::fs::write(root.join("game_scarlett_master.exe"), b"").unwrap();
+        for d in [&plain, &two] {
+            std::fs::write(d.join("game-dir.txt"), root.display().to_string()).unwrap();
+        }
+        std::fs::create_dir_all(plain.join("logs")).unwrap();
+        assert_eq!(find_layer(&[root.join("nowhere"), root.clone()]), Some(two.clone()));
+
+        // The mod-ready build plays as larp.exe; the everyday one comes back, also after a start that was cut off.
+        let bin = two.join("bin");
+        let has = |n: &str| std::fs::read_to_string(bin.join(n)).unwrap_or_default();
+        std::fs::write(bin.join("larp.exe"), "everyday").unwrap();
+        std::fs::write(bin.join("larp.exe.mp"), "mod-ready").unwrap();
+        for _ in 0..2 {
+            assert_eq!(swap_in(&r.exe).unwrap(), bin.join("larp.exe"));
+            assert_eq!((has("larp.exe"), has(EVERYDAY)), ("mod-ready".into(), "everyday".into()));
+        }
+        swap_out(&bin);
+        assert_eq!((has("larp.exe"), bin.join(EVERYDAY).exists()), ("everyday".into(), false));
+        swap_out(&bin);
+        assert_eq!(has("larp.exe"), "everyday");
+        // A larp.exe updated while we played is kept.
+        swap_in(&r.exe).unwrap();
+        std::fs::write(bin.join("larp.exe"), "newer").unwrap();
+        swap_out(&bin);
+        assert_eq!((has("larp.exe"), bin.join(EVERYDAY).exists()), ("newer".into(), false));
+
+        // Afterwards the mods are out, the settings stay.
+        std::fs::create_dir_all(two.join("mods")).unwrap();
+        for f in ["vimp.asi", "ViceHook.dll", "vimp.ini"] {
+            std::fs::write(two.join("mods").join(f), b"").unwrap();
+        }
+        take_out(&two);
+        let left: Vec<_> = std::fs::read_dir(two.join("mods")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["vimp.ini"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

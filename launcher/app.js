@@ -101,6 +101,7 @@
 
   // ---- settings ----
   const OPTS = {
+    start_from: [['', 'A new character'], ['save', 'Your story save']],
     resolution: [['', "Layer's default"], ['1920x1080', '1920 × 1080'], ['2560x1440', '2560 × 1440'], ['3440x1440', '3440 × 1440'], ['3840x2160', '3840 × 2160']],
     upscaler: [['', "Layer's default"], ['off', 'Off'], ['dlss', 'DLSS'], ['fsr', 'FSR'], ['dittosr', 'DittoSR']],
     quality: [['', "Layer's default"], ['native', 'Native'], ['quality', 'Quality'], ['balanced', 'Balanced'], ['performance', 'Performance'], ['ultra-performance', 'Ultra performance']],
@@ -142,7 +143,7 @@
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
     $('#settings').innerHTML = `<h1>Settings</h1>
       <h2>Profile</h2>${text('name', 'Name', 'Shown over your head and in the player list.')}
-      <h2>Game</h2>${text('larp', 'Compatibility layer', 'Folder or exe: larp, VODKA, MiniXS, ReVIve, VIctory, or any compatible runner.', true)}${text('game', 'Game', 'game_scarlett_master.exe. Empty: auto-detected from game-dir.txt or play.txt.', true)}
+      <h2>Game</h2>${text('larp', 'Compatibility layer', 'Folder or exe: larp, VODKA, MiniXS, ReVIve, VIctory, or any compatible runner.', true)}${text('game', 'Game', 'game_scarlett_master.exe. Empty: auto-detected from game-dir.txt or play.txt.', true)}${pick('start_from', 'Start with', 'Your story save: the game goes on from it and saves over it as usual.')}
       <h2>Graphics and controls</h2>${pick('resolution', 'Resolution')}${pick('upscaler', 'Upscaler')}${pick('quality', 'Upscaler quality')}
       ${pick('fg', 'Frame generation', 'Needs DLSS or FSR.')}${pick('controls', 'Controls')}
       <h2>Updates</h2>${pick('auto_update', 'New versions', 'VI:MP looks for a new release on GitHub when it opens. Your config.ini, vimp.ini and server.cfg are never touched.')}
@@ -188,7 +189,7 @@
 
   const saveSettings = () => {
     const m = { cmd: 'settings' };
-    ['name', 'larp', 'game', 'resolution', 'upscaler', 'quality', 'fg', 'controls', 'auto_update', 'update_channel'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
+    ['name', 'larp', 'game', 'start_from', 'resolution', 'upscaler', 'quality', 'fg', 'controls', 'auto_update', 'update_channel'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
     document.querySelectorAll('[data-game]').forEach((el) => { m[el.id.slice(2)] = el.value; });
     send(m);
   };

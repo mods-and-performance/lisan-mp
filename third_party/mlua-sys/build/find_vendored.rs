@@ -15,6 +15,12 @@ pub fn probe_lua() {
         .include(dir.join("libs/glm"))
         .flag_if_supported("/bigobj")
         .flag_if_supported("/EHsc");
+    // Its asserts name their source file: without the folder of whoever built it.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        if let Some(src) = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2) {
+            b.flag(format!("/d1trimfile:{}\\", src.display()));
+        }
+    }
     for d in [
         "MAKE_LIB",
         "NOMINMAX",

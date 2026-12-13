@@ -17,10 +17,12 @@ param(
     [switch]$SkipRustBuild,
     [switch]$Publish,
     [switch]$Prerelease,
-    [string]$Notes = ""
+    [string]$Notes = "",
+    [string]$NotesFile = ""    # better than -Notes: a backtick in a PowerShell string eats the letter after it
 )
 
 $ErrorActionPreference = "Stop"
+if ($NotesFile) { $NotesFile = (Resolve-Path $NotesFile).Path; $Notes = [System.IO.File]::ReadAllText($NotesFile) }
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $RepoSlug = "mods-and-performance/lisan-mp"
 
@@ -79,6 +81,11 @@ Push-Location $RepoRoot
 try {
     if (-not $SkipRustBuild) {
         Write-Host "[1/4] Building Rust workspace (release)..." -ForegroundColor Yellow
+        # The builder's own folders (and user name) stay out of the programs.
+        $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+        $RustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+        $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$CargoHome=cargo", "--remap-path-prefix=$RustupHome=rustup",
+            "--remap-path-prefix=$RepoRoot=src") -join [char]0x1f
         cargo build --release
         if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
         Write-Host "[1/4] Running vimp CLI/updater tests..." -ForegroundColor Yellow
@@ -125,6 +132,32 @@ try {
     Copy-Item (Join-Path $RepoRoot "client\vimp.ini.example") $StageDir
     Copy-Item (Join-Path $RepoRoot "LICENSE") $StageDir
     Copy-Item (Join-Path $RepoRoot "THIRD_PARTY.md") $StageDir
+
+    # The licence texts of what is built into the programs.
+    $LicDir = Join-Path $StageDir "licenses"
+    New-Item -ItemType Directory -Force -Path $LicDir | Out-Null
+    $lic = @{
+        "OFL-Barlow.txt"          = "assets\fonts\OFL-Barlow.txt"
+        "OFL-BarlowCondensed.txt" = "assets\fonts\OFL-BarlowCondensed.txt"
+        "OFL-MrDafoe.txt"         = "assets\fonts\OFL-MrDafoe.txt"
+        "opus.txt"                = "third_party\opus\COPYING"
+        "glm.txt"                 = "third_party\cfxlua\libs\glm\copying.txt"
+    }
+    foreach ($n in $lic.Keys) { Copy-Item (Join-Path $RepoRoot $lic[$n]) (Join-Path $LicDir $n) }
+    Copy-Item (Join-Path $ViceHookDir "LICENSE") (Join-Path $LicDir "ViceHook.txt")
+    $lua = [System.IO.File]::ReadAllText((Join-Path $RepoRoot "third_party\cfxlua\lua.h"))
+    $at = $lua.LastIndexOf("/****")
+    if ($at -lt 0 -or -not $lua.Substring($at).Contains("Permission is hereby granted")) { throw "No licence text at the end of lua.h" }
+    [System.IO.File]::WriteAllText((Join-Path $LicDir "lua.txt"), $lua.Substring($at, $lua.LastIndexOf("*/") + 2 - $at))
+
+    # Nothing goes out with the builder's user folder in it.
+    $mine = [regex]::Escape((Split-Path $env:USERPROFILE -Leaf))
+    foreach ($f in @(Get-ChildItem $StageDir -Recurse -File) + @(Get-Item $SetupExe)) {
+        $raw = [System.IO.File]::ReadAllBytes($f.FullName)
+        foreach ($enc in @([System.Text.Encoding]::GetEncoding(28591), [System.Text.Encoding]::Unicode)) {
+            if ($enc.GetString($raw) -match "(?i)Users[\\/]+$mine") { throw "$($f.Name) has your user folder in it" }
+        }
+    }
 
     # Create zip using tar.exe (matches what update.rs extracts with).
     $tar = Join-Path $env:SystemRoot "System32\tar.exe"
@@ -174,9 +207,11 @@ try {
     if ($Publish) {
         Write-Host ""
         Write-Host "Publishing GitHub Release $Tag to $RepoSlug..." -ForegroundColor Cyan
-        $ghArgs = @("release", "create", $Tag, $ZipPath, $SetupDist, "--repo", $RepoSlug, "--title", "Lisan MP $Tag")
+        $ghArgs = @("release", "create", $Tag, $ZipPath, $SetupDist, "--repo", $RepoSlug, "--title", "Lisan MP $Tag", "--target", "main")
         if ($Prerelease) { $ghArgs += "--prerelease" }
-        if ($Notes) {
+        if ($NotesFile) {
+            $ghArgs += @("--notes-file", $NotesFile)
+        } elseif ($Notes) {
             $ghArgs += @("--notes", $Notes)
         } else {
             $ghArgs += "--generate-notes"

@@ -422,7 +422,7 @@ fn host_cfg_from(msg: &str, base: HostCfg) -> (HostCfg, Vec<String>) {
 // ---- settings and profiles ------------------------------------------------------------------------
 
 /// The keys of config.ini the Settings screen edits. The graphics ones are passed to `vimp play`.
-const SETTINGS: [&str; 10] = ["name", "larp", "game", "resolution", "upscaler", "quality", "fg", "controls", "auto_update", "update_channel"];
+const SETTINGS: [&str; 11] = ["name", "larp", "game", "start_from", "resolution", "upscaler", "quality", "fg", "controls", "auto_update", "update_channel"];
 const PLAY_OPTIONS: [(&str, &str); 5] =
     [("resolution", "--resolution"), ("upscaler", "--upscaler"), ("quality", "--quality"), ("fg", "--fg"), ("controls", "--controls")];
 
@@ -517,6 +517,8 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
             Some((w, h)) if w.parse::<u32>().is_ok() && h.parse::<u32>().is_ok() => Ok(Some(v.to_string())),
             _ => Err(format!("resolution: {v} is not WIDTHxHEIGHT")),
         },
+        // A new freeroam character is the default: no key.
+        "start_from" => one_of(&["save"]),
         "upscaler" => one_of(&["off", "dlss", "fsr", "dittosr"]),
         "quality" => one_of(&["native", "quality", "balanced", "performance", "ultra-performance"]),
         "fg" => one_of(&["off", "2x", "3x", "4x"]),
@@ -856,7 +858,7 @@ impl Host {
                         } else {
                             bin
                         };
-                        if crate::detect_runner(&root).is_some_and(|r| r.exe == p) {
+                        if crate::detect_runner(&root).is_some_and(|r| crate::detect_runner(&p).is_some_and(|q| q.exe == r.exe)) {
                             root
                         } else {
                             p
@@ -1007,8 +1009,22 @@ impl Host {
     /// On opening: ViceHook.dll and vimp.asi go into larp\mods if they are missing or another version, so
     /// Connect finds them ready. Says so when it copied something or cannot.
     fn check_client(&self) {
-        let ctx = Ctx::load();
-        let Ok(larp) = ctx.larp(None) else { return };
+        let mut ctx = Ctx::load();
+        if ctx.get("larp").is_none() && ctx.runner(None).is_err() {
+            let Some(found) = crate::find_layer(&crate::layer_roots()) else { return };
+            ctx.cfg.set("vimp", "larp", &found.display().to_string());
+            match ctx.save() {
+                Ok(()) => self.notice("ok", &format!("Found your game in {}. Change it in Settings if that is the wrong one.", found.display())),
+                Err(e) => self.notice("bad", &e),
+            }
+            let _ = self.refresh.send(());
+        }
+        let Ok(runner) = ctx.runner(None) else { return };
+        // Two builds in one folder: our mods go in when the game starts and out when it closes.
+        if runner.split() {
+            return;
+        }
+        let larp = runner.root;
         match crate::install_parts(&ctx, &larp, false) {
             Ok(parts) => {
                 let copied: Vec<&str> = parts.iter().filter(|(_, p)| *p == crate::Part::Copied).map(|(n, _)| *n).collect();
@@ -1037,6 +1053,7 @@ impl Host {
             let out = Command::new(std::env::current_exe().unwrap_or_else(|_| exe_dir().join("vimp.exe")))
                 .args(["play", &addr, "--name", &name])
                 .args(password.iter().flat_map(|p| ["--password".to_string(), p.clone()]))
+                .args((ctx.get("start_from").as_deref() == Some("save")).then_some("--story"))
                 .args(PLAY_OPTIONS.iter().filter_map(|(k, f)| ctx.get(k).map(|v| [f.to_string(), v])).flatten())
                 .stdin(Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
