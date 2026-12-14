@@ -815,25 +815,24 @@ fn displaced(a: [f32; 3], b: [f32; 3], limit: f32) -> bool {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>() > limit * limit
 }
 
-fn reset_crew_anchor(trail: &mut Vec<[f32; 3]>, pos: &mut Option<[f32; 3]>, leader: [f32; 3]) {
-    if trail.last().is_some_and(|&q| displaced(q, leader, 20.0))
-        || pos.is_some_and(|q| displaced(q, leader, 150.0)) {
-        *pos = None;
-        trail.clear();
-    }
+// Match the leader and use the remaining sprint speed to close a gap.
+fn crew_step(cur: [f32; 3], want: [f32; 3], leader_speed: f32) -> ([f32; 3], [f32; 3]) {
+    let dt = 1.0 / SEND_HZ as f32;
+    let (dx, dy) = (want[0] - cur[0], want[1] - cur[1]);
+    let d = dx.hypot(dy);
+    let speed = (leader_speed + d * 0.8).min(7.5);
+    let step = (speed * dt).min(d);
+    let p = if d > 0.05 { [cur[0] + dx / d * step, cur[1] + dy / d * step, want[2]] } else { want };
+    (p, [(p[0] - cur[0]) / dt, (p[1] - cur[1]) / dt, 0.0])
 }
 
 #[test]
-fn crew_discards_both_path_and_fallback_after_load() {
-    let mut trail = vec![[0.; 3]];
-    let mut pos = Some([2., 0., 0.]);
-    reset_crew_anchor(&mut trail, &mut pos, [1., 0., 0.]);
-    assert!(pos.is_some());
-    reset_crew_anchor(&mut trail, &mut pos, [600., 0., 0.]);
-    assert!(trail.is_empty() && pos.is_none());
-    pos = Some([0.; 3]);
-    reset_crew_anchor(&mut trail, &mut pos, [600., 0., 0.]);
-    assert!(pos.is_none());
+fn crew_runs_and_sprints_without_warping() {
+    for (gap, speed, expected) in [(0.15, 3.0, 2), (0.35, 7.0, 3), (31.0, 0.0, 3), (200.0, 6.0, 3)] {
+        let (p, vel) = crew_step([0.; 3], [gap, 0., 0.], speed);
+        assert!(p[0] > 0.0 && p[0] <= 7.5 / SEND_HZ as f32);
+        assert_eq!(gait(vel), expected);
+    }
 }
 
 #[test]
@@ -1255,7 +1254,10 @@ fn main() {
                         // the height is the ground's where the leader walked (a spot beside it at the leader's
                         // height floated 2 m up on slopes, 21:19) and the way is one the leader could walk.
                         let lv = (lp.vel[0] * lp.vel[0] + lp.vel[1] * lp.vel[1]).sqrt();
-                        reset_crew_anchor(trail, &mut b.crew_pos, lp.pos);
+                        // A discontinuity invalidates the path, never the bot's position.
+                        if trail.last().is_some_and(|&q| displaced(q, lp.pos, 20.0)) {
+                            trail.clear();
+                        }
                         if trail.last().is_none_or(|q| ((q[0] - lp.pos[0]).powi(2) + (q[1] - lp.pos[1]).powi(2)).sqrt() > 0.3) {
                             trail.push(lp.pos);
                             if trail.len() > 400 {
@@ -1263,9 +1265,9 @@ fn main() {
                             }
                         }
                         let back = [2.0f32, 3.5, 5.0][k % 3];
-                        // Until the path is that long, it stays where it is (first: beside the leader, 2 m east or
-                        // west). Aiming at the leader's own spot put both bots on its head, 2 m up (21:22).
-                        let start = b.crew_pos.unwrap_or_else(|| {
+                        // With a short path, hold nearby or approach a spot beside the leader, 2 m east or
+                        // west. Aiming at the leader's own spot put both bots on its head, 2 m up (21:22).
+                        let start = b.crew_pos.filter(|&q| !displaced(q, lp.pos, back + 2.0)).unwrap_or_else(|| {
                             let side = if k % 2 == 0 { 2.0 } else { -2.0 };
                             [lp.pos[0] + side, lp.pos[1] + 0.5 * (k / 2) as f32, lp.pos[2]]
                         });
@@ -1283,17 +1285,7 @@ fn main() {
                             prev = *q;
                         }
                         let (fx, fy) = (lp.pos[0] - want[0], lp.pos[1] - want[1]);
-                        let dt = 1.0 / SEND_HZ as f32;
-                        let cur = b.crew_pos.unwrap_or(want);
-                        let (dx, dy) = (want[0] - cur[0], want[1] - cur[1]);
-                        let d = (dx * dx + dy * dy).sqrt();
-                        // The leader's speed plus more the further behind, up to a sprint; put there outright
-                        // beyond 30 m (the leader got out of a car far from where the bot was).
-                        let far = d > 30.0;
-                        let speed = if far { d / dt } else { (lv + d * 0.8).min(7.5) };
-                        let step = (speed * dt).min(d);
-                        let p = if d > 0.05 { [cur[0] + dx / d * step, cur[1] + dy / d * step, want[2]] } else { want };
-                        let vel = if far { [0.0; 3] } else { [(p[0] - cur[0]) / dt, (p[1] - cur[1]) / dt, 0.0] };
+                        let (p, vel) = crew_step(b.crew_pos.unwrap_or(start), want, lv);
                         b.crew_pos = Some(p);
                         let heading = if vel[0].abs() + vel[1].abs() > 0.05 {
                             (-vel[0]).atan2(vel[1]).rem_euclid(std::f32::consts::TAU)

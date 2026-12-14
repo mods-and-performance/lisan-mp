@@ -157,6 +157,20 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode) {
 }
 
 int main(int argc, char** argv) {
+    for (float gap : {12.0f, 50.0f, 51.0f}) {
+        follow::Params k;
+        follow::State state{};
+        follow::Target t{};
+        t.pos[0] = gap;
+        t.vel[0] = 7.0f;
+        t.gait = 3;
+        float origin[3]{};
+        auto o = follow::step(follow::LEAD, k, state, t, origin, origin, 1000);
+        if (o.place != (gap > 50.0f) || (!o.place && (!o.task || o.blend != 3.0f))) {
+            std::printf("unexpected sprint correction at %.1f m\n", gap);
+            return 1;
+        }
+    }
     const char* path = argc > 1 ? argv[1] : "testdata/rec-larp1.csv";
     if (argc > 2) g_aheadMs = std::atof(argv[2]);       // follow_test <rec.csv> [ahead ms] [adapt]
     if (argc > 3) g_adapt = std::atoi(argv[3]) != 0;
