@@ -11,6 +11,8 @@ pub struct Request {
 
 #[derive(Debug)]
 pub enum Op {
+    Vehicles,
+    SaveVehicle(crate::vehicles::Car),
     Outfits,
     Sql(crate::oxmysql::Work),
     Economy(crate::economy::Operation),
@@ -48,6 +50,7 @@ pub struct Reply {
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
+    Vehicles(Vec<crate::vehicles::Car>),
     Outfits(std::collections::BTreeMap<String, Vec<u8>>),
     Imported(std::collections::BTreeMap<String, u32>),
     Money {
@@ -168,7 +171,7 @@ const MIGRATIONS: &[&str] = &["
     ) STRICT;
     CREATE INDEX ledger_player ON ledger(player,seq);
     CREATE TABLE kv(script TEXT, key TEXT, value BLOB NOT NULL, PRIMARY KEY(script,key)) STRICT;
-"];
+", crate::vehicles::SCHEMA];
 
 fn connect(path: PathBuf) -> Result<Connection, String> {
     let mut db = Connection::open(path).map_err(|e| e.to_string())?;
@@ -193,6 +196,8 @@ fn migrate(db: &mut Connection) -> Result<(), Box<dyn std::error::Error>> {
 
 fn execute(db: &mut Connection, id: &str, op: Op) -> rusqlite::Result<Outcome> {
     match op {
+        Op::Vehicles => crate::vehicles::load(db),
+        Op::SaveVehicle(car) => crate::vehicles::save(db, car),
         Op::Outfits => {
             let mut stmt = db.prepare("SELECT key,value FROM kv WHERE script='vimp:outfits'")?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;

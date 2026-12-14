@@ -68,6 +68,7 @@ static const char ${VAR}[] =
   configure_file("${OUT_H}.tmp" "${OUT_H}" COPYONLY)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SRC}")
 endfunction()
+embed_lua("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/vehicles.lua" vehicles_lua kVehiclesLua)
 embed_lua("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/prelude.lua" prelude_lua kPreludeLua)
 embed_lua("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/prelude_compat.lua" prelude_compat_lua kPreludeCompatLua)
 

@@ -173,7 +173,7 @@ uint32_t colour(Vehicle v, uint32_t slot) {
 // Reads preset and primary/secondary colour items directly from the vehicle appearance component (build 1.0.2.1
 // layout verified via kCarMods: comp+0x304 count, comp+0x308 ItemRecord**, rec+0x10->+0x0C slot hash, rec+0x20 item hash).
 // Returns true whenever the appearance component is readable (even if preset and colours are 0).
-bool readCarLook(Vehicle v, Paint& out, bool logDiag) {
+bool readCarLook(Vehicle v, Paint& out, bool logDiag, std::map<uint32_t,uint32_t>* parts = nullptr) {
     out = Paint{};
     if (!g_cars) return false;
     uint64_t rec = partOf(kCarLook, v, 0x40000);
@@ -181,7 +181,8 @@ bool readCarLook(Vehicle v, Paint& out, bool logDiag) {
     if (g_colourNative) {
         out.first = colour(v, kColour1);
         out.second = colour(v, kColour2);
-    } else if (g_colourMem) {
+    }
+    if (g_colourMem && (parts || !g_colourNative)) {
         uint32_t n = 0;
         uint64_t at = 0;
         if (readU32(rec + kCarModCount, n) && n > 0 && n < 256 && readU64(rec + kCarModItems, at) && plausiblePtr(at)) {
@@ -193,6 +194,7 @@ bool readCarLook(Vehicle v, Paint& out, bool logDiag) {
                 if (!readU32(meta + 0x0C, slot) || !readU32(itemRec + 0x20, item) || !item) continue;
                 if (slot == kColour1) out.first = item;
                 else if (slot == kColour2) out.second = item;
+                else if (parts && slot && slot != item) (*parts)[slot] = item;
             }
             if (logDiag && !out.known()) {
                 static int diagCount = 0;

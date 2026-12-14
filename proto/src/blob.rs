@@ -48,6 +48,8 @@ pub const KIND_OUTFIT: u8 = 19;
 /// Empty client hello, or u16 LE target heartbeat while holding revive.
 /// Server sends a one-byte mode flag or u16 LE player, state (0 clear, 1 down, 2 revived, 3 died), u32 LE remaining ms.
 pub const KIND_DOWNED: u8 = 20;
+/// Owned vehicle lifecycle and owner property updates.
+pub const KIND_GARAGE: u8 = 21;
 
 /// The PvP rule in the KIND_HELLO_COMBAT answer.
 pub const PVP_OFF: u8 = 0;

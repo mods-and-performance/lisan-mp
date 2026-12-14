@@ -354,6 +354,7 @@ exports = setmetatable({}, {
 					local args = table.pack(...)
 					if first ~= proxy then args = table.pack(first, ...) end
 					if IS_SERVER and res == 'vimp' then
+						if host.garage and host.garage[fname] then return host.garage[fname](table.unpack(args, 1, args.n)) end
 						if fname == 'GetPlayerOutfit' then return outfit(args[1]) end
 						if fname == 'SetPlayerOutfit' then return dress(args[1], args[2]) end
 					end
