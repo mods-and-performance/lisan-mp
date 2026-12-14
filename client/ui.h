@@ -376,6 +376,12 @@ bool g_capsSeen = false;
 
 bool modHeld(int vk) { return g_modDown[vk] || (GetAsyncKeyState(vk) & 0x8000) || (GetKeyState(vk) & 0x8000); }
 
+// Forgets the modifiers the handler saw go down. Their key-up never comes when the game loses focus with one held
+// (Alt-Tab, Ctrl-Esc): a Ctrl left "down" made the chat refuse every key until Ctrl was tapped again.
+void forgetModifiers() {
+    for (int vk : {VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU}) g_modDown[vk] = false;
+}
+
 // The keyboard layout to read keys with: the foreground window's (what the player types with), else the
 // game window's, else ours.
 HKL typingLayout() {
@@ -438,6 +444,7 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         // Only once in the world and joined, and only on a fresh press (not the key repeating).
         if (static_cast<int>(key) == g_chatKey && !wasDown && g_myId >= 0) {
             g_typing = true;
+            forgetModifiers();  // a fresh start: what is held now comes as new key-downs
             g_entry.clear();
             g_dead = 0;
         }
@@ -498,6 +505,11 @@ int draw(Ped me, bool meValid, uint64_t now) {
     if (!loaded) { load(); chatLoad(); loaded = true; }
     g_now = now;
     lookAtWindow(now);
+    // Away from the game (Alt-Tab): no key-ups reach us, so nothing counts as held when it comes back.
+    static bool focused = true;
+    bool inFront = g_game && GetForegroundWindow() == g_game;
+    if (focused && !inFront) forgetModifiers();
+    focused = inFront;
     if (!kit::g_log) kit::g_log = [](const char* m) { logf("%s", m); };
     kit::begin(g_w, g_h, s.scale, now);
     if ((GetAsyncKeyState(s.listKey) & 1) && !g_menuOpen) g_listShown = !g_listShown;

@@ -18,6 +18,11 @@ struct OpusEncoder;
 
 namespace voice {
 
+// How long ago `t` was at `now`, in ms; 0 when `t` is later. Times here come from two threads (the game's tick and
+// the audio thread each read the clock themselves), so `t` can be a little after `now`: a plain `now - t` would
+// wrap to ~2^64 and, in mix, drop a stream that is playing.
+inline uint64_t ago(uint64_t now, uint64_t t) { return now > t ? now - t : 0; }
+
 constexpr int kRate = 48000;
 constexpr int kFrame = 960;  // samples in 20 ms
 constexpr uint8_t kVoice = 7, kVoiceState = 8, kVoiceFrom = 14, kVoiceAck = 15,
@@ -76,7 +81,7 @@ public:
     void setRoute(const Route& r);
     void place(uint16_t id, const Placement& p);
     bool talking(uint16_t id, uint64_t now);
-    bool selfTalking(uint64_t now) const { return now - lastSent_.load() < 250; }
+    bool selfTalking(uint64_t now) const { return ago(now, lastSent_.load()) < 250; }
     std::vector<std::pair<uint16_t, float>> speakers();  // ids we have a stream of, with their range
 
     // What the server says became of our frames (VOICE_ACK): how many players they went to.
@@ -147,6 +152,8 @@ std::vector<Device> devices(bool microphones);
 // The microphone and the speakers, feeding `core` on a thread. False when no output device.
 bool startDevices(Core& core, void (*log)(const char*));
 void stopDevices();
+// Asks the audio thread to end without waiting for it (unloading, under the loader lock).
+void stopDevicesSoon();
 // Opens them again (after setDevices). Game thread; waits for the audio thread (about 20 ms).
 void restartDevices();
 

@@ -688,7 +688,18 @@ uint32_t argInt(lua_State* L, int i) {
 }
 
 // Pushes the result of a native in Lua, by its result code.
+// A native that faults (a bad handle, a wrong argument from a script) must not take the game down: the script gets
+// a Lua error instead. Only plain values in here: __try cannot share a function with C++ objects.
+const uint64_t* guardedNativeCall() {
+    __try {
+        return nativeCall();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
 int pushResult(lua_State* L, char ret, const uint64_t* r) {
+    if (!r) return luaL_error(L, "native call crashed (caught): check its arguments");
     switch (ret) {
     case '-': return 0;
     case 'b': lua_pushboolean(L, (r[0] & 0xFF) != 0); return 1;
@@ -765,7 +776,7 @@ int callTyped(lua_State* L, const NativeDef* d, int first) {
         }
         }
     }
-    return pushResult(L, d->ret, nativeCall());
+    return pushResult(L, d->ret, guardedNativeCall());
 }
 
 int l_native(lua_State* L) {
@@ -818,7 +829,7 @@ int l_invoke(lua_State* L) {
         default: nativePush64(0);
         }
     }
-    return pushResult(L, ret, nativeCall());
+    return pushResult(L, ret, guardedNativeCall());
 }
 
 // ---- resources and the host functions --------------------------------------------------------------
@@ -853,7 +864,20 @@ bool callIn(Vm* vm, const char* fn, F push, int nres = 0) {
     return true;
 }
 
+// CancelEvent inside a handler marks the event being dispatched (a stack: a handler may trigger another);
+// WasEventCanceled after it says whether the last one was. As on the server (server/src/script.rs).
+std::vector<bool> g_cancel;
+bool g_wasCanceled = false;
+
+void dispatchInner(const std::string& name, const std::string& payload, int src, bool net, const char* invoker);
 void dispatch(const std::string& name, const std::string& payload, int src, bool net, const char* invoker) {
+    g_cancel.push_back(false);
+    dispatchInner(name, payload, src, net, invoker);
+    g_wasCanceled = g_cancel.back();
+    g_cancel.pop_back();
+}
+
+void dispatchInner(const std::string& name, const std::string& payload, int src, bool net, const char* invoker) {
     // Snapshot: a handler may start or stop resources.
     std::vector<Vm*> vms;
     for (auto& v : g_vms) vms.push_back(v.get());
@@ -973,6 +997,11 @@ void kvpSave(Vm* vm) {
 
 int h_resource_name(lua_State* L) { lua_pushstring(L, vmOf(L)->name.c_str()); return 1; }
 int h_is_server(lua_State* L) { lua_pushboolean(L, 0); return 1; }
+int h_cancel_event(lua_State*) {
+    if (!g_cancel.empty()) g_cancel.back() = true;
+    return 0;
+}
+int h_was_canceled(lua_State* L) { lua_pushboolean(L, g_wasCanceled); return 1; }
 int h_now(lua_State* L) { lua_pushinteger(L, static_cast<lua_Integer>(GetTickCount64() - g_start)); return 1; }
 int h_print(lua_State* L) { logLine("[" + vmOf(L)->name + "] " + luaL_checkstring(L, 1)); return 0; }
 int h_error(lua_State* L) { reportError(vmOf(L)->name, luaL_checkstring(L, 1)); return 0; }
@@ -1323,6 +1352,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking},
         {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
+        {"cancel_event", h_cancel_event}, {"was_canceled", h_was_canceled},
     };
     lua_newtable(L);
     for (auto& f : fns) {
@@ -1440,8 +1470,9 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
         if (!startResource(res, list)) logLine("scripts: could not start " + res);
         break;
     }
-    case KIND_STOP: {
-        stopResource(std::string(reinterpret_cast<const char*>(p), n));
+    case KIND_STOP: {  // a string, as KIND_START's (proto/src/blob.rs)
+        std::string res;
+        if (takeStr(p, n, res)) stopResource(res);
         break;
     }
     case KIND_EVENT: {
@@ -1456,7 +1487,17 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
     }
     case KIND_CONVAR: {
         std::string name, value;
-        if (takeStr(p, n, name) && takeStr(p, n, value)) g_convars[name] = value;
+        if (takeStr(p, n, name) && takeStr(p, n, value)) {
+            g_convars[name] = value;
+            // AddConvarChangeListener (prelude_compat.lua): told as on the server.
+            std::vector<Vm*> vms;
+            for (auto& v : g_vms) vms.push_back(v.get());
+            for (Vm* vm : vms)
+                callIn(vm, "__vimp_convar", [&](lua_State* L) {
+                    lua_pushlstring(L, name.data(), name.size());
+                    return 1;
+                });
+        }
         break;
     }
     default: break;
@@ -1500,6 +1541,9 @@ void reset() {
     g_files.clear();
     g_convars.clear();
     g_states.clear();
+    // Script handles of the last session: the entities are another session's (and the list only grew).
+    g_ents.assign(1, Entity{});
+    g_entIds.clear();
 }
 
 size_t running() { return g_vms.size(); }

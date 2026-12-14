@@ -115,8 +115,10 @@ void allow(const Clothes& c) {
     static std::unordered_set<uint64_t> seen;
     Clothes fresh;
     for (auto& p : c)
-        if (seen.insert(p.key()).second) fresh.push_back(p);
+        if (!seen.count(p.key())) fresh.push_back(p);
+    // Marked seen only once the lock is had: a busy lock must not leave these pieces unallowed for good.
     if (fresh.empty() || !lock(kLock)) return;
+    for (auto& p : fresh) seen.insert(p.key());
     for (auto& p : fresh) {
         uint64_t rec = safe([&] { return reinterpret_cast<uint64_t (*)(uint32_t, uint32_t, uint32_t)>(g_base + kOwner.rva)(p.item, p.variant, 0); }, uint64_t(0));
         uint64_t body = 0;

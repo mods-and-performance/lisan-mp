@@ -218,8 +218,15 @@ uint16_t share(Entity e, uint8_t kind, float dist, uint16_t car, int seat = -1) 
     uint64_t model = modelOf(e);
     if (!model) model = modelKeyOf(e);
     if (!model) return 0;
-    uint16_t local = g_next;
-    g_next = g_next >= 60000 ? kFirstLocal : static_cast<uint16_t>(g_next + 1);
+    // The next number not still in use: past 60000 it starts again at kFirstLocal, where a long-lived share may
+    // still hold one (reusing it would leave that entity on the server for good, never GONE).
+    uint16_t local = 0;
+    for (int tries = 0; tries < 512 && !local; ++tries) {
+        uint16_t n = g_next;
+        g_next = g_next >= 60000 ? kFirstLocal : static_cast<uint16_t>(g_next + 1);
+        if (!g_mine.count(n)) local = n;
+    }
+    if (!local) return 0;
     Mine& m = g_mine[local];
     m = Mine{};
     m.e = e, m.kind = kind, m.model = model, m.dist = dist, m.car = car, m.seat = seat;
@@ -768,8 +775,6 @@ uint16_t nextToMake(Ped me, uint64_t now, Pose& at) {
         Pose p;
         if (!poseAt(rm, renderTime(rm, now), p)) continue;
         if (rm.kind == ENTITY_PED && (p.flags & F_VEHICLE) && !vehicleFor(rm.vehNet).valid()) continue;
-        float d = std::hypot(p.pos[0] - mine.x, p.pos[1] - mine.y);
-        if (d > kShowM) continue;
         // A car put down on top of us would throw us about.
         if (rm.kind == ENTITY_VEHICLE && d < 4.0f) continue;
         if (d < bestD) bestD = d, best = id, at = p;

@@ -20,6 +20,7 @@
 #include <deque>
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <map>
 #include <string>
 #include <thread>
@@ -458,7 +459,10 @@ void loadSettings() {
 }
 
 // ---- network ------------------------------------------------------------------------------------
+// g_sock is swapped and closed on the script thread (goOnline, the timeout) while the ping thread and the voice thread
+// send on it: every send, swap and close holds g_sockMu. Receiving is on the script thread only.
 SOCKET g_sock = INVALID_SOCKET;
+std::mutex g_sockMu;
 sockaddr_storage g_server{};
 int g_serverLen = 0;
 
@@ -478,31 +482,51 @@ bool openSocket() {
         logf("cannot resolve %s", g_cfg.server.c_str());
         return false;
     }
-    std::memcpy(&g_server, res->ai_addr, res->ai_addrlen);
-    g_serverLen = static_cast<int>(res->ai_addrlen);
-    g_sock = socket(res->ai_family, SOCK_DGRAM, IPPROTO_UDP);
-    freeaddrinfo(res);
-    if (g_sock == INVALID_SOCKET) { logf("socket failed: %d", WSAGetLastError()); return false; }
+    SOCKET s = socket(res->ai_family, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) {
+        freeaddrinfo(res);
+        logf("socket failed: %d", WSAGetLastError());
+        return false;
+    }
     u_long nb = 1;
-    ioctlsocket(g_sock, FIONBIO, &nb);
+    ioctlsocket(s, FIONBIO, &nb);
     // Without this, an ICMP "port unreachable" (server not up yet) fails later receives.
     BOOL off = FALSE;
     DWORD ret = 0;
-    WSAIoctl(g_sock, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &off, sizeof off, nullptr, 0, &ret, nullptr,
-             nullptr);
+    WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &off, sizeof off, nullptr, 0, &ret, nullptr, nullptr);
+    // The new socket and address go in together, and the old socket is closed, while no one is sending.
+    SOCKET old;
+    {
+        std::lock_guard<std::mutex> lock(g_sockMu);
+        old = g_sock;
+        std::memcpy(&g_server, res->ai_addr, res->ai_addrlen);
+        g_serverLen = static_cast<int>(res->ai_addrlen);
+        g_sock = s;
+        if (old != INVALID_SOCKET) closesocket(old);
+    }
+    freeaddrinfo(res);
     logf("socket ready for %s", g_cfg.server.c_str());
     return true;
 }
 
-// Per second, for the "net:" line: datagrams and bytes each way.
-struct NetCount { uint32_t sent = 0, got = 0; uint64_t sentBytes = 0, gotBytes = 0; } g_net;
+// Per second, for the "net:" line: datagrams and bytes each way (sent from three threads: atomic).
+struct NetCount { std::atomic<uint32_t> sent{0}, got{0}; std::atomic<uint64_t> sentBytes{0}, gotBytes{0}; } g_net;
 
-void sendMsg(const Writer& w) {
+// Any thread.
+void sendRaw(const uint8_t* b, size_t n) {
+    std::lock_guard<std::mutex> lock(g_sockMu);
     if (g_sock == INVALID_SOCKET) return;
     ++g_net.sent;
-    g_net.sentBytes += w.b.size();
-    sendto(g_sock, reinterpret_cast<const char*>(w.b.data()), static_cast<int>(w.b.size()), 0,
-           reinterpret_cast<const sockaddr*>(&g_server), g_serverLen);
+    g_net.sentBytes += n;
+    sendto(g_sock, reinterpret_cast<const char*>(b), static_cast<int>(n), 0, reinterpret_cast<const sockaddr*>(&g_server), g_serverLen);
+}
+void sendMsg(const Writer& w) { sendRaw(w.b.data(), w.b.size()); }
+
+// Closes the socket (leaving, unloading).
+void closeSocket() {
+    std::lock_guard<std::mutex> lock(g_sockMu);
+    if (g_sock != INVALID_SOCKET) closesocket(g_sock);
+    g_sock = INVALID_SOCKET;
 }
 
 // ---- state --------------------------------------------------------------------------------------
@@ -626,6 +650,7 @@ struct Remote {
     uint64_t punchUntil = 0;   // a player's copy throws a punch (people.h): left to the game until then
     pedals::Pedals pedals;     // its driver's, as sent, and when
     uint64_t pedalsAt = 0, soundAt = 0;
+    bool pedalsRefused = false;  // the game refused this car's pedals: not asked again for it
     int soundN = 0, soundIdle = 0, soundTold = 0;  // readings of its engine while it moves; at idle; with pedals sent
     double soundRpm = 0;
     float revs = 0;            // the revs its copy sounds like now (pedals.h Sound), and since when
@@ -749,6 +774,14 @@ void newSession();
 bool painted(Vehicle v, look::Paint& out);
 }  // namespace clothes
 
+// Floats off the network that go to natives: real numbers, and within the map's reach (a NaN or a 1e30 sent by
+// a broken or hostile client must not reach the game).
+bool usable(const float* f, int n) {
+    for (int i = 0; i < n; ++i)
+        if (!std::isfinite(f[i]) || std::fabs(f[i]) > 100000.0f) return false;
+    return true;
+}
+
 // VEHICLE, WEAPON and HEALTH nodes (stage 2), for a remote or the mirror. false: not one of these.
 bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
     if (node == NODE_VEHICLE && d.size() >= 3) {
@@ -765,8 +798,9 @@ bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
     if (node == NODE_WEAPON && d.size() >= 8) {
         std::memcpy(&rm.weapon, d.data(), 8);
         rm.aiming = d.size() > 8 && (d[8] & 1);
-        if (d.size() >= 21) {
-            std::memcpy(rm.aimAt, d.data() + 9, 12);
+        float at[3];
+        if (d.size() >= 21 && (std::memcpy(at, d.data() + 9, 12), usable(at, 3))) {
+            std::memcpy(rm.aimAt, at, 12);
             rm.aimAtWhen = nowMs();
         }
         return true;
@@ -960,9 +994,8 @@ std::vector<int32_t> g_voiceListensSent;
 void voiceStart() {
     if (!g_cfg.voice || g_voiceOn) return;
     g_voice.send = [](const std::vector<uint8_t>& d) {
-        if (g_sock == INVALID_SOCKET || g_myId < 0) return;
-        sendto(g_sock, reinterpret_cast<const char*>(d.data()), static_cast<int>(d.size()), 0,
-               reinterpret_cast<const sockaddr*>(&g_server), g_serverLen);
+        if (g_myId < 0) return;
+        sendRaw(d.data(), d.size());
     };
     g_voice.openMic = g_cfg.voiceOpen;
     g_voice.vadLevel = g_cfg.vadLevel;
@@ -975,6 +1008,9 @@ void voiceStart() {
         if (id == g_myId) return g_voice.selfTalking(now);
         return id >= 0 && g_voice.talking(static_cast<uint16_t>(id), now);
     };
+    // The audio thread runs our code: keep the module mapped until the process ends, as phone.cpp does.
+    HMODULE pinned = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&voiceStart), &pinned);
     g_voiceOn = voice::startDevices(g_voice, [](const char* line) { logf("%s", line); });
     logf("voice: %s, push to talk on key 0x%02X, heard at %.0f m", g_cfg.voiceOpen ? "open microphone" : "push to talk",
          g_cfg.voiceKey, g_cfg.voiceRange);
@@ -1476,6 +1512,7 @@ void mapFriendsStep(uint64_t now) {
 }
 
 // ---- remote peds --------------------------------------------------------------------------------
+void deletePedNow(Remote& rm);
 void deletePed(Remote& rm) {
     dropBlip(rm);
     clothes::forget(rm);
@@ -2018,12 +2055,15 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             bool told = rm.pedalsAt && now - rm.pedalsAt < pedals::kFreshMs && !stalled;
             pedals::Pedals its = told ? rm.pedals : pedals::guess(rm.carSmoothFwd, rm.carAccel);
             pedals::Pedals ask = rm.park.on ? pedals::hold(true) : pedals::forCopy(its, rm.carSmoothFwd);
-            static bool off = false;
-            if (!off && !rm.park.on) {  // parked: held further down
+            // One car the game will not take pedals for (a model without them, a car in a bad state) leaves the others
+            // be; only when three different cars refuse does it look like this game build: then off for all.
+            static int carsRefused = 0;
+            if (carsRefused < 3 && !rm.pedalsRefused && !rm.park.on) {  // parked: held further down
                 if (told) guardedSteerBias(rm.ped, 0);  // it is added to the wheel's own
                 if (!writePedals(rm.ped, ask, told)) {
-                    off = true;
-                    logf("car pedals: the game refused them: off");
+                    rm.pedalsRefused = true;
+                    ++carsRefused;
+                    logf("car %u: the game refused its pedals: off for this car%s", id, carsRefused >= 3 ? " (3 cars now: off for all)" : "");
                 }
             }
             rm.revs = pedals::smooth(rm.revs, std::max(its.revs, 0.f), rm.revsAt ? (now - rm.revsAt) / 1000.f : 0.f);
@@ -3334,11 +3374,13 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 std::memcpy(at, ev.data.data(), 12);
                 logf("player %u (%s) shoots at %.1f %.1f %.1f", id, rm.name.c_str(), at[0], at[1], at[2]);
             }
-            if (ev.data.size() >= 12) {
-                std::memcpy(rm.shotAt, ev.data.data(), 12);
+            float shot[3];
+            bool shotOk = ev.data.size() >= 12 && (std::memcpy(shot, ev.data.data(), 12), usable(shot, 3));
+            if (shotOk) {
+                std::memcpy(rm.shotAt, shot, 12);
                 rm.shotAtSet = true;
             }
-            if (g_cfg.shotFx && rm.spawned && ev.data.size() >= 12) {
+            if (g_cfg.shotFx && rm.spawned && shotOk) {
                 float at[3];
                 std::memcpy(at, ev.data.data(), 12);
                 const std::vector<uint32_t>& gok = giveOkList();
@@ -3575,6 +3617,7 @@ float camYawRad() {
     return rot.z;  // radians (what calibration found in Larp 1, as worldToScreen assumes)
 }
 
+namespace ui { extern int g_w, g_h; }  // the game window's size (ui.h, further down)
 bool projectWith(const ProjCand& c, Vector3 w, Vector3 cam, Vector3 rot, float fov, float& sx, float& sy) {
     const float k = c.rad ? 1.0f : 0.01745329252f;
     float yaw = comp(rot, c.yawI) * k * c.yawSign, pitch = comp(rot, c.pitchI) * k;
@@ -3586,7 +3629,8 @@ bool projectWith(const ProjCand& c, Vector3 w, Vector3 cam, Vector3 rot, float f
     float zf = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
     if (zf < 0.2f) return false;
     float th = std::tan(fov * 0.5f * 0.01745329252f);
-    float aspect = 16.f / 9.f;
+    // The window's own shape: tags and markers sat off to the side on 21:9 and 32:9 screens with a fixed 16:9.
+    float aspect = ui::g_h > 0 ? static_cast<float>(ui::g_w) / static_cast<float>(ui::g_h) : 16.f / 9.f;
     float nx = (d[0] * right[0] + d[1] * right[1] + d[2] * right[2]) / (zf * th * aspect);
     float ny = (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / (zf * th);
     sx = 0.5f + nx * 0.5f;
@@ -4352,12 +4396,13 @@ void diagFrame(Ped me, uint64_t now) {
     if (g_myId >= 0) {
         uint32_t resent = g_relSend.resent - g_resentSeen;
         g_resentSeen = g_relSend.resent;
-        if (g_net.got || g_net.sent)
+        uint32_t sent = g_net.sent.exchange(0), got = g_net.got.exchange(0);
+        uint64_t sentB = g_net.sentBytes.exchange(0), gotB = g_net.gotBytes.exchange(0);
+        if (got || sent)
             logf("net: sent %u (%llu B), got %u (%llu B) | reliable: %zu waiting, %u sent again | ping %d ms | clock %s %lld ms",
-                 g_net.sent, (unsigned long long)g_net.sentBytes, g_net.got, (unsigned long long)g_net.gotBytes,
+                 sent, (unsigned long long)sentB, got, (unsigned long long)gotB,
                  g_relSend.pending.size(), resent, g_clock.rttMs, g_clock.have ? "offset" : "not synced",
                  (long long)g_clock.offset);
-        g_net = {};
     }
     if (tenth) g_meLast = now;
 }
@@ -4386,6 +4431,10 @@ void goTo(const std::vector<uint8_t>& b) {
     if (b.size() < 18) return;
     float f[4];
     std::memcpy(f, b.data(), 16);
+    if (!usable(f, 4)) {
+        logf("tp: ignored, not a place (%g %g %g %g)", f[0], f[1], f[2], f[3]);
+        return;
+    }
     size_t n = std::min<size_t>(static_cast<size_t>(b[16] | b[17] << 8), b.size() - 18);
     std::string to(b.begin() + 18, b.begin() + 18 + n);
     Ped me = PLAYER::PLAYER_PED_ID();
@@ -4510,9 +4559,15 @@ void sendStage2(Ped me, uint64_t now) {
                 uint16_t local = 0;
                 for (auto& [l, mv] : g_myVehicles)
                     if (mv.veh == veh) local = l;
-                if (!local) {
-                    local = g_nextLocal;
-                    g_nextLocal = static_cast<uint16_t>(g_nextLocal % 250 + 1);  // the mirror uses the low 8 bits
+                // A new one: the next of 1..250 not in use (the mirror uses the low 8 bits). After 250 cars the
+                // numbers come round again, and one still held must not be given twice; all 250 held: not shared.
+                bool fresh = !local;
+                for (int tries = 0; fresh && tries < 250 && !local; ++tries) {
+                    uint16_t n = g_nextLocal;
+                    g_nextLocal = static_cast<uint16_t>(g_nextLocal % 250 + 1);
+                    if (!g_myVehicles.count(n)) local = n;
+                }
+                if (fresh && local) {
                     MyVehicle& mv = g_myVehicles[local];
                     mv.veh = veh;
                     mv.model = vehicleModelOf(veh);
@@ -4528,13 +4583,15 @@ void sendStage2(Ped me, uint64_t now) {
                         g_relSend.push(c);
                     }
                 }
-                vnet = g_myVehicles[local].net;
-                mnet = mirrorVehNet(local);
+                if (local) {
+                    vnet = g_myVehicles[local].net;
+                    mnet = mirrorVehNet(local);
+                }
                 // Our own car's height above the ground, to hold the remote copies' against (a remote car "dips into
                 // the ground": 0.30-0.36 m, 11:12). The first 40, every 2 s.
                 static uint64_t aglAt = 0;
                 static int aglN = 0;
-                if (aglN < 40 && now - aglAt > 2000) {
+                if (local && aglN < 40 && now - aglAt > 2000) {
                     aglAt = now;
                     ++aglN;
                     logf("our car: model 0x%016llX, %.2f m above the ground, engine health %.2f",
@@ -6210,14 +6267,12 @@ void goOffline(Ped me) {
     logf("offline: we left the server");
 }
 void goOnline() {
-    // A new socket: the server then sees a new player, even if it never heard us leave.
-    SOCKET old = g_sock;
+    // A new socket: the server then sees a new player, even if it never heard us leave. openSocket keeps the old
+    // one when it cannot make a new one.
     if (!openSocket()) {
-        g_sock = old;
         ui::notice("Multiplayer", "could not find " + g_cfg.server, kit::kDanger);
         return;
     }
-    if (old != INVALID_SOCKET) closesocket(old);
     g_myId = -1;
     g_refused.clear();
     g_lastFromServer = g_lastHello = 0;
@@ -6276,10 +6331,9 @@ void tickBody() {
             deletePed(it->second);
             it = g_remotes.erase(it);
         }
-        g_myId = -1;
-        g_lastFromServer = 0;
-        g_relSend = RelSend{};
-        g_relRecv = RelRecv{};
+        // Join again from a new socket, as Join does: the server may still hold the old session for up to 20 s
+        // (it resets one that says HELLO again, but a newer server is not a given).
+        goOnline();
     }
     if (g_online && g_myId < 0 && g_refused.empty() && now - g_lastHello >= 1000) {
         Writer w(HELLO);
@@ -6501,7 +6555,7 @@ void scriptMain() {
 
 }  // namespace
 
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_self = module;
         DisableThreadLibraryCalls(module);
@@ -6510,10 +6564,14 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     } else if (reason == DLL_PROCESS_DETACH) {
         g_keepAlive = false;
         scriptUnregister(module);
-        if (g_sock != INVALID_SOCKET) {
-            sendMsg(Writer(BYE));
-            closesocket(g_sock);
+        // Unloaded, not the game ending: our threads still run. Tell them to stop (no waiting under the loader lock;
+        // voiceStart pinned the module, so their code stays mapped until they do).
+        if (reserved == nullptr) {
+            voice::stopDevicesSoon();
+            phone::stop();
         }
+        sendMsg(Writer(BYE));
+        closeSocket();
         if (g_log) fclose(g_log);
     }
     return TRUE;

@@ -71,8 +71,14 @@ void step(Ped me, uint64_t now) {
         logf("daylight: following %d (-1 local), local %02d:%02d", leader, local / 3600, local / 60 % 60);
     }
     if (leader >= 0) {
-        int target = g_remotes.at(static_cast<uint16_t>(leader)).daySeconds;
-        if (std::abs(worldsync::delta(target, local)) >= 120 && set(target)) {
+        // Only a reading that just came: the leader sends one every 3 s, and an older one is up to 15 s old (450 s of
+        // game time), which set the clock back again and again. Carried on by its age at the game's usual 30x.
+        const Remote& lr = g_remotes.at(static_cast<uint16_t>(leader));
+        static uint64_t usedAt = 0;
+        bool fresh = lr.daylightAt != usedAt && now >= lr.daylightAt && now - lr.daylightAt < 1500;
+        int target = worldsync::wrap(lr.daySeconds + static_cast<int>((now - lr.daylightAt) * 30 / 1000));
+        if (fresh) usedAt = lr.daylightAt;
+        if (fresh && std::abs(worldsync::delta(target, local)) >= 120 && set(target)) {
             clock.applied(target);
             logf("daylight: matched %d at %02d:%02d", leader, target / 3600, target / 60 % 60);
         }

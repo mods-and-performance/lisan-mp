@@ -1,0 +1,10 @@
+-- What scripts_test looks for: lines starting "check".
+AddEventHandler('checks:cancel', function() CancelEvent() end)
+AddEventHandler('checks:plain', function() end)
+TriggerEvent('checks:cancel')
+print('check cancel ' .. tostring(WasEventCanceled()))
+TriggerEvent('checks:plain')
+print('check cancel after ' .. tostring(WasEventCanceled()))
+AddConvarChangeListener('checks_*', function(name)
+    print('check convar ' .. name .. ' = ' .. GetConvar(name, ''))
+end)

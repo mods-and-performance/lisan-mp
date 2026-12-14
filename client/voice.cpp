@@ -226,7 +226,7 @@ void Core::placeKey(uint32_t id, const Placement& p) {
 bool Core::talking(uint16_t id, uint64_t now) {
     std::lock_guard<std::mutex> lk(mu_);
     auto f = streams_.find(id);
-    return f != streams_.end() && now - f->second->lastRecv < 250;
+    return f != streams_.end() && ago(now, f->second->lastRecv) < 250;
 }
 
 std::vector<std::pair<uint16_t, float>> Core::speakers() {
@@ -253,7 +253,7 @@ void Core::mix(int16_t* stereo, uint64_t now) {
         std::lock_guard<std::mutex> lk(mu_);
         for (auto it = streams_.begin(); it != streams_.end();) {
             Stream& s = *it->second;
-            if (now - s.lastRecv > 10000 && s.q.empty()) {  // quiet for 10 s: let it go
+            if (ago(now, s.lastRecv) > 10000 && s.q.empty()) {  // quiet for 10 s: let it go
                 it = streams_.erase(it);
                 continue;
             }
@@ -261,7 +261,7 @@ void Core::mix(int16_t* stereo, uint64_t now) {
             if (!s.dec) continue;
             if (!s.playing) {
                 // Wait for 60 ms of voice (or for the first frame to be 80 ms old) before playing; 120 ms of music.
-                if (s.q.empty() || (s.q.size() < (s.music ? 6u : 3u) && now - s.lastRecv < 80)) continue;
+                if (s.q.empty() || (s.q.size() < (s.music ? 6u : 3u) && ago(now, s.lastRecv) < 80)) continue;
                 s.playing = true;
                 s.next = s.q.begin()->first;
                 s.lost = 0;
@@ -278,7 +278,7 @@ void Core::mix(int16_t* stereo, uint64_t now) {
                 s.q.erase(f);
                 s.lost = 0;
                 ++framesPlayed;
-            } else if (s.lost < 5 && (!s.q.empty() || now - s.lastRecv < 100)) {
+            } else if (s.lost < 5 && (!s.q.empty() || ago(now, s.lastRecv) < 100)) {
                 // Missing: the next frame's redundant copy (FEC) if it is here, else a guess.
                 auto nx = s.q.find(s.next + 1);
                 if (nx != s.q.end())
@@ -614,6 +614,11 @@ bool startDevices(Core& core, void (*log)(const char*)) {
 void stopDevices() {
     if (!g_run.exchange(false)) return;
     if (g_thread.joinable()) g_thread.join();
+}
+
+void stopDevicesSoon() {
+    if (!g_run.exchange(false)) return;
+    if (g_thread.joinable()) g_thread.detach();
 }
 
 void restartDevices() {

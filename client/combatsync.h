@@ -36,6 +36,7 @@ constexpr PartFn kDamagePart{
 bool g_srv = false;
 uint8_t g_rule = PVP_OFF;
 bool g_said = false;
+bool g_helloSent = false;  // KIND_HELLO_COMBAT went to this session's server
 int g_lookups = -1;  // -1 unchecked, 0 mismatched build, 1 verified
 uintptr_t g_base = 0;
 
@@ -164,7 +165,11 @@ void hello() {
         logf("pvp: copy_target %d, damage_sync %d, death_sync %d, damage_by_me %d, hurt_apply %d",
              (int)g_cfg.copyTarget, (int)g_cfg.damageSync, (int)g_cfg.deathSync, g_cfg.damageByMe, g_cfg.hurtApply);
     }
-    if (g_cfg.copyTarget || g_cfg.damageSync) sendBlob(KIND_HELLO_COMBAT, {});
+    g_helloSent = false;
+    if (g_cfg.copyTarget || g_cfg.damageSync) {
+        sendBlob(KIND_HELLO_COMBAT, {});
+        g_helloSent = true;
+    }
 }
 
 constexpr uint64_t kPlayPain = 0xFC75A31343651E99ull, kApplyForce = 0xCCC0F63B0EA170A2ull;
@@ -352,10 +357,16 @@ void copyHitGuard(Ped me, uint64_t now) {
     }
     if (real > 0) ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY(me);
     lastHp = dead ? -1 : hp;
-    (void)now;
 }
 
 void step(Ped me, uint64_t now) {
+    // Joined with both off, then one turned on in F2: say it now (the server only sends HURTs and the PvP rule
+    // to players that said HELLO_COMBAT).
+    if (!g_helloSent && g_myId >= 0 && (g_cfg.copyTarget || g_cfg.damageSync)) {
+        sendBlob(KIND_HELLO_COMBAT, {});
+        g_helloSent = true;
+        logf("pvp: turned on in the menu: told the server");
+    }
     copyHitGuard(me, now);
     if (me.valid()) {
         int want = g_hurt.due(ENTITY::GET_ENTITY_HEALTH(me), ENTITY::IS_ENTITY_DEAD(me) != 0, now);

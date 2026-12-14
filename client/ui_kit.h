@@ -606,13 +606,16 @@ inline void notices() {
         float a = age < 150 ? age / 150.0f : (age > kNoticeMs - kNoticeFade ? (kNoticeMs - age) / static_cast<float>(kNoticeFade) : 1.0f);
         if (it != g_notices.rbegin()) a *= 0.8f;
         float wS = it->strong.empty() ? 0 : measure(it->strong, size, XBOLD, 15) + measure(" ", size, SEMI);
-        float wR = measure(it->rest, size, SEMI, 15);
+        // `rest` is anything (a song's title, a server's name): `plain`, not a texture per string (`strong` is a
+        // few fixed words).
+        float restSize = std::round(size * 0.9f);
+        float wR = plainMeasure(it->rest, restSize);
         float w = edge + u(13) + wS + wR + u(16) + lean(h);
         plate(x + edge * 0.5f, y, w - edge * 0.5f, h, kNight0, 0.84f * a);
         slant(x - lean(h) * 0.5f, y, edge + lean(h), h, it->colour, a);
         float tx = x + edge + u(13), ty = y + (h - size * 1.2f) / 2;
         if (!it->strong.empty()) { text(it->strong, tx, ty, size, XBOLD, kSand, a, 0, false, 15); tx += wS; }
-        text(it->rest, tx, ty, size, SEMI, kSand, a, 0, false, 15);
+        plain(it->rest, tx, ty + u(1), restSize, kSand, a);
         y += h + u(6);
     }
 }
@@ -746,12 +749,12 @@ inline void chat(bool typing, const std::string& entry) {
         bool sys = it->name.empty();
         float wN = sys ? 0 : measure(it->name, size, XBOLD, 15) + measure(" ", size, SEMI);
         float bodySize = std::round(size * 0.86f);
-        float wB = sys ? measure(it->body, size, BLACK_IT, 0) : plainMeasure(it->body, bodySize);
+        float wB = plainMeasure(it->body, bodySize);
         rect(x, y, u(10) + wN + wB + u(10), lineH - u(2), kNight0, 0.5f * a);
         float tx = x + u(10), ty = y + (lineH - u(2) - size * 1.2f) / 2;
         if (!sys) { text(it->name, tx, ty, size, XBOLD, it->colour, a, 0, true, 15); tx += wN; }
-        if (sys) text(it->body, tx, ty, size, BLACK_IT, kMist, a, 0, true, 0);
-        else plain(it->body, tx, ty + u(1), bodySize, kSand, a);
+        // System lines ("Ana joined", deaths) carry names and numbers too: `plain`, like what players type.
+        plain(it->body, tx, ty + u(1), bodySize, sys ? kMist : kSand, a);
         y -= lineH;
     }
 }
@@ -1152,7 +1155,8 @@ inline void menu(const MenuView& v) {
         std::string facts = live ? std::to_string(std::max(0, v.telem.ping)) + " MS  ·  " + std::to_string(v.telem.players) +
                                        (v.telem.players == 1 ? " PLAYER  ·  PVP " : " PLAYERS  ·  PVP ") + upper(v.telem.pvpRule)
                                  : "TRAFFIC " + std::to_string(v.telem.traffic) + "%";
-        text(facts, x + w - pad, cy + u(2), u(13), SEMI, kMist, 1, 2, false, 50);
+        // `plain`: the ping changes every second, and each new string drawn with `text` is a texture never freed.
+        plain(facts, x + w - pad - plainMeasure(facts, u(13)), cy + u(2), u(13), kMist);
     }
     cy += u(30);
 
