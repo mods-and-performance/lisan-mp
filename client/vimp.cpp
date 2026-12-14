@@ -162,6 +162,12 @@ struct Settings {
     float retaskDeg = 0.0f;                  // retask_deg: lead gives a new walk order only past this turn (0: every 200 ms)
     float nudge = 0.0f;                      // nudge: lead slides the ped this part of its gap per second (0 off)
     float farSlide = 2.5f;                   // far_slide: lead, over 3 m behind: pushed, m/s more per m behind (0: jumps)
+    float farSlideFrom = 1.2f;               // far_slide_from: with ahead_true_err, pushed from this far off (was 2)
+    float behindBias = 0.25f;                // behind_bias: with ahead_true_err, s of speed counted as behind (0 off)
+    float stopM = 0.3f;                      // stop_m: lead, stands once this close (was 0.6)
+    float farGlide = 3.0f;                   // far_glide: lead, further off than this, slid along, height kept (0 off)
+    bool aheadLive = true;                   // ahead_live=1: a live sender's ahead pose at its full speed (no fade)
+    bool tagCalibrate = false;               // tag_calibrate=1: work out the camera's reading even on 1.0.2.1
     float maxRate = 1.4f;                    // max_rate: lead's fastest walk animation while catching up (1.6 crashed the game while sprinting)
     bool blendAsSpeed = false;               // blend_as=speed (see drive)
     bool forceGait = true;                   // force_gait: lead holds the sender's gait every frame
@@ -391,6 +397,12 @@ void loadSettings() {
     g_cfg.forceGait = iniString("force_gait", "0") == "1";
     g_cfg.nudge = static_cast<float>(std::atof(iniString("nudge", "0").c_str()));
     g_cfg.farSlide = static_cast<float>(std::atof(iniString("far_slide", "2.5").c_str()));
+    g_cfg.farSlideFrom = static_cast<float>(std::atof(iniString("far_slide_from", "1.2").c_str()));
+    g_cfg.behindBias = static_cast<float>(std::atof(iniString("behind_bias", "0.25").c_str()));
+    g_cfg.stopM = std::clamp(static_cast<float>(std::atof(iniString("stop_m", "0.3").c_str())), 0.1f, 2.0f);
+    g_cfg.farGlide = static_cast<float>(std::atof(iniString("far_glide", "3").c_str()));
+    g_cfg.aheadLive = iniString("ahead_live", "1") != "0";
+    g_cfg.tagCalibrate = iniString("tag_calibrate", "0") == "1";
     g_cfg.retaskDeg = static_cast<float>(std::atof(iniString("retask_deg", "0").c_str()));
     g_cfg.minRate = static_cast<float>(std::atof(iniString("min_rate", "0.8").c_str()));
     g_cfg.taskMs = std::atoi(iniString("task_ms", "0").c_str());
@@ -475,6 +487,8 @@ void loadSettings() {
          g_cfg.carPull, g_cfg.aheadMs, g_cfg.leadMs, (int)g_cfg.voice, (int)g_cfg.debug, (int)g_cfg.dev);
     logf("fixes: hit_guard_wait=%d copy_max_health=%d aim_point_m=%d ahead_true_err=%d keep_for_taker=%d", g_cfg.hitGuardWaitMs,
          (int)g_cfg.copyMaxHealth, g_cfg.aimPointM, (int)g_cfg.aheadTrueErr, (int)g_cfg.keepForTaker);
+    logf("fixes 2: far_slide_from=%.2f behind_bias=%.2f stop_m=%.2f far_glide=%.1f ahead_live=%d tag_calibrate=%d", g_cfg.farSlideFrom,
+         g_cfg.behindBias, g_cfg.stopM, g_cfg.farGlide, (int)g_cfg.aheadLive, (int)g_cfg.tagCalibrate);
 }
 
 // ---- network ------------------------------------------------------------------------------------
@@ -1311,6 +1325,22 @@ bool poseAt(const Remote& rm, uint32_t t, Pose& out) {
         }
     }
     out = rm.samples.front().second;
+    return true;
+}
+
+// The pose `ahead` ms after `t` (ahead_ms, lead_ms). Past the newest pose poseAt carries it only 250 ms and fades
+// its speed (for a paused sender), and ahead_ms reaches ~380 ms past even with fresh data: a sprinting copy was led
+// by a slowed, shortened path and fell 3-8 m back (2026-12-14). A live sender (`t` itself within 250 ms of its
+// newest pose) is carried from there at its full speed instead (ahead_live=1).
+bool poseAhead(const Remote& rm, uint32_t t, uint32_t ahead, Pose& out) {
+    uint32_t want = t + ahead;
+    if (!g_cfg.aheadLive || rm.samples.empty()) return poseAt(rm, want, out);
+    const auto& last = rm.samples.back();
+    int32_t past = tdiff(want, last.first), pastNow = tdiff(t, last.first);
+    if (past <= kExtrapolateMs || pastNow > kExtrapolateMs) return poseAt(rm, want, out);
+    float dt = static_cast<float>(std::min<int32_t>(past, 1000)) / 1000.0f;
+    out = last.second;
+    for (int k = 0; k < 3; ++k) out.pos[k] += last.second.vel[k] * dt;
     return true;
 }
 
@@ -3358,7 +3388,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             if (speed < 2.0f) k = std::min(k, 0.6f);
             ahead = static_cast<uint32_t>(ahead * k);
         }
-        if (poseAt(rm, renderTime(rm, now) + ahead, pf) &&
+        if (poseAhead(rm, renderTime(rm, now), ahead, pf) &&
             std::hypot(pf.pos[0] - p.pos[0], pf.pos[1] - p.pos[1]) < 8.0f) {
             p.pos[0] = pf.pos[0];
             p.pos[1] = pf.pos[1];
@@ -3499,6 +3529,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (g_cfg.taskMs > 0) fk.taskEveryMs = static_cast<uint32_t>(g_cfg.taskMs);
     fk.nudgeRate = g_cfg.nudge;
     fk.farSlideRate = g_cfg.farSlide;
+    fk.farSlideFromM = g_cfg.farSlideFrom;
+    fk.behindBiasS = g_cfg.behindBias;
+    fk.stopM = g_cfg.stopM;
+    fk.glideFromM = g_cfg.farGlide;
     fk.retaskTurnDeg = g_cfg.retaskDeg;
     follow::Target tg{};
     for (int i = 0; i < 3; ++i) {
@@ -3513,7 +3547,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     }
     {
         Pose pa;  // the path 0.7 s later, from the timeline (the mirror has 1.5 s of it; a player 0.12 s, then a guess)
-        if (g_cfg.leadMs > 0 && poseAt(rm, renderTime(rm, now) + static_cast<uint32_t>(g_cfg.leadMs), pa) &&
+        if (g_cfg.leadMs > 0 && poseAhead(rm, renderTime(rm, now), static_cast<uint32_t>(g_cfg.leadMs), pa) &&
             std::isfinite(pa.pos[0]) && std::isfinite(pa.pos[1]) && std::hypot(pa.pos[0] - p.pos[0], pa.pos[1] - p.pos[1]) < 15.0f) {
             tg.haveAhead = true;
             for (int i = 0; i < 3; ++i) tg.ahead[i] = pa.pos[i];
@@ -3683,6 +3717,15 @@ void camNow(Vector3& cam, Vector3& rot, float& fov) {
 // One frame of calibration: our head should be near the middle (third person, on foot).
 void calibrate(Ped me, uint64_t now) {
     if (g_calDone) return;
+    // 1.0.2.1: the reading is known (yaw = rot.z, pitch = rot.x, radians: the tags' default). Worked out on the
+    // loading screen it once came out wrong (yaw = rot.x, 2026-12-14) and the tags never turned with the camera.
+    if (getGameVersion() == 1794606036u && !g_cfg.tagCalibrate) {
+        g_calDone = true;
+        g_proj = -1;
+        logf("tags: this build's camera reading (yaw = rot.z, pitch = rot.x, radians), not worked out");
+        return;
+    }
+    if (DLC::GET_IS_LOADING_SCREEN_ACTIVE()) return;
     if (g_cands.empty()) {
         for (int y = 0; y < 3; ++y)
             for (int p = 0; p < 3; ++p)
@@ -3696,11 +3739,11 @@ void calibrate(Ped me, uint64_t now) {
     float fov;
     camNow(cam, rot, fov);
     float dx = head.x - cam.x, dy = head.y - cam.y;
-    if (dx * dx + dy * dy < 1.0f) return;  // first person or a cutscene: no use
+    if (dx * dx + dy * dy < 1.0f || dx * dx + dy * dy > 225.0f) return;  // first person, a cutscene or a far camera: no use
     ++g_calFrames;
     for (auto& c : g_cands) {
         float sx, sy;
-        if (projectWith(c, head, cam, rot, fov, sx, sy) && std::fabs(sx - 0.5f) < 0.15f && sy > 0.15f && sy < 0.85f) ++c.score;
+        if (projectWith(c, head, cam, rot, fov, sx, sy) && std::fabs(sx - 0.5f) < 0.30f && sy > 0.15f && sy < 0.85f) ++c.score;
     }
     static uint64_t lastLog = 0;
     if (now - lastLog > 5000) {
