@@ -592,6 +592,9 @@ struct Host {
     proxy: EventLoopProxy<UserEvent>,
     refresh: Sender<()>,
     hosted: Mutex<Option<Hosted>>,
+    /// Our hosted server's invite code (docs/INVITES.md), or why there is none; and which server it is for.
+    invite: Mutex<(Option<crate::invite::Registered>, Option<String>)>,
+    invite_gen: std::sync::atomic::AtomicU64,
     /// The microphone, while Settings tests it.
     mic: Mutex<Option<crate::audio::MicTest>>,
     /// The page's `update` (JSON), sent again when the page (re)loads.
@@ -631,6 +634,21 @@ impl Host {
             "play" | "direct" => {
                 let Some(addr) = field(msg, if cmd == "play" { "id" } else { "addr" }) else { return };
                 let addr = addr.trim().to_string();
+                if let Some(inv) = (cmd == "direct").then(|| crate::invite::parse(&addr)).flatten() {
+                    let typed = field(msg, "password").filter(|p| !p.is_empty());
+                    let me = self.clone();
+                    std::thread::spawn(move || {
+                        let found = crate::invite::service(Ctx::load().get("lookup")).and_then(|s| crate::invite::lookup(&s, &inv.code));
+                        match found {
+                            Ok(f) => {
+                                me.notice("info", &format!("{} is {}. Starting...", inv.code, if f.name.is_empty() { "a server" } else { &f.name }));
+                                me.play(f.addr, inv.password.or(typed));
+                            }
+                            Err(e) => me.notice("bad", &e),
+                        }
+                    });
+                    return;
+                }
                 if resolve(&addr).is_none() {
                     return self.notice("bad", &format!("{addr} is not an address (IP or name, and :port)"));
                 }
@@ -704,7 +722,12 @@ impl Host {
                     let me = self.clone();
                     std::thread::spawn(move || {
                         match me.host_start(&cfg, &path) {
-                            Ok(t) => me.notice("ok", &t),
+                            Ok(t) => {
+                                me.notice("ok", &t);
+                                if cfg.lan {
+                                    me.invite_start(cfg.port);
+                                }
+                            }
                             Err(e) => me.notice("bad", &e),
                         }
                         let _ = me.refresh.send(());
@@ -1122,8 +1145,19 @@ impl Host {
             }
         }
         let lines = log_tail(&h.log, 12);
+        let invite = match &*self.invite.lock().unwrap() {
+            (Some(r), _) => format!(
+                "{{\"code\":{},\"link\":{},\"addr\":{},\"reachable\":{}}}",
+                jstr(&r.code),
+                jstr(&r.link),
+                jstr(&r.addr),
+                r.reachable
+            ),
+            (None, Some(e)) => format!("{{\"error\":{}}}", jstr(e)),
+            (None, None) => "null".into(),
+        };
         format!(
-            "{{\"running\":{},\"name\":{},\"addr\":{},\"port\":{},\"pid\":{},\"uptime\":{},\"exit\":{},\"logPath\":{},\"log\":[{}]}}",
+            "{{\"running\":{},\"name\":{},\"addr\":{},\"port\":{},\"pid\":{},\"uptime\":{},\"exit\":{},\"logPath\":{},\"invite\":{invite},\"log\":[{}]}}",
             h.exit.is_none(),
             jstr(&h.name),
             jstr(&h.addr),
@@ -1146,7 +1180,58 @@ fn log_tail(path: &std::path::Path, n: usize) -> Vec<String> {
 
 impl Host {
     /// The server this window started stops with it. True if one was running.
+    /// Keeps an invite code for the server we host on `port` while it runs: registers, renews every 30 s, and
+    /// registers again when the service lost it. Ends when the server stops or another one starts.
+    fn invite_start(self: &Arc<Self>, port: u16) {
+        let gen = self.invite_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let service = match crate::invite::service(Ctx::load().get("lookup")) {
+            Ok(s) => s,
+            Err(e) => {
+                *self.invite.lock().unwrap() = (None, Some(e));
+                return;
+            }
+        };
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let mut reg: Option<crate::invite::Registered> = None;
+            let mut next = Instant::now();
+            let tunnel = Ctx::load().get("invite_addr");
+            while me.invite_gen.load(Ordering::SeqCst) == gen && me.hosted.lock().unwrap().as_ref().is_some_and(|h| h.exit.is_none()) {
+                if Instant::now() >= next {
+                    next = Instant::now() + Duration::from_secs(30);
+                    let alive = reg.as_ref().is_some_and(|r| crate::invite::beat(&service, &r.token).unwrap_or(true));
+                    if !alive {
+                        let r = crate::invite::register(&service, port, false, tunnel.as_deref());
+                        let changed = match &r {
+                            Ok(n) => reg.as_ref().is_none_or(|o| o.code != n.code),
+                            Err(_) => true,
+                        };
+                        match r {
+                            Ok(n) => {
+                                reg = Some(n.clone());
+                                *me.invite.lock().unwrap() = (Some(n), None);
+                            }
+                            Err(e) => *me.invite.lock().unwrap() = (None, Some(e)),
+                        }
+                        if changed {
+                            let _ = me.refresh.send(());
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            if let Some(r) = reg {
+                crate::invite::close(&service, &r.token);
+            }
+            if me.invite_gen.load(Ordering::SeqCst) == gen {
+                *me.invite.lock().unwrap() = (None, None);
+            }
+        });
+    }
+
     fn stop_hosted(&self) -> bool {
+        self.invite_gen.fetch_add(1, Ordering::SeqCst);
+        *self.invite.lock().unwrap() = (None, None);
         let Some(mut h) = self.hosted.lock().unwrap().take() else { return false };
         let running = h.child.try_wait().ok().flatten().is_none();
         let _ = h.child.kill();
@@ -1366,6 +1451,8 @@ pub fn run(from_explorer: bool) -> Result<(), String> {
         proxy: proxy.clone(),
         refresh,
         hosted: Mutex::new(None),
+        invite: Mutex::new((None, None)),
+        invite_gen: std::sync::atomic::AtomicU64::new(0),
         mic: Mutex::new(None),
         update: Mutex::new(String::new()),
         release: Mutex::new(None),

@@ -15,6 +15,7 @@
 mod audio;
 mod hostcfg;
 mod ini;
+mod invite;
 mod update;
 #[cfg(windows)]
 mod window;
@@ -40,8 +41,13 @@ vimp: VI:MP for larp (GTA VI multiplayer)
   vimp remove  [--larp DIR]              take them out
   vimp status  [--larp DIR] [--json]     is VI:MP installed there, and up to date?
   vimp play [server] [options]           install, then start the game connected
+  vimp join <code|invite link> [options] start the game on the server of an invite (ROSA-4821); play's options
   vimp host [--lan] [--port 7788] [--name N] [--spawn x,y,z[,h]] [--max 32] [--password P] [--cfg FILE]
                                          run vimp-server here (--cfg: a server.cfg, e.g. the window's Host server one)
+       [--invite [--public] [--invite-addr host:port]]
+                                         --invite: get a code friends join with (needs --lan and `vimp config
+                                         lookup <url>`); --public: list it; --invite-addr: a tunnel's address
+  vimp register-links                    make vimp:// invite links open VI:MP (the installer does it)
   vimp bots [vimp-bot options]           run vimp-bot here (test players)
   vimp config [key [value]]              show or change config.ini ([vimp] section)
   vimp update [--check] [--force] [--beta|--stable]
@@ -1400,8 +1406,11 @@ fn run_beside(exe: &str, args: &[String]) -> ExitCode {
     }
 }
 
-fn cmd_host(a: &mut Args) -> ExitCode {
+fn cmd_host(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let lan = a.flag("--lan");
+    let want_invite = a.flag("--invite");
+    let public = a.flag("--public");
+    let invite_addr = a.opt("--invite-addr");
     let port = a.opt("--port");
     let bind = a.opt("--bind");
     let has_cfg = a.0.iter().any(|x| x == "--cfg" || x.starts_with("--cfg="));
@@ -1419,7 +1428,100 @@ fn cmd_host(a: &mut Args) -> ExitCode {
         }
     }
     a.done();
-    run_beside("vimp-server.exe", &args)
+    if !want_invite {
+        return run_beside("vimp-server.exe", &args);
+    }
+    let service = match invite::service(ctx.get("lookup")) {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    if !lan && invite_addr.is_none() && !args.iter().any(|x| x.starts_with("0.0.0.0") || x.starts_with("[::]")) {
+        return fail("--invite needs --lan (or --bind 0.0.0.0:PORT): a server on 127.0.0.1 cannot be reached by friends");
+    }
+    let port: u16 = args
+        .iter()
+        .position(|x| x == "--bind")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|b| b.rsplit(':').next())
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(DEFAULT_PORT);
+    let path = exe_dir().join("vimp-server.exe");
+    if !path.is_file() {
+        return fail(format!("{} not found beside vimp.exe", path.display()));
+    }
+    let mut child = match Command::new(&path).args(&args).spawn() {
+        Ok(c) => c,
+        Err(e) => return fail(format!("cannot start vimp-server.exe: {e}")),
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    let mut reg: Option<invite::Registered> = None;
+    let mut next = Instant::now();
+    let status = loop {
+        if let Ok(Some(st)) = child.try_wait() {
+            break st;
+        }
+        if Instant::now() >= next {
+            next = Instant::now() + Duration::from_secs(30);
+            let alive = match &reg {
+                Some(r) => invite::beat(&service, &r.token).unwrap_or(true),
+                None => false,
+            };
+            if !alive {
+                match invite::register(&service, port, public, invite_addr.as_deref()) {
+                    Ok(r) => {
+                        println!("vimp: {}", invite::describe(&r));
+                        reg = Some(r);
+                    }
+                    Err(e) => {
+                        eprintln!("vimp: no invite code yet: {e} (trying again in 30 s)");
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    if let Some(r) = reg {
+        invite::close(&service, &r.token);
+    }
+    ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8)
+}
+
+/// `vimp join ROSA-4821 [play options]`: the invite's server, then `vimp play` on it.
+fn cmd_join(ctx: &Ctx, a: &mut Args) -> ExitCode {
+    let Some(given) = a.next() else { return fail("vimp join <code or invite link>") };
+    let Some(inv) = invite::parse(&given) else {
+        return fail(format!("{given} is not an invite: a code is a word and four digits, like ROSA-4821"));
+    };
+    let service = match invite::service(ctx.get("lookup")) {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let found = match invite::lookup(&service, &inv.code) {
+        Ok(f) => f,
+        Err(e) => return fail(e),
+    };
+    if !found.up {
+        eprintln!("vimp: {} is registered but did not answer just now; trying anyway", inv.code);
+    }
+    println!(
+        "vimp: {} is {}{} ({} of {} playing)",
+        inv.code,
+        if found.name.is_empty() { "a server" } else { &found.name },
+        if found.locked { ", with a password" } else { "" },
+        found.players,
+        found.max
+    );
+    let mut rest = std::mem::take(&mut a.0);
+    let dashes = rest.iter().position(|x| x == "--").unwrap_or(rest.len());
+    rest.insert(dashes, found.addr);
+    if let Some(p) = inv.password {
+        if !rest.iter().any(|x| x == "--password" || x.starts_with("--password=")) {
+            rest.insert(0, p);
+            rest.insert(0, "--password".into());
+        }
+    }
+    // A click on a link from a browser has no terminal to come back to: stay until the game ends there.
+    cmd_play(ctx, &mut Args(rest))
 }
 
 // ---- update -------------------------------------------------------------------------------------
@@ -1621,7 +1723,23 @@ fn main() -> ExitCode {
         "remove" | "uninstall" => cmd_remove(&ctx, &mut a),
         "status" => cmd_status(&ctx, &mut a),
         "play" | "connect" => cmd_play(&ctx, &mut a),
-        "host" => cmd_host(&mut a),
+        "host" => cmd_host(&ctx, &mut a),
+        "join" => cmd_join(&ctx, &mut a),
+        c if c.to_ascii_lowercase().starts_with("vimp://") => {
+            a.0.insert(0, c.to_string());
+            cmd_join(&ctx, &mut a)
+        }
+        #[cfg(windows)]
+        "register-links" => {
+            a.done();
+            match invite::register_links(&exe_dir().join("vimp.exe")) {
+                Ok(()) => {
+                    println!("vimp:// invite links now open VI:MP");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
         "bots" => run_beside("vimp-bot.exe", &a.0.clone()),
         "config" => cmd_config(&mut ctx, &mut a),
         "update" | "upgrade" => cmd_update(&ctx, &mut a),

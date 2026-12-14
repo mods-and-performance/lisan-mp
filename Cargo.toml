@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["proto", "server", "bot", "cli"]
+members = ["proto", "server", "bot", "cli", "lookup"]
 
 [profile.release]
 opt-level = 3

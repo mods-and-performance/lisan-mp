@@ -70,10 +70,39 @@
     drawDetail();
   }
 
+  // The lists come again every few seconds and panels are drawn anew: what was typed or ticked in them, which
+  // field had the cursor, and where the log was scrolled to (if not at its end) stay as they were, as long as the
+  // panel shows the same thing (`key`).
+  function keepInputs(el, key, rebuild) {
+    const same = el.dataset.k === String(key);
+    const was = same
+      ? [...el.querySelectorAll('input[id]')].map((i) => ({
+          id: i.id, check: i.type === 'checkbox', v: i.type === 'checkbox' ? i.checked : i.value,
+          focus: document.activeElement === i, a: i.selectionStart, b: i.selectionEnd,
+        }))
+      : [];
+    const lg0 = el.querySelector('.log');
+    const top = lg0 ? lg0.scrollTop : 0, atEnd = !lg0 || lg0.scrollTop + lg0.clientHeight >= lg0.scrollHeight - 4;
+    rebuild();
+    el.dataset.k = String(key);
+    for (const w of was) {
+      const i = el.querySelector('#' + w.id);
+      if (!i) continue;
+      if (w.check) i.checked = w.v; else i.value = w.v;
+      if (w.focus) { i.focus(); try { i.setSelectionRange(w.a, w.b); } catch (_) {} }
+    }
+    const lg = el.querySelector('.log');
+    if (lg) lg.scrollTop = same && !atEnd ? top : lg.scrollHeight;
+  }
+
   function drawDetail() {
     const s = st.servers.find((x) => x.id === st.sel);
     const d = $('#detail');
-    if (!s) { d.innerHTML = ''; return; }
+    if (!s) { d.innerHTML = ''; d.dataset.k = ''; return; }
+    keepInputs(d, s.id, () => drawDetailOf(s, d));
+  }
+
+  function drawDetailOf(s, d) {
     const m = MODES[s.mode] || [s.mode || '', ''];
     const can = alive(s) && s.players < s.slots;
     const res = s.resources || [];
@@ -283,18 +312,30 @@
     const run = h && h.running;
     const srv = run && st.servers.find((s) => s.local && String(s.addr).endsWith(`:${h.port}`));
     const state = run ? ['on', 'Running'] : h && h.exit ? ['bad', 'Stopped'] : ['', 'Stopped'];
-    $('#host-status').innerHTML = `
+    keepInputs($('#host-status'), run ? `${h.addr} ${(h.invite && h.invite.code) || ''}` : 'off', () => { $('#host-status').innerHTML = `
       <div class="head"><small>Your server</small><div class="state ${state[0]}"><i></i>${state[1]}</div>
         <span class="who">${run ? `<b>${esc(h.name)}</b> · ${esc(h.addr)}` : h && h.exit ? `${esc(h.name)} ${esc(h.exit)}.` : 'Not running.'}</span></div>
       <div class="stripe"><i></i><i></i><i></i></div>
       ${run ? `<div class="stats" style="margin-top:18px"><div><small>Players</small><b>${srv && srv.ping != null ? `${srv.players}<em>/${srv.slots}</em>` : '–'}</b></div>
         <div><small>Port</small><b>${esc(h.port)}</b></div><div><small>Uptime</small><b>${fmtUp(h.uptime || 0)}</b></div></div>` : ''}
+      ${run ? inviteBox(h.invite) : ''}
       <div class="body">
         ${run ? '' : '<p>Save &amp; start runs it with the settings on the left. It shows in the server list under My server, and stops when you close VI:MP.</p>'}
         ${h && h.log && h.log.length ? `<h3>Server log</h3><div class="log">${h.log.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}
       </div>
-      <div class="enter">${run ? `<div class="btn2" id="h-play">Play on it</div><div class="btn2 stop" id="h-stop">Stop</div>` : ''}</div>`;
-    const lg = document.querySelector('#host-status .log'); if (lg) lg.scrollTop = lg.scrollHeight;
+      <div class="enter">${run ? `<div class="btn2" id="h-play">Play on it</div><div class="btn2 stop" id="h-stop">Stop</div>` : ''}</div>`; });
+  }
+  // The invite code of the server we host (docs/INVITES.md): the code, the link with Copy invite, and whether
+  // friends can reach it.
+  function inviteBox(inv) {
+    if (!inv) return '';
+    if (inv.error) return `<div class="invite off"><small>Invite</small><p>${esc(inv.error)}</p></div>`;
+    const pw = st.hf && st.hf.password;
+    return `<div class="invite"><small>Invite code</small>
+      <div class="code"><b>${esc(inv.code)}</b><div class="btn2 sm" id="inv-copy">Copy invite link</div><div class="btn2 sm" id="inv-code">Copy code</div></div>
+      ${pw ? `<label class="pw"><input type="checkbox" id="inv-pw"> Put the password in the link (whoever has it gets in)</label>` : ''}
+      <p class="${inv.reachable ? 'ok' : 'bad'}">${inv.reachable ? 'Friends can join: they type the code where an IP goes, or click the link in Discord.'
+        : `Not reachable from the internet at ${esc(inv.addr)}: open UDP ${esc(String(inv.addr).split(':').pop())} on your router, or set a tunnel's address with <code>vimp config invite_addr</code>.`}</p></div>`;
   }
   // Reads the form into st.hf, checks it here (the host checks again), and marks what is wrong.
   function readHost() {
@@ -446,6 +487,11 @@
       if (t.closest('#h-save')) return saveHost(false);
       if (t.closest('#h-start')) return saveHost(true);
       if (t.closest('#h-stop')) return send({ cmd: 'host_stop' });
+      if (t.closest('#inv-code')) return send({ cmd: 'copy', text: st.info.hosting.invite.code });
+      if (t.closest('#inv-copy')) {
+        const inv = st.info.hosting.invite, pw = $('#inv-pw') && $('#inv-pw').checked ? f.password : '';
+        return send({ cmd: 'copy', text: inv.link + (pw ? '#p=' + encodeURIComponent(pw) : '') });
+      }
       if (t.closest('#h-play')) { const h = st.info.hosting; return send({ cmd: 'play', id: `127.0.0.1:${h.port}`, password: f.password || '' }); }
       if (t.closest('#h-showpw')) { const i = $('#h-password'); i.type = i.type === 'password' ? 'text' : 'password'; t.closest('#h-showpw').textContent = i.type === 'password' ? 'Show' : 'Hide'; return; }
       if (t.closest('#h-adv')) { readHost(); f.errors = {}; f.advOpen = st.advOpen = !f.advOpen; return drawHost(); }

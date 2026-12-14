@@ -1,0 +1,9 @@
+[package]
+name = "vimp-lookup"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "VI:MP invite codes: which code is which server, and the Discord invite page (std only, docs/INVITES.md)."
+
+[dependencies]
+vimp-proto = { path = "../proto" }

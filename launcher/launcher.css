@@ -44,7 +44,7 @@ main { display: grid; grid-template-columns: 1fr 470px; min-height: 0; }
 .bar h1 { font-family: var(--display); font-weight: 900; font-style: italic; font-size: 34px; text-transform: uppercase; line-height: 1; margin-right: 6px; }
 .bar .count { color: var(--mist); font-family: var(--display); font-weight: 600; font-size: 17px; letter-spacing: .04em; margin-right: auto; padding-top: 8px; white-space: nowrap; }
 .field { flex: 0 1 250px; min-width: 120px; height: 34px; background: var(--night-0); border: 1px solid var(--line); color: var(--mist); display: flex; align-items: center; padding: 0 12px; gap: 8px; width: 250px; font-size: 13px; white-space: nowrap; }
-.field.direct { flex-basis: 170px; width: 170px; font-family: var(--display); font-weight: 600; font-size: 16px; letter-spacing: .04em; }
+.field.direct { flex-basis: 210px; width: 210px; font-family: var(--display); font-weight: 600; font-size: 16px; letter-spacing: .04em; }
 .field kbd { margin-left: auto; font-family: var(--display); font-weight: 600; font-size: 12px; border: 1px solid var(--line); padding: 0 5px; color: var(--mist-2); }
 .btn2 { white-space: nowrap; height: 34px; padding: 0 14px; border: 1px solid var(--line); color: var(--sand); font-family: var(--display); font-weight: 700; letter-spacing: .1em; text-transform: uppercase; font-size: 14px; display: flex; align-items: center; }
 .filters-row { display: flex; align-items: center; gap: 10px; padding: 0 24px 14px; }
@@ -251,6 +251,14 @@ main.only-host .list, main.only-host .detail { display: none; }
 .host-status .log span { display: block; } .host-status .log span:last-child { color: var(--sand); }
 .host-status .enter .btn2.stop:hover { border-color: var(--danger); color: var(--danger); }
 .host-status .enter .btn2 { flex: 1; justify-content: center; }
+.invite { margin: 18px 26px 0; padding: 14px 16px; background: var(--night-0); border: 1px solid var(--night-3); border-left: 4px solid var(--flamingo); }
+.invite.off { border-left-color: var(--mist-2); }
+.invite small { display: block; font-family: var(--display); font-weight: 700; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--mist-2); }
+.invite .code { display: flex; align-items: center; gap: 8px; margin: 6px 0 8px; }
+.invite .code b { font-family: var(--display); font-weight: 900; font-style: italic; font-size: 28px; letter-spacing: .04em; color: var(--flamingo); margin-right: auto; white-space: nowrap; }
+.invite .pw { display: flex; gap: 8px; align-items: center; color: var(--mist); font-size: 12px; margin-bottom: 8px; }
+.invite p { font-size: 12px; color: var(--mist); } .invite p.ok { color: var(--ok); } .invite p.bad { color: var(--warn); }
+.invite code { color: var(--sand); }
 
 /* ---- updates: the card under the title bar, and the footer link ---- */
 footer a.upd { color: var(--mist); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }

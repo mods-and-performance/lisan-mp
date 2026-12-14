@@ -15,6 +15,8 @@ path = "src/setup.rs"
 
 [dependencies]
 vimp-proto = { path = "../proto" }
+# Invite codes: their shape and the service's answers (docs/INVITES.md).
+vimp-lookup = { path = "../lookup" }
 
 # The window (`vimp` with no command): the launcher/ page in a WebView2.
 [target.'cfg(windows)'.dependencies]

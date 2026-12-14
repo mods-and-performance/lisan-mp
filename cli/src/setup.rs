@@ -151,6 +151,14 @@ fn run() -> Result<(), String> {
         }
     }
 
+    // Invite links (vimp://join/CODE) open this vimp.exe (docs/INVITES.md).
+    print!("Making invite links open VI:MP... ");
+    let _ = io::stdout().flush();
+    match Command::new(&exe).arg("register-links").stdout(std::process::Stdio::null()).status() {
+        Ok(s) if s.success() => println!("done."),
+        Ok(_) | Err(_) => println!("skipped (run `vimp register-links` later)."),
+    }
+
     println!();
     println!("Lisan MP {} is installed!", rel.tag);
 
