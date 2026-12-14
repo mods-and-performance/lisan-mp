@@ -494,7 +494,7 @@ impl Heister {
         }
     }
 
-    pub fn step(&mut self, cl: &mut Client, id: u16, names: &[String], prefix: &str, now: u64) {
+    pub fn step(&mut self, cl: &mut Client, id: u16, human: &dyn Fn(&str) -> bool, now: u64) {
         if !self.hello {
             self.hello = true;
             cl.send_blob(blob::KIND_HEIST, &[ACT_HELLO]);
@@ -503,7 +503,7 @@ impl Heister {
         }
         let found = cl.remotes.values().find_map(|r| {
             let name = String::from_utf8_lossy(&r.nodes.get(&NODE_IDENTITY)?.1).into_owned();
-            let human = r.kind == ENTITY_PLAYER && !name.starts_with(prefix) && !names.contains(&name);
+            let human = r.kind == ENTITY_PLAYER && human(&name);
             let pose = human.then(|| r.timeline.last_t().and_then(|t| r.timeline.at(t))).flatten()?;
             Some((pose, r.nodes.get(&NODE_VEHICLE).and_then(|x| read_vehicle(&x.1)).filter(|v| v.0 != 0)))
         });
