@@ -12,6 +12,8 @@ vimp-server --cfg server.cfg [--resources folder]
 `[category]` folders inside `resources\` are walked as in FiveM. What you type in the server window runs as a
 command (`RegisterCommand`, source 0). `testdata\example` is a small working example.
 
+See [Server economy](ECONOMY.md) for asynchronous server Lua wallet operations.
+
 ## Status
 
 | Part | Status |

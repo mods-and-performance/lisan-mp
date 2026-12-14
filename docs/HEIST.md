@@ -70,7 +70,8 @@ The server learns it from the first police car that comes after a robber, and ke
 
 ## What is kept
 
-Stores, the police car and players' money are in `heist.txt` where the server runs (`--heist <file>` for another).
+With `vimp_db`, see [Server economy](ECONOMY.md) for saved stores, budgets, dirty money and ACE permissions.
+By default, stores, the police car and players' money are in `heist.txt` where the server runs (`--heist <file>` for another).
 
 ## Trying it alone
 
