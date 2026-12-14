@@ -205,7 +205,12 @@ void tame(uint16_t id, Remote& rm) {
              want ? "can be hurt" : "invincible (PvP off or unknown)", g_n.tamed);
 }
 
+#include "downed.h"
+
 void hello() {
+    g_down.clear();
+    g_help = 0;
+    sendBlob(KIND_DOWNED, {});
     g_srv = false;
     g_rule = PVP_OFF;
     g_tracks.clear();
@@ -297,6 +302,7 @@ void onHurt(const std::vector<uint8_t>& b, uint64_t now) {
 }
 
 bool onBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now) {
+    if (kind == KIND_DOWNED) { downBlob(b, now); return true; }
     if (kind == KIND_HELLO_COMBAT) {
         g_srv = true;
         g_rule = b.empty() ? PVP_ON : b[0];
@@ -430,6 +436,7 @@ void step(Ped me, uint64_t now) {
         g_helloSent = true;
         logf("pvp: turned on in the menu: told the server");
     }
+    downFrame(me, now);
     copyHitGuard(me, now);
     if (me.valid()) {
         int want = g_hurt.due(ENTITY::GET_ENTITY_HEALTH(me), ENTITY::IS_ENTITY_DEAD(me) != 0, now);
@@ -438,7 +445,7 @@ void step(Ped me, uint64_t now) {
             if (often(++g_n.hurtSet)) logf("combat: APPLY_DAMAGE_TO_PED did not stick: set health to %d (%u so far)", want, g_n.hurtSet);
         }
     }
-    bool report = g_cfg.damageSync && pvpOn();
+    bool report = g_cfg.damageSync && pvpOn() && !g_down.count(static_cast<uint16_t>(g_myId));
     if ((!report && !g_cfg.deathSync) || g_myId < 0) return;
     if (g_cfg.deathSync && !g_deathSaid) {
         g_deathSaid = true;
@@ -468,7 +475,7 @@ void step(Ped me, uint64_t now) {
             PED::SET_PED_RELATIONSHIP_GROUP_HASH(rm.ped, static_cast<Hash>(kCivilians));
         t.wasInVeh = inVeh;
 
-        bool ownerDead = rm.haveHealth && rm.dead;
+        bool ownerDead = rm.haveHealth && rm.dead && !g_down.count(id);
         if (ownerDead && g_cfg.deathSync && !ENTITY::IS_ENTITY_DEAD(rm.ped) && t.tamed != 1) {
             ENTITY::SET_ENTITY_INVINCIBLE(rm.ped, FALSE);
             t.tamed = 2;

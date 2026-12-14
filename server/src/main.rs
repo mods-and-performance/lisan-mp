@@ -181,6 +181,9 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
         None => cfg_path.parent().unwrap_or(std::path::Path::new(".")).join("resources"),
     };
     let loaded = resources::load(cfg, &root);
+    for (name, (value, _)) in &loaded.convars {
+        core.down_config(name, value);
+    }
     for l in &loaded.log {
         log(l);
     }
@@ -232,6 +235,8 @@ fn handle_out(rt: &mut Runtime, core: &mut Core) {
             Out::Convar { name, value } => core.send_blob(-1, blob::KIND_CONVAR, &blob::convar(&name, &value)),
             Out::Drop { id, reason } => core.drop_player(id, &format!("dropped: {reason}")),
             Out::VoiceMuted { id, muted } => core.set_voice_muted(id, muted),
+            Out::Revive(id) => { core.revive(id); }
+            Out::DownConfig(name, value) => core.down_config(&name, &value),
             Out::Routing(r) => core.routing(r),
         }
     }
@@ -239,6 +244,7 @@ fn handle_out(rt: &mut Runtime, core: &mut Core) {
 
 /// What players did, to the scripts.
 fn handle_in(rt: Option<&mut Runtime>, core: &mut Core) {
+    let events = std::mem::take(&mut core.downed.events);
     let ins = core.take_script_in();
     let Some(rt) = rt else {
         for i in ins {
@@ -250,6 +256,7 @@ fn handle_in(rt: Option<&mut Runtime>, core: &mut Core) {
         }
         return;
     };
+    rt.down_events(core.downed.ids(), events);
     for i in ins {
         match i {
             ScriptIn::Joined { id, name } => {
@@ -414,6 +421,10 @@ fn main() {
             if let Some(text) = line.strip_prefix("say ") {
                 core.say(text);
                 log(&format!("chat: (server): {}", text.trim()));
+                continue;
+            }
+            if let Some(id) = line.strip_prefix("revive ").and_then(|s| s.trim().parse::<u16>().ok()) {
+                log(if core.revive(id) { "revived" } else { "player not downed" });
                 continue;
             }
             let known = rt.as_mut().is_some_and(|r| r.command(line, 0));

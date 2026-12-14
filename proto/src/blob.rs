@@ -39,6 +39,9 @@ pub const KIND_HELLO_COMBAT: u8 = 16;
 pub const KIND_HIT: u8 = 17;
 /// Server to client: another player's shot or blow took health from us (see `hurt`).
 pub const KIND_HURT: u8 = 18;
+/// Empty client hello, or u16 LE target heartbeat while holding revive.
+/// Server sends a one-byte mode flag or u16 LE player, state (0 clear, 1 down, 2 revived, 3 died), u32 LE remaining ms.
+pub const KIND_DOWNED: u8 = 19;
 
 /// The PvP rule in the KIND_HELLO_COMBAT answer.
 pub const PVP_OFF: u8 = 0;

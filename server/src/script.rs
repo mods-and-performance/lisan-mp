@@ -38,6 +38,8 @@ pub enum Out {
     VoiceMuted { id: u16, muted: bool },
     /// Routing buckets: SetPlayerRoutingBucket and the rest (`Core::routing`).
     Routing(Routing),
+    Revive(u16),
+    DownConfig(String, String),
 }
 
 #[derive(Default, Clone)]
@@ -88,6 +90,7 @@ struct Host {
     was_canceled: bool,
     /// The routing bucket of every player and entity that is not in 0 (`Runtime::set_buckets`, and what scripts set).
     buckets: HashMap<u16, u32>,
+    downed: Vec<u16>,
 }
 
 pub struct Runtime {
@@ -366,6 +369,9 @@ impl Runtime {
                 {
                     let mut h = h.lock().unwrap();
                     h.convars.insert(name.clone(), (value.clone(), rep));
+                    if name.starts_with("downed_") {
+                        h.out.push(Out::DownConfig(name.clone(), value.clone()));
+                    }
                     if rep {
                         h.out.push(Out::Convar { name: name.clone(), value });
                     }
@@ -457,6 +463,13 @@ impl Runtime {
         )?;
         let v = vms.clone();
         t.set("resources", lua.create_function(move |_, ()| Ok(v.lock().unwrap().iter().map(|x| x.name.clone()).collect::<Vec<_>>()))?)?;
+        let h = host.clone();
+        t.set("is_downed", lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().downed.contains(&id)))?)?;
+        let h = host.clone();
+        t.set("revive", lua.create_function(move |_, id: u16| {
+            h.lock().unwrap().out.push(Out::Revive(id));
+            Ok(())
+        })?)?;
         let h = host.clone();
         t.set(
             "set_bucket",
@@ -635,6 +648,13 @@ impl Runtime {
             .insert(id, PlayerInfo { name: name.to_string(), pos: None, endpoint: endpoint.to_string(), license: license.map(str::to_string) });
         // FiveM: playerJoining, source the new id, argument the old (temporary) one.
         Self::dispatch(&self.host, &self.vms, "playerJoining", &luaval_args(&id.to_string()), Some(id), false, None);
+    }
+
+    pub fn down_events(&mut self, ids: Vec<u16>, events: Vec<(&str, u16)>) {
+        self.host.lock().unwrap().downed = ids;
+        for (event, id) in events {
+            Self::dispatch(&self.host, &self.vms, event, &luaval_args(&id.to_string()), Some(id), false, None);
+        }
     }
 
     pub fn player_dropped(&mut self, id: u16, reason: &str) {
@@ -953,6 +973,34 @@ mod tests {
         let p = prints(&mut rt);
         assert!(p.iter().any(|s| s.contains(&format!("[guard] wde 3 3 9 9 {} 40", 0x9abc_def0u32))), "{p:#?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn downed_natives_and_events() {
+        let root = tmp("downed");
+        let a = res(&root, "medical", &[
+            ("fxmanifest.lua", "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts { 'server.lua' }\n"),
+            ("server.lua", r#"
+                SetDownedEnabled(true)
+                AddEventHandler('playerDowned', function(id)
+                    if IsPlayerDowned(id) and tonumber(id) == tonumber(source) then RevivePlayer(id) end
+                end)
+                AddEventHandler('playerRevived', function(id)
+                    if not IsPlayerDowned(id) then SetDownedEnabled(false) end
+                end)
+                AddEventHandler('playerBledOut', function(id) print('expired') end)
+            "#),
+        ]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&a).unwrap();
+        assert!(rt.take_out().contains(&Out::DownConfig("downed_enabled".into(), "1".into())));
+        rt.down_events(vec![7], vec![("playerDowned", 7)]);
+        assert!(rt.take_out().contains(&Out::Revive(7)));
+        rt.down_events(vec![], vec![("playerRevived", 7), ("playerBledOut", 8)]);
+        let out = rt.take_out();
+        assert!(out.contains(&Out::DownConfig("downed_enabled".into(), "0".into())));
+        assert!(out.iter().any(|o| matches!(o, Out::Print(s) if s.contains("expired"))));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

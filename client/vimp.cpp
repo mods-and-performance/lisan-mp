@@ -6400,6 +6400,7 @@ void goOffline(Ped me) {
     crowd::newSession();
     population::restore();
     g_online = false;
+    csync::leaveDown();
     g_myId = -1;
     g_refused.clear();
     g_lastFromServer = 0;
@@ -6414,6 +6415,7 @@ void goOnline() {
         ui::notice("Multiplayer", "could not find " + g_cfg.server, kit::kDanger);
         return;
     }
+    csync::leaveDown();
     g_myId = -1;
     g_refused.clear();
     g_lastFromServer = g_lastHello = 0;

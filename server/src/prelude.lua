@@ -439,6 +439,9 @@ if IS_SERVER then
 		host.voice_mute(id, m and true or false)
 	end
 	function MumbleIsPlayerMuted(id) return muted[tonumber(id) or 0] == true end
+	function IsPlayerDowned(id) return host.is_downed(tonumber(id) or 0) end
+	function RevivePlayer(id) host.revive(tonumber(id) or 0) end
+	function SetDownedEnabled(on) SetConvar('downed_enabled', (on == true or tonumber(on) == 1) and '1' or '0') end
 	-- Routing buckets: separate worlds. Who is in one sees, hears and meets only what is in the same one; 0 is
 	-- everyone's to start with. A player's entities go with them; a player's ped is the player.
 	function SetPlayerRoutingBucket(id, bucket) host.set_bucket(math.tointeger(tonumber(id) or 0) or 0, math.tointeger(tonumber(bucket) or 0) or 0, true) end
