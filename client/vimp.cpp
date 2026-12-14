@@ -565,7 +565,18 @@ void closeSocket() {
 
 // ---- state --------------------------------------------------------------------------------------
 
+struct GarageLook {
+    std::vector<uint8_t> props;
+    Entity appliedTo{};
+    uint64_t sampleAt = 0;
+    int retries = 0;
+};
+namespace garage {
+    void receive(const std::vector<uint8_t>&);
+    void reset();
+}
 struct Remote {
+    GarageLook garage;
     std::string name;
     uint64_t model = 0;
     uint64_t nextTaskCheck = 0;  // task_check
@@ -712,6 +723,7 @@ struct Remote {
 
 // Our own vehicles: one we drive (or drove) gets a network id from the server and we send its pose.
 struct MyVehicle {
+    GarageLook garage;
     Ride ride;
     Vehicle veh;
     uint16_t net = 0;
@@ -973,7 +985,10 @@ void onItem(const Item& it, uint64_t now) {
         auto f = g_remotes.find(it.net);
         if (f == g_remotes.end()) break;
         Remote& rm = f->second;
-        if (applyNode(rm, it.node, it.data)) {
+        if (it.node == 13 && it.data.size() == 92 && rm.kind == ENTITY_VEHICLE) {
+            rm.garage.props = it.data;
+            rm.garage.appliedTo = {};
+        } else if (applyNode(rm, it.node, it.data)) {
         } else if (it.node == NODE_IDENTITY) {
             rm.name.assign(it.data.begin(), it.data.end());
         } else if (it.node == NODE_APPEARANCE && it.data.size() >= 8) {
@@ -1004,6 +1019,7 @@ void onItem(const Item& it, uint64_t now) {
             body.swap(g_blob);
             g_blobKind = 0;
             if (it.blobKind == 8) ui::onChat(body);  // KIND_CHAT
+            else if (it.blobKind == 21) garage::receive(body);
             else if (it.blobKind == look::kOutfit) clothes::receiveOutfit(body);
             else if (it.blobKind == 10) goTo(body);  // KIND_GOTO: the answer to our /tp
             else if (it.blobKind == 11) heist::onBlob(body);  // KIND_HEIST
@@ -1168,6 +1184,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         if (!r.ok) break;
         g_lastFromServer = now;
         if (g_myId != id) {
+            garage::reset();
             g_myId = id;
             crowd::newSession();
             crowd::askStreets();
@@ -4762,7 +4779,7 @@ void sendStage2(Ped me, uint64_t now) {
         Vector3 at = exists ? ENTITY::GET_ENTITY_COORDS(mv.veh, FALSE) : Vector3{};
         float ddx = at.x - mine.x, ddy = at.y - mine.y;
         if (exists && ddx * ddx + ddy * ddy < 150.f * 150.f) mv.lastNear = now;
-        if (!exists || now - mv.lastNear > 30000) {
+        if (!exists || (mv.garage.props.empty() && now - mv.lastNear > 30000)) {
             logf("our vehicle %u: %s, released", local, exists ? "left behind" : "gone");
             if (connected && mv.net) {
                 Item g;
@@ -5748,6 +5765,7 @@ void observeStep(Ped me, uint64_t now) {
 // ---- the script ---------------------------------------------------------------------------------
 #include "freeroam.h"
 #include "clothes.h"
+#include "vehicles.h"
 #include "crowd.h"
 #include "daylight.h"
 #include "people.h"
@@ -6414,6 +6432,7 @@ void goOffline(Ped me) {
     crowd::newSession();
     population::restore();
     clothes::newSession();
+    garage::reset();
     g_online = false;
     csync::leaveDown();
     g_myId = -1;
@@ -6452,6 +6471,7 @@ void tickBody() {
     freeroam::step(me, now);
     population::step(me, now);
     dayclock::step(me, now);
+    garage::step(now);
     carStep(me);
     rideStep(me);
     noJackStep(me, nowMs());
@@ -6704,6 +6724,7 @@ void scriptMain() {
     loadSettings();
     {
         scripts::Env env;
+        env.vehicle = garage::script;
         env.outfit = clothes::scriptOutfit;
         env.sendBlob = [](uint8_t kind, const std::vector<uint8_t>& body) { sendBlob(kind, body); };
         env.log = [](const char* line) { logf("%s", line); };

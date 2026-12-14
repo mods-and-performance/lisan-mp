@@ -258,6 +258,9 @@ pub struct Economy {
 
 impl Economy {
     pub fn start(mut db: Db, core: &mut Core) -> Result<Self, String> {
+        if let Outcome::Vehicles(cars) = db.startup(Request { id: "vehicles".into(), op: Op::Vehicles })? {
+            core.garage.lock().unwrap().load(cars);
+        }
         if let Outcome::Outfits(saved) = db.startup(Request { id: "outfits".into(), op: Op::Outfits })? {
             core.outfits.load(saved);
         }
@@ -289,6 +292,10 @@ impl Economy {
     }
 
     fn receive(&mut self, core: &mut Core, reply: Reply) {
+        if reply.id.starts_with("vehicle:") {
+            if let Err(err) = reply.result { core.log.push(format!("vehicle save failed: {err}")); }
+            return;
+        }
         if reply.id.starts_with("outfit:") {
             if let Err(err) = reply.result {
                 core.log.push(format!("outfit save failed: {err}"));
@@ -401,6 +408,10 @@ impl Economy {
             self.rewards.push_back(req);
         }
         if let Some(db) = &mut self.db {
+            for car in core.garage.lock().unwrap().drain() {
+                self.seq += 1;
+                self.rewards.push_back(Request { id: format!("vehicle:{}:{}", self.session, self.seq), op: Op::SaveVehicle(car) });
+            }
             for (key, value) in std::mem::take(&mut core.outfits.dirty) {
                 self.seq += 1;
                 self.rewards.push_back(Request {
@@ -409,9 +420,9 @@ impl Economy {
                 });
             }
             while let Some(req) = self.rewards.pop_front() {
-                let outfit = matches!(req.op, Op::Put { .. });
+                let background_save = matches!(req.op, Op::Put { .. } | Op::SaveVehicle(_));
                 match db.submit(req) {
-                    Ok(()) if outfit => (),
+                    Ok(()) if background_save => (),
                     Ok(()) => self.pending.push_back(Destination::Heist),
                     Err(std::sync::mpsc::TrySendError::Full(req)) => {
                         self.rewards.push_front(req);

@@ -76,6 +76,7 @@ fn metadata(m: &Manifest, key: &str) -> Vec<String> {
 
 #[derive(Default)]
 struct Host {
+    garage: crate::vehicles::Shared,
     outfits: std::collections::BTreeMap<u16, Vec<u8>>,
     /// name -> (value, replicated)
     convars: HashMap<String, (String, bool)>,
@@ -473,6 +474,7 @@ impl Runtime {
         let v = vms.clone();
         t.set("resources", lua.create_function(move |_, ()| Ok(v.lock().unwrap().iter().map(|x| x.name.clone()).collect::<Vec<_>>()))?)?;
         let h = host.clone();
+        crate::vehicles::install(lua, &t, host.lock().unwrap().garage.clone())?;
         t.set("outfit", crate::outfits::binding(lua, {
             let h = host.clone();
             move |id, data| {
@@ -616,6 +618,7 @@ impl Runtime {
             luaval::install(&lua)?;
             let host = self.host_table(&lua, &r.name)?;
             lua.globals().set("__host", host.clone())?;
+            lua.load(include_str!("vehicles.lua")).set_name("@vimp/vehicles.lua").exec()?;
             lua.load(PRELUDE).set_name("@vimp/prelude.lua").exec()?;
             // The prelude takes `__host` away; the second layer gets it again, and takes it away too.
             lua.globals().set("__host", host)?;
@@ -766,6 +769,8 @@ impl Runtime {
     pub fn set_buckets(&mut self, view: Vec<(u16, u32)>) {
         self.host.lock().unwrap().buckets = view.into_iter().collect();
     }
+
+    pub fn attach_garage(&self, core: &crate::Core) { self.host.lock().unwrap().garage = core.garage.clone(); }
 
     pub fn set_outfits(&self, core: &crate::Core) {
         self.host.lock().unwrap().outfits = core.outfit_view();

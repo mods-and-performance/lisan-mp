@@ -12,6 +12,7 @@ pub mod downed;
 pub mod db;
 pub mod economy;
 mod outfits;
+mod vehicles;
 pub mod oxmysql;
 pub mod heist;
 pub mod http;
@@ -219,6 +220,7 @@ struct Entity {
 }
 
 pub struct Core {
+    garage: vehicles::Shared,
     outfits: outfits::Outfits,
     pub downed: downed::Downed,
     pub cfg: Config,
@@ -261,6 +263,7 @@ impl Core {
             players: BTreeMap::new(),
             by_addr: HashMap::new(),
             entities: BTreeMap::new(),
+            garage: Default::default(),
             outfits: Default::default(),
             next_id: 0,
             tick: 0,
@@ -624,6 +627,7 @@ impl Core {
                 bucket: routing::DEFAULT_BUCKET,
             },
         );
+        self.garage_join(id);
         let key = self.pvp_key(id);
         self.pvp.join(&key, now);
         self.say(&format!("{name} joined"));
@@ -646,7 +650,7 @@ impl Core {
             Item::Node { net, node, version, data } => {
                 let Some(e) = self.entities.get_mut(&net) else { return };
                 // A player's name is the server's: it is what HELLO said.
-                if e.owner != id || (node == NODE_IDENTITY && e.kind == ENTITY_PLAYER) {
+                if node == vehicles::PROPERTIES || e.owner != id || (node == NODE_IDENTITY && e.kind == ENTITY_PLAYER) {
                     return;
                 }
                 if e.nodes.get(&node).is_some_and(|(v, _)| !newer16(version, *v)) {
@@ -713,6 +717,7 @@ impl Core {
                         self.tell_crowd(id);
                         self.tell_marks(id, true);
                     }
+                    blob::KIND_GARAGE => self.garage_message(id, &body),
                     blob::KIND_OUTFIT => self.outfit_message(id, body),
                     blob::KIND_CHAT => self.on_chat(id, &body),
                     blob::KIND_HEIST if body.first() == Some(&vimp_proto::heist::ACT_HURT) => self.hurt(id, &body),
@@ -1049,6 +1054,7 @@ impl Core {
     }
 
     fn remove_entity(&mut self, net: u16) {
+        self.garage_removed(net);
         self.entities.remove(&net);
         for p in self.players.values_mut() {
             if p.sees.remove(&net) {
@@ -1322,6 +1328,7 @@ impl Core {
     pub fn drop_player(&mut self, id: u16, why: &str) {
         self.leave_outfits(id);
         self.outfits.ready.remove(&id);
+        self.garage_leave(id);
         let key = self.pvp_key(id);
         // Its marker off the maps of its bucket, while it is still known which.
         if self.players.get(&id).is_some_and(|p| p.mark.is_some()) {
@@ -1344,6 +1351,7 @@ impl Core {
     /// One tick (`Config::tick_hz`, 20 a second by default): timeouts, who sees what, snapshots, reliable items due, acks.
     pub fn step(&mut self, now: u64) {
         self.now = now;
+        self.garage_step();
         self.down_step();
         self.tick = self.tick.wrapping_add(1);
         let gone: Vec<u16> =
