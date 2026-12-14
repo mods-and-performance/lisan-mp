@@ -56,6 +56,12 @@ pub struct Work {
     n: i64,
     car: Option<u32>,
 }
+impl Work {
+    /// Work of the server's own (no resource): `count` of a container's item, for a heist's prep stage.
+    pub(crate) fn new(op: &str, src: String, dst: String, item: String, n: i64) -> Work {
+        Work { op: op.into(), src, dst, item, n, car: None }
+    }
+}
 fn limit(key: &str) -> i64 {
     match key.split_once(':').unwrap().0 {
         "player" => 30000,

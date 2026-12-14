@@ -68,6 +68,9 @@ pub const MSG_STREETS: u8 = 7;
 pub const MSG_MARK: u8 = 8;
 /// Someone of the crew near us is wanted: u8 stars our game is to have at least. Said once for each rise of theirs.
 pub const MSG_WANTED: u8 = 9;
+/// Where the others of our crew (the kept one, `/crew`) are, in our bucket: u8 count, then per mate u16 id and 3 f32.
+/// Said about once a second while it changes; an empty list takes them all off the map.
+pub const MSG_CREW: u8 = 10;
 
 pub const HELD_FREE: u8 = 0;
 pub const HELD_HELD: u8 = 1;
@@ -87,6 +90,8 @@ pub const PHASE_NONE: u8 = 0;
 pub const PHASE_ROBBING: u8 = 1;
 /// The robbers run: we are one of them, or police after them.
 pub const PHASE_GETAWAY: u8 = 2;
+/// A staged heist of our crew is getting ready (a prep stage): `title` says what to do, `at` (VF_PLACE) where.
+pub const PHASE_PREP: u8 = 3;
 
 /// We lost the police: our cash is safe, and shared out once the rest of the crew are clear too (`title`: who is not).
 pub const VF_SAFE: u8 = 1;
@@ -98,6 +103,8 @@ pub const VF_CUFFED: u8 = 4;
 pub const VF_PLACE: u8 = 8;
 /// A police officer is near (robbers), or an arrest is going on (police).
 pub const VF_HEAT: u8 = 16;
+/// The place (VF_PLACE) is a staged heist's drop-off: get there with no police near, and stay.
+pub const VF_DROP: u8 = 32;
 
 /// Notice colours.
 pub const TONE_INFO: u8 = 0;
@@ -368,6 +375,33 @@ pub fn read_car_by(b: &[u8]) -> Option<(u16, u16, u8)> {
     (what <= CAR_TAKEN).then_some((u16::from_le_bytes([b0, b1]), u16::from_le_bytes([n0, n1]), what))
 }
 
+/// At most this many crew mates in one MSG_CREW.
+pub const MAX_CREW_POS: usize = 32;
+
+pub fn crew_pos(mates: &[(u16, [f32; 3])]) -> Vec<u8> {
+    let mates = &mates[..mates.len().min(MAX_CREW_POS)];
+    let mut b = vec![MSG_CREW, mates.len() as u8];
+    for (id, at) in mates {
+        b.extend_from_slice(&id.to_le_bytes());
+        for f in at {
+            b.extend_from_slice(&f.to_le_bytes());
+        }
+    }
+    b
+}
+
+pub fn read_crew_pos(b: &[u8]) -> Option<Vec<(u16, [f32; 3])>> {
+    let &[MSG_CREW, n, ref rest @ ..] = b else { return None };
+    if n as usize > MAX_CREW_POS || rest.len() != n as usize * 14 {
+        return None;
+    }
+    let f = |c: &[u8], i: usize| f32::from_le_bytes(c[i..i + 4].try_into().unwrap());
+    rest.chunks_exact(14)
+        .map(|c| Some((u16::from_le_bytes([c[0], c[1]]), [f(c, 2), f(c, 6), f(c, 10)])))
+        .map(|m| m.filter(|(_, at)| at.iter().all(|v| v.is_finite())))
+        .collect()
+}
+
 /// CROWD_*, percent (at most 100), whether to say it.
 pub fn read_crowd(b: &[u8]) -> Option<(u8, u8, bool)> {
     let &[ACT_CROWD, what, percent, say] = b else { return None };
@@ -497,5 +531,10 @@ mod tests {
         assert_eq!(read_hold(&hold(&Held { at: [0.0, f32::INFINITY, 0.0], ..h })), None);
         let odd = take(1, &[Spot { model: 1, at: [f32::NAN, 0.0, 0.0] }]);
         assert_eq!(read_take(&odd), None);
+        let mates = vec![(3, [1.0, 2.0, 3.0]), (9, [-5.5, 0.0, 10.0])];
+        let c = crew_pos(&mates);
+        assert_eq!(read_crew_pos(&c), Some(mates));
+        assert_eq!(read_crew_pos(&crew_pos(&[])), Some(vec![]));
+        assert_eq!(read_crew_pos(&c[..c.len() - 1]), None);
     }
 }

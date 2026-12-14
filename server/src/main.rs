@@ -30,7 +30,8 @@ fn usage() -> ! {
          sv_password, endpoint_add_udp, and VI:MP's vimp_spawn and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          cfg vimp_db: optional SQLite file relative to server.cfg (disabled when empty or unset).
-         --heist: where the stores that can be robbed, the police car and players' money are kept (docs/HEIST.md)."
+         --heist: where the stores that can be robbed, the police car and players' money are kept (docs/HEIST.md);
+         staged heists are read from plans.txt beside it."
     );
     std::process::exit(2)
 }
@@ -213,6 +214,7 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
     core.set_client_resources(client);
     let mut rt = Runtime::new(loaded.convars.clone());
     rt.attach_garage(core);
+    rt.attach_crews(core);
     for l in cfg.ignored.iter().filter(|l| is_ace(l)) {
         rt.command(l, 0);
     }
@@ -283,6 +285,7 @@ fn handle_in(rt: Option<&mut Runtime>, core: &mut Core) {
                 core.send_resources(id);
             }
             ScriptIn::Event { from, name, args } => rt.net_event(from, &name, &args),
+            ScriptIn::Server { name, args } => rt.server_event(&name, &args),
             ScriptIn::State { from, bag, key, value } => rt.client_state(from, &bag, &key, value),
             ScriptIn::Hit { from, target, damage, weapon } => {
                 if rt.weapon_damage(from, target, damage, weapon) {
@@ -363,6 +366,14 @@ fn main() {
             std::process::exit(1);
         }
         Err(_) => {}
+    }
+    // Staged heists: plans.txt beside heist.txt (docs/HEIST.md).
+    let plans_file = heist_file.with_file_name("plans.txt");
+    if let Ok(text) = std::fs::read_to_string(&plans_file) {
+        let (plans, bad) = vimp_server::heist::plan::Plan::parse_all(&text);
+        bad.iter().for_each(|b| log(b));
+        log(&format!("heist: {} staged heist(s) from {}", plans.len(), plans_file.display()));
+        core.heist.plans = plans;
     }
     let mut economy = match db {
         Some(worker) => vimp_server::economy::Economy::start(worker, &mut core).expect("economy startup"),

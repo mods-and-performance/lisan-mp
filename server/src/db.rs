@@ -15,6 +15,8 @@ pub enum Op {
     Vehicles,
     SaveVehicle(crate::vehicles::Car),
     Outfits,
+    /// Every row of one script's `kv` (the crews: `crews::KV_SCRIPT`).
+    Scan(String),
     Sql(crate::oxmysql::Work),
     Economy(crate::economy::Operation),
     Import(std::collections::BTreeMap<String, u32>),
@@ -204,6 +206,11 @@ fn execute(db: &mut Connection, id: &str, op: Op) -> rusqlite::Result<Outcome> {
         Op::Outfits => {
             let mut stmt = db.prepare("SELECT key,value FROM kv WHERE script='vimp:outfits'")?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(Outcome::Outfits(rows.collect::<rusqlite::Result<_>>()?))
+        }
+        Op::Scan(script) => {
+            let mut stmt = db.prepare("SELECT key,value FROM kv WHERE script=?")?;
+            let rows = stmt.query_map([script], |r| Ok((r.get(0)?, r.get(1)?)))?;
             Ok(Outcome::Outfits(rows.collect::<rusqlite::Result<_>>()?))
         }
         Op::Sql(work) => Ok(Outcome::Sql(crate::oxmysql::execute(db, work)?)),

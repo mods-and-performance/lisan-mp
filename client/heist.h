@@ -13,8 +13,8 @@ namespace heist {
 enum : uint8_t { ACT_HELLO, ACT_HELP = 2, ACT_COP, ACT_QUIT, ACT_INSIDE, ACT_THREATEN, ACT_TAKE, ACT_WANTED, ACT_POLICE_CAR, ACT_HOLD, ACT_HURT, ACT_CAR, ACT_CROWD, ACT_STREETS, ACT_MARK };
 enum : uint8_t { CAR_REACH, CAR_TAKEN };
 enum : uint8_t { ROLE_CIV, ROLE_ROBBER, ROLE_COP };
-enum : uint8_t { PHASE_NONE, PHASE_ROBBING, PHASE_GETAWAY };
-enum : uint8_t { VF_SAFE = 1, VF_OFFER = 2, VF_CUFFED = 4, VF_PLACE = 8, VF_HEAT = 16 };
+enum : uint8_t { PHASE_NONE, PHASE_ROBBING, PHASE_GETAWAY, PHASE_PREP };
+enum : uint8_t { VF_SAFE = 1, VF_OFFER = 2, VF_CUFFED = 4, VF_PLACE = 8, VF_HEAT = 16, VF_DROP = 32 };
 constexpr uint32_t kPolice = 0x5AA2FF;
 constexpr uint64_t kHoldMs = 600;
 
@@ -151,6 +151,7 @@ void onBlob(const std::vector<uint8_t>& b) {
     if (b.size() == 3 && b[0] == 6) { crowd::setLevel(b[1], b[2]); return; }
     if (b.size() == 2 && b[0] == 7) { crowd::onStreets(b[1] != 0); return; }
     if (!b.empty() && b[0] == 8) { marks::onMark(b); return; }
+    if (!b.empty() && b[0] == 10) { marks::onCrew(b); return; }  // where our crew mates are
     if (b.size() == 2 && b[0] == 9) {  // someone of the crew near us is wanted
         int stars = std::min<int>(b[1], 6);
         logf("heist: the crew is wanted: %d stars, we have %d%s", stars, g_stars, g_cfg.shareStars ? "" : " (share_stars=0: not for us)");
@@ -826,6 +827,7 @@ void draw(Ped me, uint64_t now) {
         bool away = v.phase == PHASE_GETAWAY;
         if (away) h.bar = v.progress / 100.0f;
         if (v.flags & VF_SAFE) h.line = v.title.empty() ? "You lost them" : "You lost them: waiting for " + v.title;
+        else if (away && (v.flags & VF_DROP)) h.line = g_stars || (v.flags & VF_HEAT) ? "Lose the police, then the drop-off" : "Get to the drop-off and stay there";
         else if (away && (v.flags & VF_PLACE)) h.line = "Your partner's cash is on the ground: get it";
         else if (g_stars) h.line = away ? "Lose the police" : "The police are coming";
         else if (v.flags & VF_HEAT) h.line = away ? "Police are close: lose them" : "Police are outside!";
@@ -845,6 +847,10 @@ void draw(Ped me, uint64_t now) {
         } else {
             h.line = g_patrolAsk ? "Go outside: your car waits there" : "On duty: no robberies now";
         }
+    } else if (v.phase == PHASE_PREP) {  // a staged heist of our crew: what to do next
+        h.colour = kit::kLime;
+        h.head = "HEIST";
+        h.line = v.title;
     } else if (offer) {
         h.colour = kit::kWarn;
         h.head = "ROBBERY IN PROGRESS";

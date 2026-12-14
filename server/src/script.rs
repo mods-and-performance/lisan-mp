@@ -78,6 +78,7 @@ fn metadata(m: &Manifest, key: &str) -> Vec<String> {
 struct Host {
     inventory: crate::inventory::Queue,
     garage: crate::vehicles::Shared,
+    crews: crate::crews::Shared,
     outfits: std::collections::BTreeMap<u16, Vec<u8>>,
     /// name -> (value, replicated)
     convars: HashMap<String, (String, bool)>,
@@ -479,6 +480,7 @@ impl Runtime {
         let h = host.clone();
         crate::inventory::install(lua, &t, &res, host.lock().unwrap().inventory.clone())?;
         crate::vehicles::install(lua, &t, host.lock().unwrap().garage.clone())?;
+        crate::crews::install(lua, &t, host.lock().unwrap().crews.clone())?;
         t.set("outfit", crate::outfits::binding(lua, {
             let h = host.clone();
             move |id, data| {
@@ -791,6 +793,14 @@ impl Runtime {
     }
 
     pub fn attach_garage(&self, core: &crate::Core) { self.host.lock().unwrap().garage = core.garage.clone(); }
+
+    /// exports.vimp:GetCrew, GetCrewMembers, IsInCrew read these crews.
+    pub fn attach_crews(&self, core: &crate::Core) { self.host.lock().unwrap().crews = core.crews.clone(); }
+
+    /// A server event of the server's own (`ScriptIn::Server`): to every resource's AddEventHandler, no source.
+    pub fn server_event(&mut self, name: &str, args: &[u8]) {
+        Self::dispatch(&self.host, &self.vms, name, args, None, false, None);
+    }
 
     pub fn set_outfits(&self, core: &crate::Core) {
         self.host.lock().unwrap().outfits = core.outfit_view();

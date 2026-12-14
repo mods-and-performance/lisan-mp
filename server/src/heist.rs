@@ -8,6 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+pub mod plan;
+
 use vimp_proto::heist::*;
 use vimp_proto::{Pose, F_VEHICLE};
 
@@ -69,6 +71,10 @@ pub struct Who {
     pub dead: bool,
     /// Their routing bucket: robberies, police and what was taken are of one bucket only.
     pub bucket: u32,
+    /// Their crew (`crews.rs`), if any: crew mates on a robbery share it, and carry out plans together.
+    pub crew: Option<u32>,
+    /// The model of the car they sit in, if any.
+    pub car: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +106,8 @@ struct One {
     seen_at: u64,
     /// Their routing bucket, as last said.
     bucket: u32,
+    /// Their crew, as last said.
+    crew: Option<u32>,
 }
 
 /// One of the crew.
@@ -134,6 +142,8 @@ struct Job {
     empty_since: Option<u64>,
     /// Cash on the ground: where, how much, until when.
     dropped: Vec<([f32; 3], u32, u64)>,
+    /// The plan this is the hit of (`plan::Run::id`), if any.
+    run: Option<u32>,
 }
 
 impl Job {
@@ -184,6 +194,18 @@ pub struct Heist {
     pub dirty: bool,
     pub log: Vec<String>,
     pub script_events: Vec<RobberyStarted>,
+    /// The staged heists there are (`plan::Plan::parse_all`).
+    pub plans: Vec<plan::Plan>,
+    runs: Vec<plan::Run>,
+    run_ids: u32,
+    started: Vec<u32>,
+    stopped: Vec<(u32, String)>,
+    /// An inventory answers item checks (the database's): without one, plans with a prep_item stage do not start.
+    pub items: bool,
+    /// Item checks to make: (plan run, account, item); answered with `item_count`.
+    item_checks: Vec<(u32, String, String)>,
+    /// Server events for the scripts: name, msgpack arguments (heistStageStarted, heistEnded).
+    pub events: Vec<(String, Vec<u8>)>,
 }
 
 fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -257,7 +279,7 @@ impl Heist {
         match self.role(id) {
             ROLE_ROBBER => true,
             ROLE_COP => self.jobs.iter().any(|j| j.bucket == self.bucket(id)),
-            _ => self.all.get(&id).is_some_and(|o| o.cuffed_until > self.last),
+            _ => self.all.get(&id).is_some_and(|o| o.cuffed_until > self.last) || self.in_run(id),
         }
     }
 
@@ -301,6 +323,24 @@ impl Heist {
         if self.role(w.id) == ROLE_COP || self.jailed(w.id, now).is_some() {
             return None;
         }
+        // The hit of a plan: its own place, saved store or not.
+        let planned = match self.job_of(w.id) {
+            Some(j) => self.jobs[j].run.is_some().then_some(j),
+            None => self.plan_deed(w, pose.pos),
+        };
+        let j = match planned {
+            Some(j) => j,
+            None => self.plain_deed(w, pose)?,
+        };
+        let (stars, earned) = self.all.get(&w.id).map_or((0, 0), |o| (o.stars, o.earned));
+        let hand = self.jobs[j].crew.get_mut(&w.id).unwrap();
+        // A new deed is a new reason to be after them.
+        *hand = Hand { part: true, stars, earned, had_stars: stars > 0, away: 0.0, safe: false, ..hand.clone() };
+        Some(j)
+    }
+
+    /// The robbery of a deed that is no plan's: theirs, the one in this store, or a new one.
+    fn plain_deed(&mut self, w: &Who, pose: Pose) -> Option<usize> {
         if !self.all.get(&w.id).is_some_and(|o| o.inside) && self.store_at(pose.pos).is_none() {
             return None;
         }
@@ -311,7 +351,7 @@ impl Heist {
             }
         }
         let here = self.jobs.iter().position(|j| {
-            j.bucket == w.bucket && if self.legacy.is_some() {
+            j.bucket == w.bucket && j.run.is_none() && if self.legacy.is_some() {
                 !j.running && self.store_at(pose.pos).is_some_and(|store| store.at == j.at)
             } else {
                 flat(j.at, pose.pos) <= SAME_STORE_M
@@ -326,10 +366,6 @@ impl Heist {
             }
             (None, None) => self.begin(w, pose.pos),
         };
-        let (stars, earned) = self.all.get(&w.id).map_or((0, 0), |o| (o.stars, o.earned));
-        let hand = self.jobs[j].crew.get_mut(&w.id).unwrap();
-        // A new deed is a new reason to be after them.
-        *hand = Hand { part: true, stars, earned, had_stars: stars > 0, away: 0.0, safe: false, ..hand.clone() };
         Some(j)
     }
 
@@ -347,6 +383,7 @@ impl Heist {
             empty_paid: 0,
             empty_since: None,
             dropped: Vec::new(),
+            run: None,
         });
         self.note_all(&[w.id], w.bucket, TONE_POLICE, &w.name, &format!("is robbing {name}!"));
         self.script_events.push(RobberyStarted {
@@ -427,9 +464,12 @@ impl Heist {
     }
 
     /// The robbery one would join: the nearest whose crew is still in the store.
-    fn offer(&self, at: Option<[f32; 3]>, bucket: u32) -> Option<usize> {
+    fn offer(&self, w: &Who) -> Option<usize> {
+        let at = w.pose.map(|p| p.pos);
         let far = |&i: &usize| at.map_or(0.0, |p| flat(p, self.jobs[i].at));
-        (0..self.jobs.len()).filter(|&i| !self.jobs[i].running && self.jobs[i].bucket == bucket).min_by(|a, b| far(a).total_cmp(&far(b)))
+        (0..self.jobs.len())
+            .filter(|&i| !self.jobs[i].running && self.jobs[i].bucket == w.bucket && self.may_join(i, w))
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
     }
 
     /// What a player asked for (the body of its blob).
@@ -437,6 +477,7 @@ impl Heist {
         let Some(&action) = body.first() else { return };
         let one = self.all.entry(w.id).or_default();
         one.bucket = w.bucket;
+        one.crew = w.crew;
         match action {
             ACT_HELLO => {
                 one.shows = true;
@@ -497,7 +538,7 @@ impl Heist {
         if self.role(w.id) == ROLE_ROBBER || w.dead {
             return;
         }
-        let Some(j) = self.offer(w.pose.map(|p| p.pos), w.bucket) else {
+        let Some(j) = self.offer(w) else {
             self.note(w.id, TONE_BAD, "", "There is no robbery to help with.");
             return;
         };
@@ -600,9 +641,9 @@ impl Heist {
         let dt = now.saturating_sub(self.last).min(250) as f32;
         self.last = now;
         for w in who {
-            if let Some(o) = self.all.get_mut(&w.id) {
-                o.bucket = w.bucket;
-            }
+            let o = self.all.entry(w.id).or_default();
+            o.bucket = w.bucket;
+            o.crew = w.crew;
         }
         // Who is in another bucket than their robbery is out of it (set_player_bucket says so at once; this is in case).
         for j in 0..self.jobs.len() {
@@ -627,12 +668,13 @@ impl Heist {
             self.share_stars(j, &by);
             self.run_away(j, &by, &jc, dt);
             self.arrests(j, &by, &jc, dt, now);
-            self.settle(j, &by);
+            self.settle(j, &by, now, who);
             if self.jobs[j].crew.is_empty() {
                 let job = self.jobs.remove(j);
                 self.log.push(format!("heist: {} is over", job.name));
             }
         }
+        self.plans_step(now, who);
         for w in who {
             self.show(w, &by, &cops_of(w.bucket), now);
         }
@@ -739,6 +781,8 @@ impl Heist {
     }
 
     fn run_away(&mut self, j: usize, by: &HashMap<u16, &Who>, cops: &[(u16, Pose)], dt: f32) {
+        // A plan's getaway ends at its drop-off.
+        let drop = self.drop_of(j);
         let job = &mut self.jobs[j];
         if !job.running {
             return;
@@ -756,7 +800,16 @@ impl Heist {
                 continue;
             }
             let hunted = cops.iter().any(|(_, c)| dist(c.pos, p.pos) < COP_NEAR);
-            if h.stars > 0 {
+            if let Some((at, radius, hold)) = drop {
+                let rate = dt / hold.max(1) as f32;
+                if h.stars > 0 || hunted {
+                    h.away = 0.0;
+                } else if dist(p.pos, at) <= radius {
+                    h.away += rate;
+                } else {
+                    h.away = (h.away - rate).max(0.0);
+                }
+            } else if h.stars > 0 {
                 h.away = 0.0;
             } else if hunted || (!h.had_stars && flat(p.pos, job.at) < AWAY_M) {
                 h.away = (h.away - dt / CLEAN_MS as f32).max(0.0);
@@ -775,7 +828,8 @@ impl Heist {
             let w = by[&id];
             self.log.push(format!("heist: {} (id {id}) is clear with {}", w.name, money(had)));
             if left {
-                self.note(id, TONE_GOOD, "You lost them", "The cash is shared once the rest are clear.");
+                let head = if drop.is_some() { "You made the drop" } else { "You lost them" };
+                self.note(id, TONE_GOOD, head, "The cash is shared once the rest are clear.");
                 let others: Vec<u16> = self.jobs[j].crew.keys().copied().filter(|&o| o != id).collect();
                 for o in others {
                     self.note(o, TONE_GOOD, &w.name, "lost the police.");
@@ -784,14 +838,20 @@ impl Heist {
         }
     }
 
-    /// All who are left are clear: the pot, evenly between those who did something.
-    fn settle(&mut self, j: usize, by: &HashMap<u16, &Who>) {
+    /// All who are left are clear: the pot, evenly between those who did something, and their crew mates on the job (the
+    /// kept crews of `crews.rs`). A plan's adds its payout.
+    fn settle(&mut self, j: usize, by: &HashMap<u16, &Who>, now: u64, who: &[Who]) {
         let job = &self.jobs[j];
         if !job.running || job.crew.is_empty() || job.crew.values().any(|h| !h.safe) {
             return;
         }
-        let (pot, name) = (job.pot, job.name.clone());
-        let (part, none): (Vec<u16>, Vec<u16>) = job.crew.keys().copied().partition(|id| job.crew[id].part);
+        let crew_of = |id: &u16| by.get(id).and_then(|w| w.crew);
+        let crews: BTreeSet<u32> = job.crew.iter().filter(|(_, h)| h.part).filter_map(|(id, _)| crew_of(id)).collect();
+        let shares = |id: &u16| job.crew[id].part || crew_of(id).is_some_and(|c| crews.contains(&c));
+        let (part, none): (Vec<u16>, Vec<u16>) = job.crew.keys().copied().partition(shares);
+        let name = job.name.clone();
+        let pot = job.pot.saturating_add(self.plan_paid(j, job.pot));
+        self.plan_payout(j, now, who);
         let share = pot / part.len().max(1) as u32;
         for &id in &none {
             self.leave(j, id);
@@ -892,10 +952,14 @@ impl Heist {
                     v.phase = PHASE_ROBBING;
                     v.flags |= VF_PLACE;
                 }
+                if let Some((at, ..)) = self.drop_of(self.job_of(w.id).unwrap()).filter(|_| job.running && !hand.safe) {
+                    v.at = at;
+                    v.flags |= VF_PLACE | VF_DROP;
+                }
                 // Cash on the ground comes before all else.
                 if let Some(d) = job.dropped.first() {
                     v.at = d.0;
-                    v.flags |= VF_PLACE;
+                    v.flags = (v.flags | VF_PLACE) & !VF_DROP;
                 }
                 if pos.is_some_and(|p| cops.iter().any(|(_, c)| dist(c.pos, p) < COP_NEAR)) {
                     v.flags |= VF_HEAT;
@@ -935,8 +999,17 @@ impl Heist {
                     }
                 }
             }
+            _ if role == ROLE_CIV && self.prep_view(w).is_some() => {
+                let (title, at) = self.prep_view(w).unwrap();
+                v.phase = PHASE_PREP;
+                v.title = title;
+                if let Some(at) = at {
+                    v.at = at;
+                    v.flags |= VF_PLACE;
+                }
+            }
             _ => {
-                if let Some(j) = self.offer(pos, w.bucket) {
+                if let Some(j) = self.offer(w) {
                     let job = &self.jobs[j];
                     v.phase = PHASE_ROBBING;
                     v.flags |= VF_OFFER | VF_PLACE;
@@ -1024,6 +1097,8 @@ mod tests {
                 pose: Some(Pose::default()),
                 dead: false,
                 bucket: 0,
+                crew: None,
+                car: None,
             };
             let mut t = T { h: Heist::default(), who: names.iter().enumerate().map(one).collect(), now: 1000, got: Vec::new() };
             for i in 0..names.len() {
@@ -1544,5 +1619,164 @@ mod tests {
         t.run(100);
         assert!(!t.h.robbers().contains(&1));
         assert!(t.notes(0).contains("out of the robbery"), "{}", t.notes(0));
+    }
+
+    fn kinds(h: &Heist) -> Vec<String> {
+        let word = |b: &[u8], k: &str| b.windows(k.len()).any(|w| w == k.as_bytes());
+        h.events
+            .iter()
+            .map(|(n, b)| {
+                let k = ["prep_car", "prep_item", "hit", "getaway", "payout", "failed", "stopped", "paid"].into_iter().find(|k| word(b, k));
+                format!("{n}:{}", k.unwrap_or("?"))
+            })
+            .collect()
+    }
+
+    const BANK: &str = "plan Bank job
+crew 2
+stage prep_car model=0x1234 at=100,0,0 radius=10 time=600
+stage hit at=0,0,0 time=300
+stage getaway at=1000,0,0 radius=20 hold=10
+stage payout bonus=5000
+end
+plan Drill
+stage prep_item item=drill time=30
+stage hit at=0,0,0
+stage getaway at=500,0,0
+end";
+
+    fn planned(names: &[&str]) -> T {
+        let mut t = T::new(names);
+        t.h.plans = plan::Plan::parse_all(BANK).0;
+        t
+    }
+
+    #[test]
+    fn crew_mates_on_the_job_share_and_others_who_did_nothing_do_not() {
+        let mut t = T::new(&["Ana", "Beto", "Caro"]);
+        t.who[0].crew = Some(7);
+        t.who[1].crew = Some(7);
+        t.threaten(0);
+        t.take(0, 900, 1.0, 0.0);
+        // Beto (her crew) and Caro (none) come to help and never do a thing.
+        t.act(1, &[ACT_HELP]);
+        t.act(2, &[ACT_HELP]);
+        t.out(0, 400.0);
+        for i in 1..3 {
+            t.put(i, 600.0 + 100.0 * i as f32, 0.0, 0);
+        }
+        t.run(70_000);
+        assert_eq!((t.h.cash_of("Ana"), t.h.cash_of("Beto"), t.h.cash_of("Caro")), (450, 450, 0));
+        assert!(t.notes(2).contains("No share"), "{}", t.notes(2));
+    }
+
+    #[test]
+    fn a_staged_heist_goes_stage_by_stage_and_pays_through_the_economy() {
+        let mut t = planned(&["Ana", "Beto", "Caro", "Dora"]);
+        t.h.legacy = Some(BTreeMap::new());
+        for i in 0..2 {
+            t.who[i].crew = Some(1);
+        }
+        t.act(2, &[ACT_COP]);
+        t.put(2, 3000.0, 0.0, 0);
+        let ana = t.who[0].clone();
+        assert!(t.h.plan_start(&ana, "bank", 1, "Dons", 1, t.now).unwrap_err().contains("crew of 2"));
+        assert_eq!(t.h.plan_start(&ana, "bank", 1, "Dons", 2, t.now).unwrap(), "Bank job is on.");
+        assert!(t.h.plan_start(&ana, "drill", 1, "Dons", 2, t.now).is_err(), "one at a time");
+        t.run(300);
+        assert!(t.notes(1).contains("Bank job 1/4 Get the car"), "{}", t.notes(1));
+        assert_eq!((t.view(0).phase, t.view(0).at), (PHASE_PREP, [100.0, 0.0, 0.0]));
+        assert!(t.h.busy(2 - 1), "no /tp on a heist");
+        // The wrong car, then the right one somewhere else: not yet.
+        t.put(0, 100.0, 0.0, F_VEHICLE);
+        t.who[0].car = Some(0x9999);
+        t.run(300);
+        t.who[0].car = Some(0x1234);
+        t.put(0, 300.0, 0.0, F_VEHICLE);
+        t.run(300);
+        assert_eq!(kinds(&t.h), ["heistStageStarted:prep_car"]);
+        t.put(0, 101.0, 0.0, F_VEHICLE);
+        t.run(300);
+        assert_eq!(kinds(&t.h)[1], "heistStageStarted:hit");
+        // The hit: theirs at its place, not a saved store; Dora's deed there is a robbery of her own.
+        t.who[0].car = None;
+        t.put(0, 0.0, 0.0, 0);
+        t.threaten(0);
+        t.take(0, 1000, 1.0, 0.0);
+        t.threaten(3);
+        assert_eq!(t.h.jobs.len(), 1, "no saved store: Dora robs nothing, and does not join theirs");
+        t.act(1, &[ACT_HELP]);
+        assert_eq!(t.h.jobs[0].crew.len(), 2);
+        t.out(0, 60.0);
+        t.put(1, 70.0, 0.0, 0);
+        t.run(5_000);
+        assert_eq!(kinds(&t.h)[2], "heistStageStarted:getaway");
+        assert_eq!(t.view(0).flags & (VF_DROP | VF_PLACE), VF_DROP | VF_PLACE);
+        assert_eq!(t.view(0).at, [1000.0, 0.0, 0.0]);
+        // Far away and clean is not enough: the drop-off it is. With police by, it does not count.
+        t.put(0, 5000.0, 0.0, 0);
+        t.put(1, 5000.0, 0.0, 0);
+        t.run(70_000);
+        assert!(t.h.rewards.is_empty());
+        t.put(0, 1000.0, 0.0, 0);
+        t.put(1, 1005.0, 0.0, 0);
+        t.put(2, 1050.0, 0.0, 0);
+        t.run(20_000);
+        assert!(t.h.rewards.is_empty(), "police near");
+        t.put(2, 3000.0, 0.0, 0);
+        t.run(10_500);
+        let paid: Vec<(String, u32)> = t.h.rewards.iter().map(|o| match o.action {
+            crate::economy::Action::Reward(n) if o.wallet == crate::economy::Wallet::Dirty => (o.player.clone(), n as u32),
+            _ => panic!("{o:?}"),
+        }).collect();
+        assert_eq!(paid, [("Ana".to_string(), 3000), ("Beto".to_string(), 3000)], "$1,000 taken and the $5,000 payout, split");
+        t.run(100);
+        assert_eq!(kinds(&t.h)[3..], ["heistStageStarted:payout", "heistEnded:paid"]);
+        assert!(!t.h.busy(1) && t.h.runs.is_empty());
+    }
+
+    #[test]
+    fn plans_time_out_are_called_off_and_keep_to_their_bucket() {
+        let mut t = planned(&["Ana", "Beto"]);
+        t.who[0].crew = Some(1);
+        t.who[1].crew = Some(1);
+        t.who[1].bucket = 5;
+        t.run(100);
+        let ana = t.who[0].clone();
+        assert!(t.h.plan_start(&ana, "Drill", 1, "Dons", 1, t.now).unwrap_err().contains("no inventory"));
+        t.h.items = true;
+        t.h.plan_start(&ana, "Drill", 1, "Dons", 1, t.now).unwrap();
+        t.run(1_000);
+        // Only those of the bucket are asked about.
+        assert_eq!(t.h.take_item_checks(), [(1, "Ana".to_string(), "drill".to_string())]);
+        t.h.item_count(1, "Beto", "drill", 1);
+        // Beto has the drill, but in another bucket: it is not theirs.
+        assert!(t.notes(0).contains("Get the drill") && !t.notes(1).contains("Drill"), "{}", t.notes(1));
+        assert!(!t.h.busy(2));
+        t.run(30_000);
+        assert_eq!(kinds(&t.h), ["heistStageStarted:prep_item", "heistEnded:failed"]);
+        assert!(t.notes(0).contains("time is up"), "{}", t.notes(0));
+        // Again, Beto here this time: the drill does it. Then called off, and the hit already on is a plain robbery.
+        t.who[1].bucket = 0;
+        t.h.take_item_checks();
+        t.h.plan_start(&ana, "Drill", 1, "Dons", 2, t.now).unwrap();
+        t.run(500);
+        let asked = t.h.take_item_checks();
+        assert_eq!(asked.len(), 2);
+        let run = asked[0].0;
+        t.h.item_count(run, "Beto", "rope", 1);
+        t.h.item_count(run, "Ana", "drill", 0);
+        t.run(500);
+        assert_eq!(kinds(&t.h).len(), 3, "no drill yet");
+        t.h.item_count(run, "Beto", "drill", 2);
+        t.run(500);
+        assert_eq!(kinds(&t.h)[3], "heistStageStarted:hit");
+        t.threaten(0);
+        t.take(0, 300, 1.0, 0.0);
+        assert!(t.h.jobs[0].run.is_some());
+        t.h.plan_abort(&ana).unwrap();
+        t.run(100);
+        assert_eq!(kinds(&t.h)[4], "heistEnded:stopped");
+        assert!(t.h.jobs[0].run.is_none() && t.h.jobs[0].total() == 300);
     }
 }

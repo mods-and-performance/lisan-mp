@@ -934,7 +934,7 @@ bool orderable(Ped p);
 void robbed(uint16_t local, uint16_t by, bool drove, uint64_t now);
 bool punching(Remote& rm, uint64_t now);
 }  // namespace people
-namespace marks { void onMark(const std::vector<uint8_t>& b); }
+namespace marks { void onMark(const std::vector<uint8_t>& b); void onCrew(const std::vector<uint8_t>& b); }
 namespace crowd {
 void newSession();
 bool onMine(uint16_t local, uint16_t net);

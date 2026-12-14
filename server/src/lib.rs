@@ -9,6 +9,7 @@
 pub mod ace;
 pub mod carry;
 pub mod combat;
+pub mod crews;
 pub mod downed;
 pub mod db;
 pub mod economy;
@@ -198,6 +199,8 @@ pub enum ScriptIn {
     /// A hit that passed the checks, for the scripts' weaponDamageEvent (`Core::hit_hook`): deliver it with
     /// `Core::deliver_hit` unless a handler cancelled it.
     Hit { from: u16, target: u16, damage: u16, weapon: u64 },
+    /// A server event of the server's own (heistStageStarted...): name and msgpack arguments, no source.
+    Server { name: String, args: Vec<u8> },
 }
 
 /// One file each client gets: (resource, path, bytes).
@@ -225,6 +228,7 @@ struct Entity {
 
 pub struct Core {
     garage: vehicles::Shared,
+    pub crews: crews::Shared,
     outfits: outfits::Outfits,
     pub downed: downed::Downed,
     pub carry: carry::Carry,
@@ -269,6 +273,7 @@ impl Core {
             by_addr: HashMap::new(),
             entities: BTreeMap::new(),
             garage: Default::default(),
+            crews: Default::default(),
             outfits: Default::default(),
             next_id: 0,
             tick: 0,
@@ -635,6 +640,7 @@ impl Core {
             },
         );
         self.garage_join(id);
+        self.crew_join(id);
         let key = self.pvp_key(id);
         self.pvp.join(&key, now);
         self.say(&format!("{name} joined"));
@@ -793,7 +799,7 @@ impl Core {
             self.bring(id, &name, rest);
             return;
         }
-        if self.heist_command(id, &line) || self.crowd_command(id, &line) {
+        if self.heist_command(id, &line) || self.crowd_command(id, &line) || self.crew_command(id, &line) {
             return;
         }
         let key = self.pvp_key(id);
@@ -980,7 +986,20 @@ impl Core {
             pose: e.pose.map(|(_, p)| p),
             dead: e.nodes.get(&NODE_HEALTH).and_then(|(_, d)| read_health(d)).is_some_and(|(_, dead)| dead),
             bucket: p.bucket,
+            crew: self.crew_id(id),
+            car: self.car_model(id),
         })
+    }
+
+    /// The model of the car player `id` sits in, if the server knows it.
+    fn car_model(&self, id: u16) -> Option<u64> {
+        let car = self.entities.get(&id).and_then(|e| e.nodes.get(&NODE_VEHICLE)).and_then(|(_, d)| read_vehicle(d));
+        car.filter(|(net, _)| *net != 0)
+            .and_then(|(net, _)| self.entities.get(&net))
+            .and_then(|e| e.nodes.get(&NODE_APPEARANCE))
+            .and_then(|(_, d)| read_appearance(d))
+            .map(|(m, _)| m)
+            .filter(|&m| m != 0)
     }
 
     /// The robbery commands of the chat (the pad does the same: client/heist.h). Whether `line` was one.
@@ -1007,14 +1026,7 @@ impl Core {
             self.chat_to(id, 0, "", &said);
         } else if command(line, &["/copcar"]).is_some() {
             // The car they sit in becomes the one police get.
-            let car = self.entities.get(&id).and_then(|e| e.nodes.get(&NODE_VEHICLE)).and_then(|(_, d)| read_vehicle(d));
-            let model = car
-                .filter(|(net, _)| *net != 0)
-                .and_then(|(net, _)| self.entities.get(&net))
-                .and_then(|e| e.nodes.get(&NODE_APPEARANCE))
-                .and_then(|(_, d)| read_appearance(d))
-                .map(|(m, _)| m)
-                .filter(|&m| m != 0);
+            let model = self.car_model(id);
             let said = match model {
                 Some(m) => {
                     self.heist.set_police_model(m);
@@ -1034,6 +1046,9 @@ impl Core {
         let who: Vec<heist::Who> = self.players.keys().filter_map(|&id| self.who(id)).collect();
         for (to, body) in self.heist.step(now, &who) {
             self.blob_to(to, blob::KIND_HEIST, &body);
+        }
+        for (name, args) in std::mem::take(&mut self.heist.events) {
+            self.script_in.push(ScriptIn::Server { name, args });
         }
         self.log.append(&mut self.heist.log);
     }
@@ -1356,6 +1371,7 @@ impl Core {
         }
         self.down_leave(id);
         self.carry_leave(id);
+        self.crew_leave(id);
         let Some(p) = self.players.remove(&id) else { return };
         self.pvp.leave(&key, self.now);
         self.by_addr.remove(&p.addr);
@@ -1382,6 +1398,7 @@ impl Core {
             self.drop_player(id, "timed out");
         }
         self.heist_step(now);
+        self.crews_step();
         self.streets_step();
 
         let (rin, rout) = (self.cfg.range_in * self.cfg.range_in, self.cfg.range_out * self.cfg.range_out);

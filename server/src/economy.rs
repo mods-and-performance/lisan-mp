@@ -250,6 +250,8 @@ impl Destination {
 #[derive(Default)]
 pub struct Economy {
     inventory: crate::inventory::Service,
+    /// Item checks of staged heists in flight: request id -> (run, account, item).
+    item_checks: std::collections::HashMap<String, (u32, String, String)>,
     db: Option<Db>,
     pending: VecDeque<Destination>,
     rewards: VecDeque<Request>,
@@ -265,6 +267,10 @@ impl Economy {
         if let Outcome::Outfits(saved) = db.startup(Request { id: "outfits".into(), op: Op::Outfits })? {
             core.outfits.load(saved);
         }
+        if let Outcome::Outfits(rows) = db.startup(Request { id: "crews".into(), op: Op::Scan(crate::crews::KV_SCRIPT.into()) })? {
+            let bad = core.crews.lock().unwrap().load(rows);
+            core.log.extend(bad);
+        }
         let old = core.heist.cash.clone();
         let Outcome::Imported(cash) = db.startup(Request {
             id: "startup".into(),
@@ -274,6 +280,7 @@ impl Economy {
             unreachable!()
         };
         core.heist.legacy = Some(std::mem::replace(&mut core.heist.cash, cash));
+        core.heist.items = true;
         Ok(Self {
             db: Some(db),
             session: std::time::SystemTime::now()
@@ -296,6 +303,19 @@ impl Economy {
         if reply.id.starts_with("inventory:") { self.inventory.receive(core,reply); return; }
         if reply.id.starts_with("vehicle:") {
             if let Err(err) = reply.result { core.log.push(format!("vehicle save failed: {err}")); }
+            return;
+        }
+        if let Some((run, account, item)) = self.item_checks.remove(&reply.id) {
+            match reply.result {
+                Ok(Outcome::Inventory(crate::inventory::Value::Count(n))) => core.heist.item_count(run, &account, &item, n),
+                other => core.log.push(format!("heist item check: {other:?}")),
+            }
+            return;
+        }
+        if reply.id.starts_with("crew:") {
+            if let Err(err) = reply.result {
+                core.log.push(format!("crew save failed: {err}"));
+            }
             return;
         }
         if reply.id.starts_with("outfit:") {
@@ -425,6 +445,22 @@ impl Economy {
                 self.rewards.push_back(Request {
                     id: format!("outfit:{}:{}", self.session, self.seq),
                     op: Op::Put { script: "vimp:outfits".into(), key, value },
+                });
+            }
+            for (run, account, item) in core.heist.take_item_checks() {
+                self.seq += 1;
+                let id = format!("heistitem:{}:{}", self.session, self.seq);
+                let work = crate::inventory::Work::new("count", format!("player:{account}"), String::new(), item.clone(), 0);
+                // A full queue: it is asked again in a moment.
+                if db.submit(Request { id: id.clone(), op: Op::Inventory(work) }).is_ok() {
+                    self.item_checks.insert(id, (run, account, item));
+                }
+            }
+            for (key, value) in core.crews.lock().unwrap().drain() {
+                self.seq += 1;
+                self.rewards.push_back(Request {
+                    id: format!("crew:{}:{}", self.session, self.seq),
+                    op: Op::Put { script: crate::crews::KV_SCRIPT.into(), key, value },
                 });
             }
             while let Some(req) = self.rewards.pop_front() {

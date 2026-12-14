@@ -11,8 +11,11 @@ struct Theirs {
     float at[3] = {};
     int blip = 0;
     bool tried = false;
+    float placed[3] = {};  // where its blip was made (crew mates)
 };
 std::map<uint16_t, Theirs> g_theirs;
+// Our crew mates (MSG_CREW, about once a second): a buddy blip each, made again when they moved.
+std::map<uint16_t, Theirs> g_crew;
 int g_joinedAs = -1;
 bool g_on = false;  // what we last told
 float g_at[3] = {};
@@ -58,13 +61,43 @@ void onMark(const std::vector<uint8_t>& b) {
     if (g_cfg.shareMarker && (!had || moved::place(was.at, t.at))) ui::notice(nameOf(id), "marked a place on the map", kit::kIce);
 }
 
+void onCrew(const std::vector<uint8_t>& b) {
+    if (b.size() < 2 || b.size() != 2 + b[1] * 14u) return;
+    std::map<uint16_t, Theirs> now;
+    for (size_t i = 0; i < b[1]; ++i) {
+        const uint8_t* p = &b[2 + i * 14];
+        uint16_t id = static_cast<uint16_t>(p[0] | p[1] << 8);
+        Theirs t;
+        std::memcpy(t.at, p + 2, 12);
+        if (!std::isfinite(t.at[0]) || !std::isfinite(t.at[1]) || !std::isfinite(t.at[2])) continue;
+        auto f = g_crew.find(id);
+        // Not moved far from its blip: keep the blip.
+        bool keep = f != g_crew.end() && std::hypot(f->second.placed[0] - t.at[0], f->second.placed[1] - t.at[1]) < 15.0f;
+        if (keep) t = f->second, std::memcpy(t.at, p + 2, 12);
+        else if (f != g_crew.end()) drop(f->second);
+        now[id] = t;
+    }
+    for (auto& [id, t] : g_crew)
+        if (!now.count(id)) drop(t);
+    if (now.size() != g_crew.size()) logf("mark: %zu of our crew on the map", now.size());
+    g_crew = std::move(now);
+}
+
 void step(uint64_t now) {
     static uint64_t next = 0;
     if (g_joinedAs != g_myId) {  // the server has no marker of ours yet, and we have none of theirs
         g_joinedAs = g_myId;
         for (auto& [id, t] : g_theirs) drop(t);
         g_theirs.clear();
+        for (auto& [id, t] : g_crew) drop(t);
+        g_crew.clear();
         g_on = false;
+    }
+    for (auto& [id, t] : g_crew) {
+        if (t.tried) continue;
+        t.tried = true;
+        std::memcpy(t.placed, t.at, sizeof t.placed);
+        if (!guardedAdd(t.at, t.blip)) logf("mark: crew mate %u's blip CRASHED (guarded)", id);
     }
     if (g_myId < 0 || now < next) return;
     next = now + 500;
@@ -90,8 +123,24 @@ void step(uint64_t now) {
 
 // After heist::draw. Only those the map does not show.
 void draw(Ped me) {
-    if (!g_cfg.shareMarker || g_myId < 0 || !me.valid()) return;
+    if (g_myId < 0 || !me.valid()) return;
     Vector3 mine = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    // Crew mates with no blip (the game made none), out of sight range: on the screen, as a marker is.
+    for (auto& [id, t] : g_crew) {
+        float dist = std::hypot(t.at[0] - mine.x, t.at[1] - mine.y);
+        if (!t.tried || t.blip || dist < 40.0f) continue;
+        Vector3 to = vec(t.at[0], t.at[1], t.at[2] + 1.6f);
+        float sx = 0, sy = 0;
+        int side = 0;
+        if (!worldToScreen(to, sx, sy)) {
+            Vector3 cam, rot;
+            float fov;
+            camNow(cam, rot, fov);
+            side = (to.x - cam.x) * std::cos(rot.z) + (to.y - cam.y) * std::sin(rot.z) >= 0 ? 1 : -1;
+        }
+        kit::heistMark(sx, sy, side, nameOf(id) + "  " + kit::metres(dist), kit::kLime);
+    }
+    if (!g_cfg.shareMarker) return;
     for (auto& [id, t] : g_theirs) {
         float dist = std::hypot(t.at[0] - mine.x, t.at[1] - mine.y);
         if (!t.tried || t.blip || dist < 15.0f) continue;

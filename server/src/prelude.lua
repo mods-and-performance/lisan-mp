@@ -356,6 +356,7 @@ exports = setmetatable({}, {
 					if IS_SERVER and res == 'vimp' then
 						if host.inventory and host.inventory[fname] then return host.inventory[fname](table.unpack(args, 1, args.n)) end
 						if host.garage and host.garage[fname] then return host.garage[fname](table.unpack(args, 1, args.n)) end
+						if host.crews and host.crews[fname] then return host.crews[fname](table.unpack(args, 1, args.n)) end
 						if fname == 'GetPlayerOutfit' then return outfit(args[1]) end
 						if fname == 'SetPlayerOutfit' then return dress(args[1], args[2]) end
 					end
