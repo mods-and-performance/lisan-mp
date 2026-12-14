@@ -1274,7 +1274,7 @@ fn main() {
                         let far = d > 30.0;
                         let speed = if far { d / dt } else { (lv + d * 0.8).min(7.5) };
                         let step = (speed * dt).min(d);
-                        let p = if d > 0.05 { [cur[0] + dx / d * step, cur[1] + dy / d * step, cur[2] + (want[2] - cur[2]) * (step / d)] } else { want };
+                        let p = if d > 0.05 { [cur[0] + dx / d * step, cur[1] + dy / d * step, want[2]] } else { want };
                         let vel = if far { [0.0; 3] } else { [(p[0] - cur[0]) / dt, (p[1] - cur[1]) / dt, 0.0] };
                         b.crew_pos = Some(p);
                         let heading = if vel[0].abs() + vel[1].abs() > 0.05 {

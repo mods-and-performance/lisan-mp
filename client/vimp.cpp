@@ -3573,9 +3573,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             bb(id, "clear-before-place");
         }
         bb(id, fromFar ? "place-far" : "place", o.placePos, o.err);
-        // Follow supplies absolute ped coordinates, including the current Z for lateral
-        // nudges. Adding the model radius on every frame stacks vertical offsets.
-        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(o.placePos[0], o.placePos[1], o.placePos[2]), FALSE, FALSE, FALSE, -1.0f);
+        bool full = o.err > fk.teleportM || g_cfg.move == follow::SET;
+        // (run 5: SET_ENTITY_COORDS_NO_OFFSET here made copies hop along instead of running; back to the old call)
+        ENTITY::SET_ENTITY_COORDS(rm.ped, vec(o.placePos[0], o.placePos[1], o.placePos[2]), FALSE, FALSE, FALSE, full, -1.0f);
         if (o.err > fk.teleportM) {
             if (id == kMirrorId || g_cfg.observe) { ++g_mstats.placed; ++g_mtotal.placed; }
             logf("player %u (%s): %.1f m off, placed", id, rm.name.c_str(), o.err);
