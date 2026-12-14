@@ -16,6 +16,7 @@ mod audio;
 mod hostcfg;
 mod ini;
 mod invite;
+mod nui;
 mod update;
 #[cfg(windows)]
 mod window;
@@ -49,6 +50,8 @@ vimp: VI:MP for larp (GTA VI multiplayer)
                                          lookup <url>`); --public: list it; --invite-addr: a tunnel's address
   vimp register-links                    make vimp:// invite links open VI:MP (the installer does it)
   vimp bots [vimp-bot options]           run vimp-bot here (test players)
+  vimp nui --demo DIR [--send JSON]...   a resource folder's ui_page in a window, no game (the game starts
+                                         `vimp nui --pipe` itself to show resources' pages over it)
   vimp config [key [value]]              show or change config.ini ([vimp] section)
   vimp update [--check] [--force] [--beta|--stable]
                                          install the latest release from GitHub over this one (--check: only
@@ -1059,6 +1062,10 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         env.insert("VIMP_NAME".into(), n.clone());
     }
     env.insert("VIMP_FREEROAM".into(), if freeroam { "1" } else { "0" }.into());
+    // Resources' pages (NUI): vimp.asi starts `<this exe> nui` over the game when one has a ui_page.
+    if let Ok(me) = std::env::current_exe() {
+        env.insert("VIMP_NUI_EXE".into(), me.display().to_string());
+    }
     for (k, v) in vimp {
         env.insert(k, v);
     }
@@ -1740,6 +1747,8 @@ fn main() -> ExitCode {
                 Err(e) => fail(e),
             }
         }
+        #[cfg(windows)]
+        "nui" => nui::cmd_nui(std::mem::take(&mut a.0)),
         "bots" => run_beside("vimp-bot.exe", &a.0.clone()),
         "config" => cmd_config(&mut ctx, &mut a),
         "update" | "upgrade" => cmd_update(&ctx, &mut a),
