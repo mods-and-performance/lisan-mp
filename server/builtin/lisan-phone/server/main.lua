@@ -29,10 +29,13 @@ local function resolveOnlineId(target)
         if n then
             local low = n:lower()
             if low == want then return pid end
-            if low:find(want, 1, true) then partial = pid end
+            if want ~= '' and low:find(want, 1, true) then
+                -- Money must not go to whoever happens to match: a partial name counts only when it is unique.
+                if partial then partial = false elseif partial == nil then partial = pid end
+            end
         end
     end
-    return partial
+    return partial or nil
 end
 
 local function maxTransfer()
