@@ -123,6 +123,8 @@ struct Job {
     /// Cash of those who are clear.
     pot: u32,
     running: bool,
+    last_empty_take: Option<u64>,
+    empty_paid: u32,
     empty_since: Option<u64>,
     /// Cash on the ground: where, how much, until when.
     dropped: Vec<([f32; 3], u32, u64)>,
@@ -134,8 +136,21 @@ impl Job {
     }
 }
 
+pub struct EmptyLimits {
+    pub report: u32,
+    pub cooldown_ms: u64,
+    pub job: u32,
+}
+
+impl Default for EmptyLimits {
+    fn default() -> Self {
+        Self { report: 1_000, cooldown_ms: 1_000, job: 3_000 }
+    }
+}
+
 #[derive(Default)]
 pub struct Heist {
+    pub empty_limits: EmptyLimits,
     all: BTreeMap<u16, One>,
     jobs: Vec<Job>,
     pub stores: Vec<Store>,
@@ -275,11 +290,32 @@ impl Heist {
             crew: BTreeMap::from([(w.id, Hand::default())]),
             pot: 0,
             running: false,
+            last_empty_take: None,
+            empty_paid: 0,
             empty_since: None,
             dropped: Vec::new(),
         });
         self.note_all(&[w.id], TONE_POLICE, &w.name, &format!("is robbing {name}!"));
         self.jobs.len() - 1
+    }
+
+    // No spots to deduplicate. Check before deed() can start a job or give someone a part.
+    fn check_empty(&self, w: &Who, dollars: u32, now: u64) -> Result<(), &'static str> {
+        let job = &self.jobs[self.job_of(w.id).ok_or("no job")?];
+        if job.running || !job.crew[&w.id].part || !w.pose.is_some_and(|p| !w.dead && self.in_job(w.id, &p, job.at)) {
+            return Err("not participating in store");
+        }
+        let limits = &self.empty_limits;
+        if dollars > limits.report.min(MAX_TAKE) {
+            return Err("report limit");
+        }
+        if job.last_empty_take.is_some_and(|last| now.saturating_sub(last) < limits.cooldown_ms) {
+            return Err("cooldown");
+        }
+        if dollars > limits.job.saturating_sub(job.empty_paid) {
+            return Err("job limit");
+        }
+        Ok(())
     }
 
     /// `w` took something: it goes from everyone's game, and what it was worth into their pocket.
@@ -299,7 +335,20 @@ impl Heist {
         if dollars == 0 || again {
             return;
         }
-        let Some(j) = self.deed(w, now) else { return };
+        if spots.is_empty() {
+            if let Err(reason) = self.check_empty(w, dollars, now) {
+                self.log.push(format!("heist: rejected empty take {} from id {} ({reason})", money(dollars), w.id));
+                return;
+            }
+        }
+        let Some(j) = self.deed(w, now) else {
+            self.log.push(format!("heist: rejected take {} from id {} (ineligible)", money(dollars), w.id));
+            return;
+        };
+        if spots.is_empty() {
+            self.jobs[j].last_empty_take = Some(now);
+            self.jobs[j].empty_paid += dollars;
+        }
         let hand = self.jobs[j].crew.get_mut(&w.id).unwrap();
         hand.carry = hand.carry.saturating_add(dollars.min(MAX_TAKE));
         self.log.push(format!("heist: {} (id {}) took {}, carries {}", w.name, w.id, money(dollars), money(hand.carry)));
@@ -905,6 +954,82 @@ mod tests {
             let mine = self.got.iter().filter(|(id, _)| *id == i as u16 + 1);
             mine.filter_map(|(_, b)| read_note(b)).map(|(_, a, b)| format!("{a} {b}")).collect::<Vec<_>>().join(" | ")
         }
+    }
+
+    #[test]
+    fn empty_take_cannot_start_a_job() {
+        let mut t = T::new(&["Ana"]);
+        t.act(0, &[ACT_INSIDE, 1]);
+        t.act(0, &take(150, &[]));
+        assert!(t.h.jobs.is_empty());
+        assert!(t.h.log.last().unwrap().contains("$150"));
+    }
+
+    #[test]
+    fn oversized_empty_take_is_rejected_in_full() {
+        let mut t = T::new(&["Ana"]);
+        t.threaten(0);
+        t.act(0, &take(1001, &[]));
+        assert_eq!(t.h.jobs[0].total(), 0);
+        t.act(0, &take(1000, &[]));
+        assert_eq!(t.h.jobs[0].total(), 1000);
+    }
+
+    #[test]
+    fn empty_take_cooldown_is_shared_by_the_crew() {
+        let mut t = T::new(&["Ana", "Beto"]);
+        t.threaten(0);
+        t.threaten(1);
+        t.act(0, &take(150, &[]));
+        t.now += 999;
+        t.act(0, &take(150, &[]));
+        t.act(1, &take(150, &[]));
+        assert_eq!(t.h.jobs[0].total(), 150);
+        t.now += 1;
+        t.act(1, &take(150, &[]));
+        assert_eq!(t.h.jobs[0].total(), 300);
+    }
+
+    #[test]
+    fn empty_take_budget_is_per_job() {
+        let mut t = T::new(&["Ana", "Beto"]);
+        t.threaten(0);
+        t.threaten(1);
+        for i in 0..3 {
+            t.act(i % 2, &take(1000, &[]));
+            t.run(1000);
+        }
+        t.act(1, &take(1, &[]));
+        assert_eq!(t.h.jobs[0].total(), 3000);
+    }
+
+    #[test]
+    fn bot_can_take_five_times_four_seconds_apart() {
+        let mut t = T::new(&["Bot"]);
+        t.threaten(0);
+        for n in 1..=5 {
+            t.act(0, &take(150, &[]));
+            assert_eq!(t.h.jobs[0].total(), n * 150);
+            t.run(4000);
+        }
+    }
+
+    #[test]
+    fn empty_take_requires_an_active_part_inside_the_store() {
+        let mut t = T::new(&["Ana", "Beto"]);
+        t.threaten(0);
+        t.act(1, &[ACT_INSIDE, 1]);
+        t.act(1, &take(150, &[]));
+        assert_eq!(t.h.jobs[0].crew.len(), 1);
+        t.h.jobs[0].crew.insert(2, Hand::default());
+        t.act(1, &take(150, &[]));
+        t.out(0, 100.0);
+        t.act(0, &take(150, &[]));
+        t.put(0, 0.0, 0.0, 0);
+        t.act(0, &[ACT_INSIDE, 1]);
+        t.h.jobs[0].running = true;
+        t.act(0, &take(150, &[]));
+        assert_eq!(t.h.jobs[0].total(), 0);
     }
 
     #[test]

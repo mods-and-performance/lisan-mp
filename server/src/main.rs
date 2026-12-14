@@ -306,6 +306,23 @@ fn main() {
     let cfg_max = cfg.max;
     let tick_hz = cfg.tick_hz;
     let mut core = Core::new(cfg);
+    if let Some(settings) = &opts.cfg {
+        let limits = &mut core.heist.empty_limits;
+        for (key, value) in [("vimp_heist_empty_report", &mut limits.report), ("vimp_heist_empty_job", &mut limits.job)] {
+            if let Some(raw) = settings.var(key) {
+                match raw.trim().parse() {
+                    Ok(n) => *value = n,
+                    Err(_) => log(&format!("server.cfg: invalid {key} {raw}, keeping {value}")),
+                }
+            }
+        }
+        if let Some(raw) = settings.var("vimp_heist_empty_cooldown_ms") {
+            match raw.trim().parse() {
+                Ok(n) => limits.cooldown_ms = n,
+                Err(_) => log(&format!("server.cfg: invalid vimp_heist_empty_cooldown_ms {raw}, keeping {}", limits.cooldown_ms)),
+            }
+        }
+    }
     // Robberies: the stores, the police car and players' money, kept in a file beside where the server runs.
     let heist_file = std::path::PathBuf::from(&opts.heist);
     if let Ok(text) = std::fs::read_to_string(&heist_file) {
