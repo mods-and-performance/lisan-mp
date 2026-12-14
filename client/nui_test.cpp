@@ -36,6 +36,7 @@ int main() {
     std::string f = file("r", "p", std::string("\0x", 2));
     check(f == bytes({17, 0, 0, 0, 3, 1, 0, 0, 0, 'r', 1, 0, 0, 0, 'p', 2, 0, 0, 0, 0, 'x'}), "FILE bytes (a NUL inside)");
     check(message("r", "[1]").size() == 4 + 1 + 5 + 7, "MESSAGE size");
+    check(focusRes("ab") == bytes({7, 0, 0, 0, 10, 2, 0, 0, 0, 'a', 'b'}), "FOCUS_RES bytes");
 
     // Focus: any resource that gives it; keep-input only counts for a resource that has the focus.
     nui::init(nullptr, "");

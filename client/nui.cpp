@@ -9,12 +9,19 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <deque>
 #include <mutex>
 #include <set>
 #include <thread>
 
 #include "main.h"  // blockGameInput
+
+// Every pad button, both sticks and the triggers. ViceHook builds older than this flag ignore it (the
+// d-pad, A, B, Y and the shoulders are still held by the flags they know).
+#ifndef VH_BLOCK_PAD_ALL
+#define VH_BLOCK_PAD_ALL 16
+#endif
 
 namespace nui {
 
@@ -23,7 +30,7 @@ constexpr uint32_t kVersion = 1;  // proto.rs VERSION
 namespace frames {
 namespace {
 // D_* of proto.rs
-enum : uint8_t { HELLO = 1, WINDOW = 2, FILE_ = 3, PAGE = 4, DROP = 5, MESSAGE = 6, FOCUS = 7, REPLY = 8, QUIT = 9 };
+enum : uint8_t { HELLO = 1, WINDOW = 2, FILE_ = 3, PAGE = 4, DROP = 5, MESSAGE = 6, FOCUS = 7, REPLY = 8, QUIT = 9, FOCUS_RES = 10 };
 
 struct W {
     std::string b;
@@ -62,12 +69,13 @@ std::string message(const std::string& res, const std::string& json) { return W(
 std::string focus(bool f, bool cursor) { return W(FOCUS).u8(f ? 1 : 0).u8(cursor ? 1 : 0).done(); }
 std::string reply(uint32_t id, bool ok, const std::string& body) { return W(REPLY).u32(id).u8(ok ? 1 : 0).str(body).done(); }
 std::string quit() { return W(QUIT).done(); }
+std::string focusRes(const std::string& res) { return W(FOCUS_RES).str(res).done(); }
 }  // namespace frames
 
 namespace {
 
 // U_* of proto.rs
-enum : uint8_t { U_READY = 1, U_CALLBACK = 2, U_LOG = 3 };
+enum : uint8_t { U_READY = 1, U_CALLBACK = 2, U_LOG = 3, U_WINDOW = 4 };
 constexpr size_t kMaxFrame = 64u << 20;
 constexpr size_t kMaxQueued = 2000;  // messages kept while the helper is not there
 
@@ -86,6 +94,7 @@ std::map<std::string, Page> g_pages;
 std::map<std::string, std::pair<bool, bool>> g_focusBy;  // resource -> (focus, cursor)
 std::set<std::string> g_keepBy;
 std::pair<bool, bool> g_focusSent{false, false};
+std::string g_focusRes, g_focusResSent;  // the resource that gave the focus last
 std::deque<std::string> g_out;
 bool g_connected = false;
 std::vector<Callback> g_in;
@@ -93,7 +102,8 @@ std::vector<std::string> g_logs;  // the helper's lines and ours from the pipe t
 
 HANDLE g_wake = nullptr;
 std::atomic<DWORD> g_helperPid{0};
-std::atomic<bool> g_focused{false}, g_keep{false};
+std::atomic<uint64_t> g_helperHwnd{0};  // the page window (U_WINDOW)
+std::atomic<bool> g_focused{false}, g_keep{false}, g_cursor{false};
 bool g_threadUp = false;
 
 void logNow(const std::string& s) {
@@ -175,7 +185,18 @@ void focusChanged() {
     for (auto& r : g_keepBy)
         if (g_focusBy.count(r) && g_focusBy[r].first) keep = true;
     g_focused = f.first;
+    g_cursor = f.second;
     g_keep = keep;
+    // The page in front: the resource that gave the focus last, while it still has it; else any that has.
+    if (!g_focusBy.count(g_focusRes) || !g_focusBy[g_focusRes].first) {
+        g_focusRes.clear();
+        for (auto& [res, v] : g_focusBy)
+            if (v.first) g_focusRes = res;
+    }
+    if (g_connected && f.first && !g_focusRes.empty() && g_focusRes != g_focusResSent) {
+        g_focusResSent = g_focusRes;
+        push(frames::focusRes(g_focusRes));
+    }
     if (f == g_focusSent) return;
     g_focusSent = f;
     if (g_connected) push(frames::focus(f.first, f.second));
@@ -260,6 +281,10 @@ void onFrame(const uint8_t* p, size_t n, bool& ready) {
     } else if (ty == U_LOG) {
         std::string line;
         if (takeStr(p, n, line)) logLater(line);
+    } else if (ty == U_WINDOW && n == 8) {
+        uint64_t h = 0;
+        for (int i = 0; i < 8; ++i) h |= static_cast<uint64_t>(p[i]) << (8 * i);
+        g_helperHwnd = h;
     }
 }
 
@@ -311,6 +336,8 @@ bool session(int run) {
                 push(frames::hello(kVersion, reinterpret_cast<uint64_t>(game), GetCurrentProcessId()));
                 for (auto& [res, p] : g_pages) pushPage(res, p);
                 g_focusSent = focusNow();
+                g_focusResSent = g_focusRes;
+                if (!g_focusRes.empty()) push(frames::focusRes(g_focusRes));
                 push(frames::focus(g_focusSent.first, g_focusSent.second));
                 for (auto& f : waiting)
                     if (f.size() > 4 && f[4] == 6) push(std::move(f));  // MESSAGE
@@ -396,8 +423,10 @@ bool session(int run) {
         g_connected = false;
         g_out.clear();
         g_focusSent = {false, false};
+        g_focusResSent.clear();
     }
     g_helperPid = 0;
+    g_helperHwnd = 0;
     CloseHandle(down);
     CloseHandle(up);
     // It ends on QUIT or with its pipes; one we started that hangs is stopped.
@@ -516,6 +545,7 @@ void setFocus(const std::string& res, bool focus, bool cursor) {
     std::lock_guard<std::mutex> l(g_m);
     if (focus || cursor) g_focusBy[res] = {focus, cursor};
     else g_focusBy.erase(res);
+    if (focus) g_focusRes = res;
     focusChanged();
 }
 
@@ -541,6 +571,70 @@ void reply(uint32_t id, bool ok, const std::string& body) {
     if (g_connected) push(frames::reply(id, ok, body));
 }
 
+namespace {
+std::string hex(const void* p) {
+    char b[32];
+    snprintf(b, sizeof b, "%p", p);
+    return b;
+}
+
+std::string rectText(const RECT& r) {
+    return std::to_string(r.left) + "," + std::to_string(r.top) + " " + std::to_string(r.right - r.left) + "x" +
+           std::to_string(r.bottom - r.top);
+}
+
+// The cursor's clip, if it is held in less than the whole desktop.
+bool clipped(RECT* out) {
+    RECT r{}, d{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), 0, 0};
+    d.right = d.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    d.bottom = d.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (!GetClipCursor(&r)) return false;
+    if (out) *out = r;
+    return r.left > d.left || r.top > d.top || r.right < d.right || r.bottom < d.bottom;
+}
+
+std::string windowText(HWND h, HWND page) {
+    if (!h) return "no window";
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    char cls[64] = {};
+    GetClassNameA(h, cls, sizeof cls);
+    std::string who = h == page ? "the page window" : pid == GetCurrentProcessId() ? "the game's" : "process " + std::to_string(pid);
+    return hex(h) + " " + cls + " (" + who + ")";
+}
+
+// What the game's side sees, for the log on each focus change.
+std::string gameView(HWND page) {
+    HWND fg = GetForegroundWindow();
+    HWND game = gameWindow();
+    std::string s = "in front: " + windowText(fg, page);
+    if (game) {
+        RECT wr{};
+        GetWindowRect(game, &wr);
+        MONITORINFO mi{sizeof mi};
+        GetMonitorInfoW(MonitorFromWindow(game, MONITOR_DEFAULTTONEAREST), &mi);
+        LONG st = GetWindowLongW(game, GWL_STYLE);
+        bool full = EqualRect(&wr, &mi.rcMonitor);
+        s += "; game window " + hex(game) + " " + rectText(wr) + (full ? " (covers its monitor" : " (windowed") +
+             ((st & WS_CAPTION) == WS_CAPTION ? ", with a frame)" : ", borderless)");
+    }
+    RECT c{};
+    s += clipped(&c) ? "; cursor clipped to " + rectText(c) : "; cursor not clipped";
+    CURSORINFO ci{sizeof ci};
+    if (GetCursorInfo(&ci))
+        s += std::string(ci.flags & CURSOR_SHOWING ? ", shown" : ", hidden") + " at " + std::to_string(ci.ptScreenPos.x) + "," +
+             std::to_string(ci.ptScreenPos.y);
+    if (page) {
+        LONG_PTR ex = GetWindowLongPtrW(page, GWL_EXSTYLE);
+        s += std::string("; page window ") + (IsWindowVisible(page) ? "shown" : "hidden") + (ex & WS_EX_TOPMOST ? ", topmost" : "") +
+             (ex & WS_EX_TRANSPARENT ? ", click-through" : "") + (ex & WS_EX_NOACTIVATE ? ", no-activate" : "");
+    } else {
+        s += "; the page window has not said which window it is";
+    }
+    return s;
+}
+}  // namespace
+
 void frame() {
     std::vector<std::string> logs;
     {
@@ -548,17 +642,57 @@ void frame() {
         logs.swap(g_logs);
     }
     for (auto& s : logs) logNow(s);
-    if (!g_focused) return;
-    // The page has the keys: the game gets none of them (nor the pad's menu buttons) while it does,
-    // unless the resource keeps the game's input (SetNuiFocusKeepInput).
-    if (!g_keep) blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV | VH_BLOCK_PAD_ENTER);
-    // The page window may take the front from us (the game is in front, so it is ours to give).
-    static uint64_t last = 0;
-    DWORD pid = g_helperPid;
-    if (pid && GetTickCount64() - last > 250) {
-        last = GetTickCount64();
-        AllowSetForegroundWindow(pid);
+
+    static bool was = false;
+    static RECT savedClip{};
+    static bool hadClip = false;
+    static uint64_t lastGive = 0;
+    static int gives = 0;
+    const bool on = g_focused;
+    HWND page = reinterpret_cast<HWND>(g_helperHwnd.load());
+    if (on != was) {
+        was = on;
+        std::string res;
+        {
+            std::lock_guard<std::mutex> l(g_m);
+            res = g_focusRes;
+        }
+        if (on) {
+            hadClip = clipped(&savedClip);
+            gives = 0;
+            logNow(("nui: focus on (" + res + ", cursor " + (g_cursor ? "on" : "off") + "); " + gameView(page)).c_str());
+        } else {
+            // The game may hold the cursor in its window again, as it did (it does so itself when it gets the front back).
+            HWND fg = GetForegroundWindow();
+            DWORD pid = 0;
+            GetWindowThreadProcessId(fg, &pid);
+            if (hadClip && pid == GetCurrentProcessId() && !clipped(nullptr)) ClipCursor(&savedClip);
+            logNow(("nui: focus off; " + gameView(page)).c_str());
+        }
     }
+    if (!on) return;
+    // The page has the keys: the game gets none of them, nor the pad, while it does (the page window reads
+    // the pad itself), unless the resource keeps the game's input (SetNuiFocusKeepInput).
+    if (!g_keep) blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV | VH_BLOCK_PAD_ENTER | VH_BLOCK_PAD_ALL);
+    DWORD pid = g_helperPid;
+    uint64_t now = GetTickCount64();
+    if (!pid || now - lastGive < 100) return;
+    lastGive = now;
+    // The front is ours to give while the game is in front: hand it to the page window ourselves (a program
+    // in front may), and let it take it too.
+    AllowSetForegroundWindow(pid);
+    HWND fg = GetForegroundWindow();
+    DWORD fgPid = 0;
+    GetWindowThreadProcessId(fg, &fgPid);
+    if (page && fg != page && fgPid == GetCurrentProcessId() && IsWindowVisible(page)) {
+        BOOL ok = SetForegroundWindow(page);
+        if (++gives <= 3 || gives % 100 == 0)
+            logNow(("nui: focus: the game handed the front to the page window (" + std::to_string(gives) + "): " +
+                    (ok ? "done" : "refused") + "; " + gameView(page))
+                       .c_str());
+    }
+    // A game holds the cursor in its window: not while a page has the mouse.
+    if (g_cursor && fg == page && clipped(nullptr)) ClipCursor(nullptr);
 }
 
 }  // namespace nui

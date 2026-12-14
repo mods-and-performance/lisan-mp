@@ -8,6 +8,7 @@
 //! a byte field is a u32 length and the bytes (strings are UTF-8).
 
 /// Bumped when a frame changes shape. HELLO carries it; the page window refuses another.
+/// New kinds of frame need no bump: each end skips a kind it does not know (FOCUS_RES and WINDOW came so).
 pub const VERSION: u32 = 1;
 /// No frame is larger (a resource file is one frame).
 pub const MAX_FRAME: usize = 64 << 20;
@@ -29,6 +30,8 @@ pub enum Down {
     Message { res: String, json: String },
     /// SetNuiFocus of all resources together: keyboard to the pages, and the mouse too with `cursor`.
     Focus { focus: bool, cursor: bool },
+    /// The resource that gave the focus last: its page is put in front and gets the mouse and keys.
+    FocusRes { res: String },
     /// The answer of a Lua callback to the page's `fetch` number `id`. `ok` false: no such callback (404).
     Reply { id: u32, ok: bool, body: String },
     /// Close the window and end.
@@ -44,6 +47,8 @@ pub enum Up {
     Callback { id: u32, res: String, name: String, body: String },
     /// A line for vimp.log.
     Log { line: String },
+    /// The page window's own window, for the game to hand the front to while a page has the focus.
+    Window { hwnd: u64 },
 }
 
 const D_HELLO: u8 = 1;
@@ -55,10 +60,12 @@ const D_MESSAGE: u8 = 6;
 const D_FOCUS: u8 = 7;
 const D_REPLY: u8 = 8;
 const D_QUIT: u8 = 9;
+const D_FOCUS_RES: u8 = 10;
 
 const U_READY: u8 = 1;
 const U_CALLBACK: u8 = 2;
 const U_LOG: u8 = 3;
+const U_WINDOW: u8 = 4;
 
 struct W(Vec<u8>);
 
@@ -139,6 +146,7 @@ impl Down {
             Down::Drop { res } => W::new(D_DROP).str(res),
             Down::Message { res, json } => W::new(D_MESSAGE).str(res).str(json),
             Down::Focus { focus, cursor } => W::new(D_FOCUS).u8(*focus as u8).u8(*cursor as u8),
+            Down::FocusRes { res } => W::new(D_FOCUS_RES).str(res),
             Down::Reply { id, ok, body } => W::new(D_REPLY).u32(*id).u8(*ok as u8).str(body),
             Down::Quit => W::new(D_QUIT),
         }
@@ -156,6 +164,7 @@ impl Down {
             D_DROP => Down::Drop { res: r.str()? },
             D_MESSAGE => Down::Message { res: r.str()?, json: r.str()? },
             D_FOCUS => Down::Focus { focus: r.u8()? != 0, cursor: r.u8()? != 0 },
+            D_FOCUS_RES => Down::FocusRes { res: r.str()? },
             D_REPLY => Down::Reply { id: r.u32()?, ok: r.u8()? != 0, body: r.str()? },
             D_QUIT => Down::Quit,
             _ => return None,
@@ -170,6 +179,7 @@ impl Up {
             Up::Ready => W::new(U_READY),
             Up::Callback { id, res, name, body } => W::new(U_CALLBACK).u32(*id).str(res).str(name).str(body),
             Up::Log { line } => W::new(U_LOG).str(line),
+            Up::Window { hwnd } => W::new(U_WINDOW).u64(*hwnd),
         }
         .done()
     }
@@ -181,6 +191,7 @@ impl Up {
             U_READY => Up::Ready,
             U_CALLBACK => Up::Callback { id: r.u32()?, res: r.str()?, name: r.str()?, body: r.str()? },
             U_LOG => Up::Log { line: r.str()? },
+            U_WINDOW => Up::Window { hwnd: r.u64()? },
             _ => return None,
         };
         r.end(v)
@@ -260,6 +271,7 @@ mod tests {
             Down::Drop { res: "hud".into() },
             Down::Message { res: "hud".into(), json: r#"{"show":true,"name":"Lúcia"}"#.into() },
             Down::Focus { focus: true, cursor: false },
+            Down::FocusRes { res: "phone".into() },
             Down::Reply { id: 99, ok: true, body: "{}".into() },
             Down::Reply { id: 100, ok: false, body: String::new() },
             Down::Quit,
@@ -271,6 +283,7 @@ mod tests {
             Up::Ready,
             Up::Callback { id: 3, res: "hud".into(), name: "close".into(), body: r#"{"a":1}"#.into() },
             Up::Log { line: "page hud loaded".into() },
+            Up::Window { hwnd: 0x0001_0203_0405_0607 },
         ]
     }
 
@@ -299,6 +312,8 @@ mod tests {
             Up::Callback { id: 1, res: "r".into(), name: "n".into(), body: "".into() }.encode(),
             vec![19, 0, 0, 0, 2, 1, 0, 0, 0, 1, 0, 0, 0, b'r', 1, 0, 0, 0, b'n', 0, 0, 0, 0]
         );
+        assert_eq!(Down::FocusRes { res: "ab".into() }.encode(), vec![7, 0, 0, 0, 10, 2, 0, 0, 0, b'a', b'b']);
+        assert_eq!(Up::Window { hwnd: 0x0102 }.encode(), vec![9, 0, 0, 0, 4, 2, 1, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]
