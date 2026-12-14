@@ -38,7 +38,7 @@ impl Core {
                 player.emote = Some(0);
                 self.sync_emotes(id, false);
             }
-            (Some(old), &[code]) if code <= 7 && code != old => {
+            (Some(old), &[code]) if code <= 8 && code != old => {
                 player.emote = Some(code);
                 for (p, _) in self.emote_peers(id) {
                     self.emote_to(p, id, code);
@@ -104,6 +104,11 @@ mod tests {
             event('DUCK')
             assert(last == 'duck')
             assert(export('cower') and last == 'cower')
+            choose({name='point'}, function() end)
+            assert(last == 'cower')
+            commands.e(nil, {})
+            choose({name='point'}, function() end)
+            assert(last == 'point')
         "#,
         )
         .exec()
@@ -120,7 +125,7 @@ mod tests {
         assert_eq!(c.players[&1].emote, None);
         c.emote_message(1, &[]);
         c.emote_message(1, &[2]);
-        c.emote_message(1, &[8]);
+        c.emote_message(1, &[9]);
         c.emote_message(1, &[1, 0, 3]);
         assert!(received(&mut c, 2).is_empty());
         c.emote_message(2, &[]);
@@ -132,10 +137,11 @@ mod tests {
         c.set_player_bucket(2, 0);
         c.emote_message(1, &[0]);
         c.emote_message(1, &[7]);
+        c.emote_message(1, &[8]);
         c.drop_player(1, "bye");
         assert_eq!(
             received(&mut c, 2),
-            [vec![1, 0, 3], vec![1, 0, 0], vec![1, 0, 7], vec![1, 0, 0]]
+            [vec![1, 0, 3], vec![1, 0, 0], vec![1, 0, 7], vec![1, 0, 8], vec![1, 0, 0]]
         );
         assert!(received(&mut c, 3).is_empty());
     }

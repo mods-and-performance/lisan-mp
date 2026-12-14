@@ -4604,7 +4604,7 @@ void ui::sendChat(const std::string& line) {
     if (scripts::command(line)) return;
     if (line.compare(0, 3, "/e ") == 0) {
         if (!emotes::request(line.c_str() + 3))
-            ui::notice("Emotes", "Try handsup, cower, duck or c", kit::kDanger);
+            ui::notice("Emotes", "Try handsup, cower, duck, point or c", kit::kDanger);
         return;
     }
     chauffeur::heard(line);
