@@ -312,9 +312,17 @@ fn markers_tp_and_bring_stay_in_the_bucket_and_chat_stays_global() {
     w.bucket(a, 1);
     w.run(300, &[0.0, 500.0, 900.0]);
     assert_eq!((marks(&w, b), marks(&w, c)), (vec![(ana, place)], vec![(ana, place)]));
-    w.bucket(a, 0);
+    // Leaving from bucket 1: the marker goes from bucket 1's maps (Beto), and was never on bucket 0's.
+    let d = w.add("Dora");
+    w.run(300, &[0.0, 500.0, 900.0, 50.0]);
+    w.clear();
+    w.core.drop_player(ana, "left");
+    assert_eq!((marks(&w, b), marks(&w, d)), (vec![], vec![]));
+    w.run(300, &[0.0, 500.0, 900.0, 50.0]);
+    assert_eq!((marks(&w, b), marks(&w, c), marks(&w, d)), (vec![(ana, None)], vec![(ana, None)], vec![]));
+    let a = w.add("Ana");
     w.bucket(b, 0);
-    w.run(300, &[0.0, 500.0, 900.0]);
+    w.run(300, &[0.0, 500.0, 900.0, 50.0]);
     w.clear();
 
     // /tp and /bring do not find who is in another bucket; chat reaches all.

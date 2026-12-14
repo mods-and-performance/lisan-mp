@@ -1285,10 +1285,11 @@ impl Core {
 
     pub fn drop_player(&mut self, id: u16, why: &str) {
         let key = self.pvp_key(id);
-        let Some(p) = self.players.remove(&id) else { return };
-        if p.mark.is_some() {
+        // Its marker off the maps of its bucket, while it is still known which.
+        if self.players.get(&id).is_some_and(|p| p.mark.is_some()) {
             self.tell_mark(id, None);
         }
+        let Some(p) = self.players.remove(&id) else { return };
         self.pvp.leave(&key, self.now);
         self.by_addr.remove(&p.addr);
         self.heist.gone(id, &p.name);
