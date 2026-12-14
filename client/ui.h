@@ -225,22 +225,47 @@ void tag(uint16_t id, const Remote& rm, Vector3 mePos, const Cam& cam, uint64_t 
     head.z += g_cfg.tagHeight;
     head = headAt(id, head);  // every frame, so the track has no holes when the tag comes back
     if (dist > s.tagRange) return;
-    float sx, sy;
+    float sx = NAN, sy = NAN;
     bool drawn = projectWith(reading(), head, cam.pos, cam.rot, cam.fov, sx, sy) && sx >= -0.1f && sx <= 1.1f &&
                  sy >= -0.1f && sy <= 1.1f;
+    bool on = ENTITY::IS_ENTITY_ON_SCREEN(rm.ped) != 0;
+    // At the screen's edge: a player close to the camera (crew running beside us, 1-6 m: bot test 3 drew 32 of 331)
+    // is on screen while the point over its head is not (above the top, off a side, or behind the camera). Then the
+    // tag sits at the edge over it: the head's point if it is in front of the camera and less than a screen off,
+    // else its chest's, kept on the screen.
+    bool edge = false, behind = false;
+    if (!drawn && on) {
+        auto inReach = [](float x, float y) { return std::isfinite(x) && x > -1.0f && x < 2.0f && y > -1.0f && y < 2.0f; };
+        behind = !std::isfinite(sx);
+        if (!inReach(sx, sy)) {
+            Vector3 chest = pp;
+            chest.z += 0.3f;
+            sx = sy = NAN;
+            projectWith(reading(), chest, cam.pos, cam.rot, cam.fov, sx, sy);
+        }
+        if (inReach(sx, sy)) {
+            sx = std::clamp(sx, 0.03f, 0.97f);
+            sy = std::clamp(sy, 0.03f, 0.97f);
+            drawn = edge = true;
+        }
+    }
     {
-        // tags: check (every 5 s): of the players the game shows on screen, how many have a tag; and tags for players
-        // it does not show. A wrong camera reading (2026-12-14) drew 22 of 135.
-        static uint32_t onN = 0, onTagN = 0, offTagN = 0;
+        // tags: check (every 5 s): of the players the game shows on screen, how many have a tag (and how many of
+        // those sit at the edge); those with none, behind the camera or off the side; and tags for players it does
+        // not show. A wrong camera reading (2026-12-14) drew 22 of 135.
+        static uint32_t onN = 0, onTagN = 0, offTagN = 0, edgeN = 0, behindN = 0;
         static uint64_t at = 0;
-        bool on = ENTITY::IS_ENTITY_ON_SCREEN(rm.ped) != 0;
         onN += on;
         onTagN += on && drawn;
+        edgeN += edge;
+        behindN += on && !drawn && behind;
         offTagN += !on && drawn;
         if (!at) at = now;
         if (now - at >= 5000) {
-            if (onN || offTagN) logf("tags: check: %u of %u on screen have a tag, %u tags for players off screen", onTagN, onN, offTagN);
-            onN = onTagN = offTagN = 0;
+            if (onN || offTagN)
+                logf("tags: check: %u of %u on screen have a tag (%u at the edge; of those with none, %u behind the camera), "
+                     "%u tags for players off screen", onTagN, onN, edgeN, behindN, offTagN);
+            onN = onTagN = offTagN = edgeN = behindN = 0;
             at = now;
         }
     }

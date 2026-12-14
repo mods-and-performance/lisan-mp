@@ -328,12 +328,10 @@ struct GameCopy : combat::CopyView {
     void clearDamage() override {
         if (dmg) ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY(ped);
     }
-    void setHealth(int h) override {
-        if (!hp) {
-            if (often(++g_n.noPart)) logf("combat: a copy has no health part now: not set (%u so far)", g_n.noPart);
-            return;
-        }
+    bool setHealth(int h) override {
+        if (!hp) return false;
         csync::setHealth(ped, h, Entity{});
+        return true;
     }
     bool pos(float out[3]) override {
         Vector3 c = ENTITY::GET_ENTITY_COORDS(ped, FALSE);
@@ -508,8 +506,13 @@ void step(Ped me, uint64_t now) {
             logf("combat: player %u (%s): copy lost %d (<2, ignored; %u so far)", id, rm.name.c_str(), o.underMin, g_n.underMin);
         if (o.unconfirmed > 0 && often(++g_n.unconfirmed))
             logf("combat: player %u (%s): copy lost %d (unconfirmed, ignored; %u so far)", id, rm.name.c_str(), o.unconfirmed, g_n.unconfirmed);
+        // What was set (its player's health, or copy_health_floor over it) and what the copy has, not only its player's.
+        if (o.noPart && often(++g_n.noPart))
+            logf("combat: player %u (%s): copy has no health part: health not set (wanted %d, its player has %d, copy has %d; %u so far)",
+                 id, rm.name.c_str(), o.want, owner, o.back, g_n.noPart);
         if (o.unheld && often(++g_n.unheld))
-            logf("combat: player %u (%s): health %d did not hold (%u so far)", id, rm.name.c_str(), owner, g_n.unheld);
+            logf("combat: player %u (%s): health %d did not hold: copy has %d (its player has %d%s; %u so far)", id,
+                 rm.name.c_str(), o.want, o.back, owner, o.want != owner ? ", copy_health_floor" : "", g_n.unheld);
         if (o.damage > 0) {
             std::vector<uint8_t> body(12);
             uint16_t target = id, dmg = static_cast<uint16_t>(o.damage);

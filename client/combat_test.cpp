@@ -25,10 +25,14 @@ struct Stub : combat::CopyView {
     bool damagedByMe() override { return byMe; }
     bool damagedByMyCar() override { return byCar; }
     void clearDamage() override { byMe = byCar = false; }
-    void setHealth(int h) override {
-        if (refuseSet) return;
-        hp = h;
+    bool noPart = false;  // the game has no health part for it: a set is refused, not tried
+    int keepsAt = -1;     // >= 0: a set is tried but the game keeps it at this
+    bool setHealth(int h) override {
+        if (noPart) return false;
+        if (refuseSet) return true;
+        hp = keepsAt >= 0 ? keepsAt : h;
         ++sets;
+        return true;
     }
     bool pos(float out[3]) override {
         for (int i = 0; i < 3; ++i) out[i] = at[i];
@@ -245,6 +249,56 @@ void unheldOnce() {
         changes += before != g.hp;
     }
     check(g.hp == 160 && changes == 1, "its player's health is set again until it holds");
+}
+
+// Bot test 3 (2026-12-14): a bot hit for 163 had 1 left; its copy, made again at 150 with no health part, logged
+// "health 1 did not hold" every 500 ms. The floor sets 100 (not its player's 1), and a refused set is not "did not hold".
+void floorAtOne() {
+    combat::Blame b;
+    combat::Config cfg;
+    cfg.death = true;
+    cfg.floor = 100;
+    check(cfg.mirrorTarget(1) == 100 && cfg.mirrorTarget(163) == 163, "the mirror's target: the floor under it, its player's over it");
+    Stub g;
+    g.hp = 150;
+    g.noPart = true;
+    combat::HealthTrack t;
+    int unheld = 0, noPart = 0;
+    combat::Outcome o;
+    for (uint64_t ms = 0; ms < 2000; ms += 50) {
+        o = t.update(g, cfg, b, 1, false, ms);
+        unheld += o.unheld;
+        noPart += o.noPart;
+    }
+    check(unheld == 0 && noPart == 4 && g.hp == 150, "no health part: never \"did not hold\", the set is tried every 500 ms");
+    check(!t.update(g, cfg, b, 1, false, 2000).respawn && !g.dead(), "and the copy is not killed nor made again");
+    // The part comes: the floor holds, within 1 too (the game's own rounding).
+    g.noPart = false;
+    o = t.update(g, cfg, b, 1, false, 2500);
+    check(g.hp == 100 && o.want == 100 && o.back == 100 && !o.unheld && !o.noPart, "with the part: set to the floor's 100, held");
+    combat::HealthTrack t2;
+    Stub k;
+    k.keepsAt = 99;
+    o = t2.update(k, cfg, b, 1, false, 0);
+    check(o.want == 100 && o.back == 99 && !o.unheld, "99 for 100: within 1 holds");
+    for (uint64_t ms = 50; ms < 2000; ms += 50) unheld += t2.update(k, cfg, b, 1, false, ms).unheld;
+    check(unheld == 0 && k.sets == 1, "and is not set again");
+    // A set that is tried and does not take: did not hold, with what was wanted and what it has.
+    combat::HealthTrack t3;
+    Stub m;
+    m.keepsAt = 150;
+    o = t3.update(m, cfg, b, 1, false, 0);
+    check(o.unheld && o.want == 100 && o.back == 150, "kept at 150 when set to 100: did not hold (100 wanted, 150 there)");
+    // Our blow on it still counts and is put back to the floor, not to its player's 1.
+    combat::Blame me1;
+    me1.ped = true;
+    combat::HealthTrack t4;
+    Stub n;
+    t4.update(n, cfg, me1, 1, false, 0);
+    n.hurt(30, true);
+    t4.update(n, cfg, me1, 1, false, 100);
+    check(n.hp == 100 && !n.dead(), "a blow of 30 on its floor: put back to 100, not killed");
+    check(t4.update(n, cfg, me1, 1, false, 100 + combat::kHitSumMs).damage == 30, "and sent as ours");
 }
 
 void ramsAndPunches() {
@@ -475,6 +529,7 @@ int main() {
     floor();
     deaths();
     unheldOnce();
+    floorAtOne();
     ramsAndPunches();
     byMeFilter();
     meleeFights();
