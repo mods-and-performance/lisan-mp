@@ -57,12 +57,13 @@ VH_API void keyboardHandlerRegister(KeyboardHandler handler);
 VH_API void keyboardHandlerUnregister(KeyboardHandler handler);
 // Keeps input from the game for this frame: call it every frame you need it
 // (it lapses on its own). The game reads the keyboard through the layer, which
-// is blocked for every key; for pads only the d-pad, A and B are blocked: Xbox
+// is blocked for every key; for pads the d-pad, A and B (VH_BLOCK_PAD_ALL: all of it): Xbox
 // pads read through XInput, and under larp every pad it reads through SDL 3.
 #define VH_BLOCK_KEYBOARD 1
 #define VH_BLOCK_PAD_NAV 2
 #define VH_BLOCK_PAD_ENTER 4
 #define VH_BLOCK_PAD_LR 8  // the d-pad's left and right only
+#define VH_BLOCK_PAD_ALL 16  // every pad button, both sticks and the triggers (a page over the game reads the pad)
 VH_API void blockGameInput(uint32_t what);
 // Every pad ViceHook reads, merged: XInput pads (Xbox pads, and anything
 // DS4Windows or Steam shows as one) and, under a layer that reads controllers

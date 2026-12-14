@@ -280,8 +280,12 @@ vimp.asi starts (`vimp play` tells it where vimp.exe is: `VIMP_NUI_EXE`, or `nui
 it off). `SendNUIMessage`, `SendNuiMessage`, `RegisterNUICallback`, `SetNuiFocus`, `SetNuiFocusKeepInput`,
 `IsNuiFocused` and `IsNuiFocusKeepingInput` work; in the page, `GetParentResourceName()`, `fetch` and
 `XMLHttpRequest` (`$.post`) to `https://<resource>/<callback>`, and `nui://` / `https://cfx-nui-<resource>/`
-addresses. While a page has the focus the game's keys and pad menu buttons are held (unless the resource keeps
-input). The window follows the game's, hides when another program is in front, and needs windowed or borderless
+addresses. While a page has the focus the page window takes the front and keeps it, frees the cursor from the
+game's clip, and puts the page of the resource that gave the focus in front of the others (only it gets the mouse
+and keys); the game's keys and pad are held (unless the resource keeps input). The pad drives the page: the left
+stick moves the cursor, A / cross clicks, B / circle is Escape, the d-pad the arrows, the right stick scrolls; it
+is read by `vimp nui` itself (XInput, and DualSense / DualShock 4 through their HID reports). Each focus change
+writes what both sides saw to the log (`nui: focus ...`). The window follows the game's, hides when another program is in front, and needs windowed or borderless
 fullscreen. Without a page window the old behaviour stays: the calls do nothing and callbacks that look like
 "ready" are called once. Not yet: `RegisterNuiCallbackType` with `__cfx_nui:` events, `SendLoadingScreenMessage`,
 CSS `url(nui://...)`, DUI. Code: `client/nui.cpp`, `cli/src/nui/`; sample: `testdata/nui`.

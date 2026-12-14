@@ -44,7 +44,8 @@ std::vector<Callback> takeCallbacks();
 // The callback's answer (ok false: no such callback, the page gets a 404).
 void reply(uint32_t id, bool ok, const std::string& body);
 
-// Every frame: hold the game's input while a page has the focus; the helper's log lines.
+// Every frame: hold the game's input while a page has the focus, hand the page window the front and free
+// the cursor; the helper's log lines, and a line on each focus change.
 void frame();
 
 // The frame bytes (for tests).
@@ -58,6 +59,7 @@ std::string message(const std::string& res, const std::string& json);
 std::string focus(bool focus, bool cursor);
 std::string reply(uint32_t id, bool ok, const std::string& body);
 std::string quit();
+std::string focusRes(const std::string& res);
 }  // namespace frames
 
 }  // namespace nui

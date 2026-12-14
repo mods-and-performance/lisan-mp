@@ -10,12 +10,20 @@
 //! the pages FiveM's `fetch('https://<resource>/<callback>')`, which come back to the game as Up::Callback.
 //!
 //!   vimp nui --pipe NAME          as started by vimp.asi
-//!   vimp nui --demo DIR [--send JSON]...
+//!   vimp nui --demo DIR [--send JSON]... [--over HWND] [--focus SECS]
 //!                                 a resource folder's ui_page in an ordinary window, with no game:
 //!                                 callbacks are printed and answered with their own body; each --send
-//!                                 is sent to the page once it has loaded
+//!                                 is sent to the page once it has loaded. --over puts it over that
+//!                                 window as over the game; --focus gives it the focus (SetNuiFocus(true,
+//!                                 true)) for that many seconds. The focus lines of the log are printed.
+//!
+//! While a page has the focus the page window takes the front, keeps it (LockSetForegroundWindow) and
+//! frees the cursor; the pad drives the mouse and keys (pad.rs, devices.rs).
 
+pub mod pad;
 pub mod proto;
+#[cfg(windows)]
+mod devices;
 
 #[cfg(windows)]
 pub use imp::cmd_nui;
@@ -184,6 +192,8 @@ mod imp {
     use wry::http::{header::CONTENT_TYPE, Request, Response};
     use wry::{WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
+    use super::devices::{self, Pads};
+    use super::pad::Mapper;
     use super::proto::{read_frames, Down, Up, VERSION};
     use super::{manifest_ui_page, mime, page_msg, page_url, Files, PageMsg};
     use crate::jstr;
@@ -210,8 +220,11 @@ mod imp {
     extern "system" {
         fn IsWindow(h: Hwnd) -> i32;
         fn IsIconic(h: Hwnd) -> i32;
+        fn IsWindowVisible(h: Hwnd) -> i32;
         fn GetForegroundWindow() -> Hwnd;
         fn SetForegroundWindow(h: Hwnd) -> i32;
+        fn BringWindowToTop(h: Hwnd) -> i32;
+        fn LockSetForegroundWindow(code: u32) -> i32;
         fn GetWindowThreadProcessId(h: Hwnd, pid: *mut u32) -> u32;
         fn GetClientRect(h: Hwnd, r: *mut Rect) -> i32;
         fn ClientToScreen(h: Hwnd, p: *mut Point) -> i32;
@@ -219,6 +232,16 @@ mod imp {
         fn GetWindowLongPtrW(h: Hwnd, i: i32) -> isize;
         fn SetWindowLongPtrW(h: Hwnd, i: i32, v: isize) -> isize;
         fn SetLayeredWindowAttributes(h: Hwnd, key: u32, alpha: u8, flags: u32) -> i32;
+        fn GetClassNameW(h: Hwnd, buf: *mut u16, n: i32) -> i32;
+        fn GetClipCursor(r: *mut Rect) -> i32;
+        fn ClipCursor(r: *const Rect) -> i32;
+        fn GetSystemMetrics(i: i32) -> i32;
+        fn WindowFromPoint(p: Point) -> Hwnd;
+        fn GetAncestor(h: Hwnd, flags: u32) -> Hwnd;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLastError() -> u32;
     }
     const GWL_EXSTYLE: i32 = -20;
     const WS_EX_TOPMOST: isize = 0x8;
@@ -236,6 +259,8 @@ mod imp {
     const SWP_SHOWWINDOW: u32 = 0x40;
     const SWP_HIDEWINDOW: u32 = 0x80;
     const LWA_ALPHA: u32 = 0x2;
+    const LSFW_LOCK: u32 = 1;
+    const LSFW_UNLOCK: u32 = 2;
 
     fn pid_of(h: Hwnd) -> u32 {
         let mut pid = 0;
@@ -253,6 +278,30 @@ mod imp {
             }
         }
         Some(Rect { l: p.x, t: p.y, r: p.x + r.r, b: p.y + r.b })
+    }
+
+    /// The whole desktop (every monitor): a cursor clip this big is no clip.
+    fn desktop() -> Rect {
+        unsafe {
+            let (x, y) = (GetSystemMetrics(76), GetSystemMetrics(77)); // SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN
+            Rect { l: x, t: y, r: x + GetSystemMetrics(78), b: y + GetSystemMetrics(79) }
+        }
+    }
+
+    /// The cursor's clip, if something holds it in less than the desktop.
+    fn clip() -> Option<Rect> {
+        let mut r = Rect::default();
+        if unsafe { GetClipCursor(&mut r) } == 0 {
+            return None;
+        }
+        let d = desktop();
+        (r.l > d.l || r.t > d.t || r.r < d.r || r.b < d.b).then_some(r)
+    }
+
+    fn class_of(h: Hwnd) -> String {
+        let mut b = [0u16; 64];
+        let n = unsafe { GetClassNameW(h, b.as_mut_ptr(), 64) };
+        String::from_utf16_lossy(&b[..n.max(0) as usize])
     }
 
     // ---- the window --------------------------------------------------------------------------------
@@ -284,6 +333,15 @@ mod imp {
         }
     }
 
+    /// What one look at the windows found.
+    #[derive(Default)]
+    struct Stepped {
+        /// The game's window is gone.
+        gone: bool,
+        /// The page window just came to the front with the focus: give the page the keys.
+        got_front: bool,
+    }
+
     struct Follow {
         game: Hwnd,
         game_pid: u32,
@@ -295,9 +353,80 @@ mod imp {
         /// The styles we last set (click-through, no-activate).
         styled: Option<(bool, bool)>,
         pages: usize,
+        /// The page window is in front with the focus (as last seen), and has locked the front to itself.
+        front: bool,
+        locked: bool,
+        /// Lines for vimp.log, taken by the event loop.
+        logs: Vec<String>,
+        /// How often, during this focus, the front went back to the game and the cursor was clipped again.
+        lost: u32,
+        reclips: u32,
+        last_take: Instant,
     }
 
     impl Follow {
+        fn new(game: Hwnd, game_pid: u32, me: Hwnd) -> Follow {
+            Follow {
+                game,
+                game_pid,
+                me,
+                shown: false,
+                rect: Rect::default(),
+                focus: false,
+                cursor: false,
+                styled: None,
+                pages: 0,
+                front: false,
+                locked: false,
+                logs: Vec::new(),
+                lost: 0,
+                reclips: 0,
+                last_take: Instant::now(),
+            }
+        }
+
+        /// A window, for the log: ours, the game's, or another program's.
+        fn who(&self, h: Hwnd) -> String {
+            if h == 0 {
+                return "no window".into();
+            }
+            let whose = if h == self.me {
+                "the page window".to_string()
+            } else if h == self.game {
+                "the game's window".to_string()
+            } else if self.game_pid != 0 && pid_of(h) == self.game_pid {
+                "another window of the game".to_string()
+            } else {
+                format!("process {}", pid_of(h))
+            };
+            format!("{h:#x} {} ({whose})", class_of(h))
+        }
+
+        /// Where everything stands, for the log.
+        fn state(&self) -> String {
+            let ex = unsafe { GetWindowLongPtrW(self.me, GWL_EXSTYLE) };
+            let fg = unsafe { GetForegroundWindow() };
+            let cur = super::devices::cursor();
+            let under = unsafe { WindowFromPoint(Point { x: cur.x, y: cur.y }) };
+            let under_top = if under != 0 { unsafe { GetAncestor(under, 2) } } else { 0 }; // GA_ROOT
+            let clip = match clip() {
+                Some(r) => format!("clipped to {},{} {}x{}", r.l, r.t, r.r - r.l, r.b - r.t),
+                None => "not clipped".into(),
+            };
+            format!(
+                "page window {} ({}{}{}{}), in front: {}; cursor at {},{} over {}, {clip}",
+                if unsafe { IsWindowVisible(self.me) } != 0 { "shown" } else { "hidden" },
+                if ex & WS_EX_TOPMOST != 0 { "topmost" } else { "not topmost" },
+                if ex & WS_EX_TRANSPARENT != 0 { ", click-through" } else { "" },
+                if ex & WS_EX_NOACTIVATE != 0 { ", no-activate" } else { "" },
+                if ex & WS_EX_LAYERED != 0 { ", layered" } else { "" },
+                self.who(fg),
+                cur.x,
+                cur.y,
+                self.who(under_top),
+            )
+        }
+
         fn style(&mut self) {
             let pass = !(self.focus && self.cursor);
             let noact = !self.focus;
@@ -318,14 +447,88 @@ mod imp {
             }
         }
 
-        /// Every few frames: over the game, the game's size, shown only while the game (or we) are in front.
-        /// False: the game is gone.
-        fn step(&mut self) -> bool {
+        /// Takes the front: shown on top, activated. The game lets us (it is in front and calls
+        /// AllowSetForegroundWindow, and hands us the front itself too); true when we have it.
+        fn take_front(&mut self) -> bool {
+            self.last_take = Instant::now();
+            unsafe {
+                SetWindowPos(self.me, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                BringWindowToTop(self.me);
+                SetForegroundWindow(self.me);
+                GetForegroundWindow() == self.me
+            }
+        }
+
+        /// While we are in front: no one else takes the front with SetForegroundWindow (the game cannot
+        /// take it back with a click on nothing, or by itself); the player's Alt-Tab still works.
+        fn lock(&mut self, on: bool) {
+            if on == self.locked {
+                return;
+            }
+            let ok = unsafe { LockSetForegroundWindow(if on { LSFW_LOCK } else { LSFW_UNLOCK }) } != 0;
+            self.locked = on && ok;
+            if on && !ok {
+                let e = unsafe { GetLastError() };
+                self.logs.push(format!("nui: focus: could not lock the front ({e})"));
+            }
+        }
+
+        /// SetNuiFocus changed (all resources together).
+        fn set_focus(&mut self, focus: bool, cursor: bool) {
+            let was = self.focus;
+            self.focus = focus;
+            self.cursor = cursor;
             if self.game == 0 {
-                return true;
+                return; // an ordinary window (--demo): nothing to do with the front
+            }
+            if focus == was {
+                self.style();
+                self.logs.push(format!("nui: focus: still {}, cursor {}", if focus { "on" } else { "off" }, if cursor { "on" } else { "off" }));
+                return;
+            }
+            self.logs.push(format!("nui: focus on={focus} cursor={cursor}; before: {}", self.state()));
+            self.style();
+            if focus {
+                self.lost = 0;
+                self.reclips = 0;
+                let got = self.shown && self.take_front();
+                if got {
+                    self.front = true;
+                    self.lock(true);
+                }
+                if cursor {
+                    unsafe { ClipCursor(std::ptr::null()) };
+                }
+                self.logs.push(format!(
+                    "nui: focus on: {}; now: {}",
+                    if !self.shown {
+                        "the page window is hidden (the game is not in front or minimised): it takes the front when it shows"
+                    } else if got {
+                        "the page window took the front"
+                    } else {
+                        "the page window could not take the front yet (it tries again, and the game hands it over)"
+                    },
+                    self.state()
+                ));
+            } else {
+                self.lock(false);
+                self.front = false;
+                if unsafe { GetForegroundWindow() } == self.me {
+                    unsafe { SetForegroundWindow(self.game) };
+                }
+                self.logs.push(format!("nui: focus off: the front back to the game; now: {}", self.state()));
+            }
+        }
+
+        /// Every few frames: over the game, the game's size, shown only while the game (or we) are in front.
+        fn step(&mut self) -> Stepped {
+            let mut out = Stepped::default();
+            if self.game == 0 {
+                return out;
             }
             if unsafe { IsWindow(self.game) } == 0 {
-                return false;
+                out.gone = true;
+                return out;
             }
             self.style();
             let fg = unsafe { GetForegroundWindow() };
@@ -341,20 +544,74 @@ mod imp {
                     self.rect = r;
                     self.shown = true;
                 }
-                // The focus: keys to the page. The game lets us take the front (AllowSetForegroundWindow).
-                if self.focus && fg != self.me {
-                    unsafe { SetForegroundWindow(self.me) };
-                } else if !self.focus && fg == self.me {
+                if self.focus {
+                    self.keep_front(fg, &mut out);
+                } else if fg == self.me {
                     unsafe { SetForegroundWindow(self.game) };
                 }
-            } else if self.shown {
-                if fg == self.me {
-                    unsafe { SetForegroundWindow(self.game) };
+            } else {
+                if self.focus && self.front {
+                    // Another program came in front (Alt-Tab): it may; we take the front again when the game is back.
+                    self.front = false;
+                    self.lock(false);
+                    self.logs.push(format!("nui: focus: another program is in front: {}", self.who(fg)));
                 }
-                unsafe { SetWindowPos(self.me, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW) };
-                self.shown = false;
+                if self.shown {
+                    if fg == self.me {
+                        unsafe { SetForegroundWindow(self.game) };
+                    }
+                    unsafe { SetWindowPos(self.me, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW) };
+                    self.shown = false;
+                }
             }
-            true
+            out
+        }
+
+        /// While a page has the focus: the page window keeps the front and the cursor stays free.
+        fn keep_front(&mut self, fg: Hwnd, out: &mut Stepped) {
+            if fg == self.me {
+                if !self.front {
+                    self.front = true;
+                    out.got_front = true;
+                    self.lock(true);
+                    self.logs.push(format!("nui: focus: the page window is in front: {}", self.state()));
+                }
+                if self.cursor {
+                    if let Some(r) = clip() {
+                        // The game holds the cursor in its window again: let it go.
+                        self.reclips += 1;
+                        if self.reclips <= 3 || self.reclips % 100 == 0 {
+                            self.logs.push(format!(
+                                "nui: focus: the cursor was clipped again, to {},{} {}x{} ({} times): let go",
+                                r.l,
+                                r.t,
+                                r.r - r.l,
+                                r.b - r.t,
+                                self.reclips
+                            ));
+                        }
+                        unsafe { ClipCursor(std::ptr::null()) };
+                    }
+                }
+                return;
+            }
+            // The game (it is in front, or we would be hidden) has the front: take it back.
+            if self.front {
+                self.front = false;
+                self.lock(false);
+                self.lost += 1;
+                if self.lost <= 5 || self.lost % 50 == 0 {
+                    self.logs.push(format!("nui: focus: the front went back to the game ({} times): {}", self.lost, self.state()));
+                }
+            }
+            if self.last_take.elapsed() >= Duration::from_millis(100) && self.take_front() {
+                self.front = true;
+                out.got_front = true;
+                self.lock(true);
+                if self.lost <= 5 {
+                    self.logs.push(format!("nui: focus: the page window took the front back: {}", self.state()));
+                }
+            }
         }
     }
 
@@ -426,6 +683,8 @@ mod imp {
     fn run(args: &mut Vec<String>) -> Result<(), String> {
         let pipe = arg(args, "--pipe");
         let demo = arg(args, "--demo");
+        let over = arg(args, "--over");
+        let focus_for = arg(args, "--focus");
         let mut sends = Vec::new();
         while let Some(s) = arg(args, "--send") {
             sends.push(s);
@@ -473,7 +732,28 @@ mod imp {
                 for s in &sends {
                     early.push(Down::Message { res: res.clone(), json: s.clone() });
                 }
-                (Sink::Demo, None, 0, 0)
+                // --over HWND: over that window as over the game, to see what the focus does to windows.
+                let over = match &over {
+                    None => 0,
+                    Some(h) => {
+                        let h = h.trim();
+                        let v = match h.strip_prefix("0x").or_else(|| h.strip_prefix("0X")) {
+                            Some(x) => isize::from_str_radix(x, 16),
+                            None => h.parse::<isize>(),
+                        };
+                        let v = v.map_err(|_| format!("--over {h}: not a window handle"))?;
+                        if unsafe { IsWindow(v) } == 0 {
+                            return Err(format!("--over {h}: no such window"));
+                        }
+                        v
+                    }
+                };
+                if let Some(secs) = &focus_for {
+                    secs.parse::<f64>().map_err(|_| format!("--focus {secs}: not a number of seconds"))?;
+                    early.push(Down::FocusRes { res: res.clone() });
+                    early.push(Down::Focus { focus: true, cursor: true });
+                }
+                (Sink::Demo, None, over, if over != 0 { pid_of(over) } else { 0 })
             }
             _ => return Err("give --pipe NAME (vimp.asi does) or --demo DIR".into()),
         };
@@ -531,25 +811,31 @@ mod imp {
             let _ = proxy.send_event(Ev::Down(d));
         }
 
-        let mut follow = Follow {
-            game: hwnd,
-            game_pid,
-            me: window.hwnd(),
-            shown: false,
-            rect: Rect::default(),
-            focus: false,
-            cursor: false,
-            styled: None,
-            pages: 0,
-        };
+        if let Some(secs) = focus_for.as_deref().and_then(|s| s.parse::<f64>().ok()) {
+            let p = proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs_f64(secs.max(0.0)));
+                let _ = p.send_event(Ev::Down(Down::Focus { focus: false, cursor: false }));
+            });
+        }
+
+        let me = window.hwnd() as Hwnd;
+        let mut follow = Follow::new(hwnd, game_pid, me);
         if overlay {
             follow.style();
+        } else {
+            // An ordinary window (--demo): the pad drives it whenever it is in front.
+            follow.focus = true;
+            follow.cursor = true;
         }
+        let mut pads: Option<Pads> = None;
+        let mut mapper = Mapper::default();
+        let mut pad_at = Instant::now();
+        let mut pad_put: Option<(i32, i32)> = None; // where the pad last put the cursor (its marker shows)
         let mut root_ready = false;
         let mut waiting_js: Vec<String> = Vec::new();
-        let tick = Duration::from_millis(33);
         let mut next_step = Instant::now();
-        let demo_mode = !overlay && pipe.is_none();
+        let demo_mode = pipe.is_none();
 
         event_loop.run(move |event, _, flow| {
             let mut eval = |js: String, ready: bool| {
@@ -582,13 +868,18 @@ mod imp {
                         eval(format!("__vimpNui.message({},{})", jstr(&res.to_ascii_lowercase()), jstr(&json)), root_ready);
                     }
                     Down::Focus { focus, cursor } => {
-                        follow.focus = focus;
-                        follow.cursor = cursor;
                         if overlay {
-                            follow.style();
+                            follow.set_focus(focus, cursor);
+                        } else {
+                            sink.log(format!("nui: focus on={focus} cursor={cursor} (an ordinary window: the front is left alone)"));
                         }
                         eval(format!("__vimpNui.focus({focus},{cursor})"), root_ready);
+                        if focus && follow.front {
+                            let _ = webview.focus();
+                        }
+                        next_step = Instant::now();
                     }
+                    Down::FocusRes { res } => eval(format!("__vimpNui.focusRes({})", jstr(&res.to_ascii_lowercase())), root_ready),
                     Down::Reply { id, ok, body } => eval(format!("__vimpNui.reply({id},{ok},{})", jstr(&body)), root_ready),
                     Down::Quit => *flow = ControlFlow::Exit,
                 },
@@ -599,6 +890,7 @@ mod imp {
                         for js in waiting_js.drain(..) {
                             let _ = webview.evaluate_script(&js);
                         }
+                        sink.send(Up::Window { hwnd: me as u64 });
                         sink.send(Up::Ready);
                     }
                     Some(PageMsg::Loaded(res)) => sink.log(format!("nui: {res}: page loaded")),
@@ -618,13 +910,57 @@ mod imp {
             }
             if *flow != ControlFlow::Exit {
                 if Instant::now() >= next_step {
-                    next_step = Instant::now() + tick;
-                    if overlay && !follow.step() {
-                        *flow = ControlFlow::Exit;
-                        return;
+                    // A page with the focus is looked after (and the pad read) every frame; else 30 times a second.
+                    next_step = Instant::now() + Duration::from_millis(if follow.focus { 16 } else { 33 });
+                    if overlay {
+                        let st = follow.step();
+                        if st.gone {
+                            *flow = ControlFlow::Exit;
+                            return;
+                        }
+                        if st.got_front {
+                            let _ = webview.focus();
+                        }
+                    }
+                    // The pad, while the page window is in front with the focus.
+                    let in_front = unsafe { GetForegroundWindow() } == me;
+                    let area = if overlay { Some(follow.rect) } else { client_rect(me) };
+                    if follow.focus && in_front && area.is_some() {
+                        let area = area.unwrap();
+                        let pads = pads.get_or_insert_with(Pads::new);
+                        let pad = pads.poll(&mut follow.logs).unwrap_or_default();
+                        let dt = pad_at.elapsed().as_secs_f64();
+                        let acts = mapper.step(&pad, dt, (area.b - area.t) as f64);
+                        let moved = devices::apply(&acts, (area.l, area.t, area.r, area.b), !follow.cursor);
+                        let scale = window.scale_factor().max(0.5);
+                        if let Some(p) = moved {
+                            pad_put = Some((p.x, p.y));
+                            let (x, y) = ((p.x - area.l) as f64 / scale, (p.y - area.t) as f64 / scale);
+                            let _ = webview.evaluate_script(&format!("__vimpNui.padCursor({x:.1},{y:.1})"));
+                        } else if let Some((x, y)) = pad_put {
+                            let c = devices::cursor();
+                            if (c.x, c.y) != (x, y) {
+                                // The mouse moved it: the marker goes, the mouse's own cursor is enough.
+                                pad_put = None;
+                                let _ = webview.evaluate_script("__vimpNui.padCursor(null)");
+                            }
+                        }
+                    } else {
+                        let ups = mapper.release();
+                        if in_front && !ups.is_empty() {
+                            let a = area.unwrap_or_default();
+                            devices::apply(&ups, (a.l, a.t, a.r, a.b), !follow.cursor);
+                        }
+                        if pad_put.take().is_some() {
+                            let _ = webview.evaluate_script("__vimpNui.padCursor(null)");
+                        }
+                    }
+                    pad_at = Instant::now();
+                    for line in follow.logs.drain(..) {
+                        sink.log(line);
                     }
                 }
-                *flow = if overlay { ControlFlow::WaitUntil(next_step) } else { ControlFlow::Wait };
+                *flow = if overlay || follow.focus { ControlFlow::WaitUntil(next_step) } else { ControlFlow::Wait };
             }
         });
     }

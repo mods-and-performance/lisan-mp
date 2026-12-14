@@ -6,13 +6,34 @@
 <meta charset="utf-8">
 <style>
   html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
-  iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; color-scheme: normal; }
+  iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; color-scheme: normal; z-index: 1; }
+  /* While a page has the focus, it is in front and only it gets the mouse (the frames are all full size, so
+     the page started last would otherwise catch every click with its empty, transparent part). */
+  body.focused iframe { pointer-events: none; }
+  body.focused iframe.focus { pointer-events: auto; z-index: 2; }
+  /* The pad's cursor: drawn where the pad put the mouse (a game may hide the real one). */
+  #pad { position: fixed; z-index: 3; left: 0; top: 0; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%;
+         border: 2px solid #fff; background: rgba(255,255,255,.25); box-shadow: 0 0 0 1px rgba(0,0,0,.6), 0 1px 4px rgba(0,0,0,.5);
+         pointer-events: none; display: none; }
 </style>
 </head>
 <body>
+<div id="pad"></div>
 <script>
 (() => {
   const frames = new Map();   // resource -> { el, loaded, queue }
+  let focusRes = null, focused = false;
+  const padEl = document.getElementById('pad');
+  // The page that has the focus gets the mouse and the keys.
+  function applyFocus() {
+    document.body.classList.toggle('focused', focused);
+    let f = frames.get(focusRes);
+    if (!f) for (const g of frames.values()) f = g;  // none said: the page started last
+    for (const g of frames.values()) g.el.classList.toggle('focus', g === f);
+    if (focused && f) {
+      try { f.el.focus(); f.el.contentWindow.focus(); } catch (e) {}
+    }
+  }
   const pending = new Map();  // our id -> { win, cid }
   let nextId = 1;
   const send = s => window.ipc.postMessage(s);
@@ -23,6 +44,7 @@
     if (!f) return;
     f.el.remove();
     frames.delete(res);
+    applyFocus();
   }
 
   window.__vimpNui = {
@@ -40,6 +62,7 @@
       el.src = url;
       frames.set(res, f);
       document.body.appendChild(el);
+      applyFocus();
     },
     drop,
     // SendNUIMessage: what the game sent, as JSON text (a bad one is dropped, not run).
@@ -58,6 +81,20 @@
     },
     focus(on, cursor) {
       document.documentElement.style.cursor = on && !cursor ? 'none' : '';
+      focused = on;
+      if (!on) padEl.style.display = 'none';
+      applyFocus();
+    },
+    // The resource that gave the focus last.
+    focusRes(res) {
+      focusRes = res;
+      applyFocus();
+    },
+    // Where the pad put the cursor (CSS pixels), or null: the mouse moved it, no marker.
+    padCursor(x, y) {
+      if (x === null || !focused) { padEl.style.display = 'none'; return; }
+      padEl.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+      padEl.style.display = 'block';
     },
   };
 
