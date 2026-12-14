@@ -1,0 +1,8 @@
+# Example staged heists. Copy beside heist.txt. Format: docs/HEIST.md, "plans.txt".
+plan test
+crew 1
+stage prep_car model=any time=900
+stage hit at=-461.5,1188.3,3.1 radius=40 time=600
+stage getaway at=-300,1188,3 radius=25 hold=10 time=900
+stage payout bonus=2000
+end
