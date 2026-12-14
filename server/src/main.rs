@@ -448,6 +448,11 @@ fn main() {
                 handle_out(r, &mut core);
             }
             core.step(ms());
+            if let Some(r) = rt.as_mut() {
+                for ev in core.take_heist_script_events() {
+                    r.heist_robbery_started(&ev);
+                }
+            }
             economy.tick(&mut core, rt.as_ref());
             if std::mem::take(&mut core.heist.dirty) {
                 // Beside it first, then over it: a server stopped in the middle keeps the old one.

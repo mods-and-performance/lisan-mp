@@ -787,6 +787,12 @@ impl Runtime {
         Self::dispatch(&self.host, &self.vms, name, args, Some(from), true, None);
     }
 
+    /// Store robbery began: every resource may listen on the server.
+    pub fn heist_robbery_started(&mut self, ev: &crate::heist::RobberyStarted) {
+        let args = heist_robbery_args(ev);
+        Self::dispatch(&self.host, &self.vms, "lisan:heist:robberyStarted", &args, None, false, None);
+    }
+
     /// FiveM's weaponDamageEvent: `source` the shooter, `(sender, data)` with data.hitGlobalId(s) the target,
     /// weaponType and weaponDamage. True when a handler called CancelEvent: the hit is not delivered.
     pub fn weapon_damage(&mut self, from: u16, target: u16, damage: u16, weapon: u64) -> bool {
@@ -880,6 +886,40 @@ fn weapon_damage_args(from: u16, target: u16, damage: u16, weapon: u64) -> Vec<u
     v.extend_from_slice(&(weapon as u32).to_be_bytes());
     key(&mut v, "weaponDamage");
     u16v(&mut v, damage);
+    v
+}
+
+fn heist_robbery_args(ev: &crate::heist::RobberyStarted) -> Vec<u8> {
+    fn f32v(v: &mut Vec<u8>, n: f32) {
+        v.push(0xca);
+        v.extend_from_slice(&n.to_be_bytes());
+    }
+    fn u32v(v: &mut Vec<u8>, n: u32) {
+        v.push(0xce);
+        v.extend_from_slice(&n.to_be_bytes());
+    }
+    fn u16v(v: &mut Vec<u8>, n: u16) {
+        v.push(0xcd);
+        v.extend_from_slice(&n.to_be_bytes());
+    }
+    fn strv(v: &mut Vec<u8>, s: &str) {
+        let b = s.as_bytes();
+        if b.len() < 32 {
+            v.push(0xa0 | b.len() as u8);
+        } else {
+            v.push(0xda);
+            v.extend_from_slice(&(b.len() as u16).to_be_bytes());
+        }
+        v.extend_from_slice(b);
+    }
+    let mut v = vec![0x97];
+    strv(&mut v, &ev.store);
+    f32v(&mut v, ev.at[0]);
+    f32v(&mut v, ev.at[1]);
+    f32v(&mut v, ev.at[2]);
+    u16v(&mut v, ev.suspect_id);
+    strv(&mut v, &ev.suspect_name);
+    u32v(&mut v, ev.bucket);
     v
 }
 
@@ -1488,5 +1528,108 @@ mod tests {
     fn joaat_matches_the_game() {
         assert_eq!(joaat("adder"), 0xB779A091);
         assert_eq!(joaat("ADDER"), 0xB779A091);
+    }
+
+    fn load_builtin(name: &str) -> crate::resources::Resource {
+        use crate::resources::{parse_manifest, Resource};
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("builtin/{name}"));
+        Resource {
+            name: name.into(),
+            dir: dir.clone(),
+            manifest: parse_manifest(&std::fs::read_to_string(dir.join("fxmanifest.lua")).unwrap()),
+        }
+    }
+
+    fn drain_sql(rt: &mut Runtime, core: &mut crate::Core, economy: &mut crate::economy::Economy) {
+        let start = Instant::now();
+        while start.elapsed().as_secs() < 3 {
+            economy.tick(core, Some(rt));
+            rt.tick();
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn jobs_validate_setjob_and_paycheck_request_ids() {
+        let mut rt = Runtime::new(std::collections::HashMap::new());
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("");
+        let mut economy =
+            crate::economy::Economy::start(crate::db::Db::open(":memory:".into(), 16).unwrap(), &mut core).unwrap();
+        rt.start(&load_builtin("oxmysql")).unwrap();
+        rt.start(&load_builtin("lisan-jobs")).unwrap();
+        drain_sql(&mut rt, &mut core, &mut economy);
+        let lua = rt.test_lua("lisan-jobs").unwrap();
+        lua.load(
+            r#"
+            local ok, err = ValidateSetJob('police', 1)
+            print('valid|' .. tostring(ok) .. '|' .. tostring(err))
+            ok, err = ValidateSetJob('nope', 0)
+            print('badjob|' .. tostring(ok) .. '|' .. tostring(err))
+            local a = BuildPaycheckRequestId('abc123', 7)
+            local b = BuildPaycheckRequestId('abc123', 7)
+            print('payid|' .. a .. '|' .. (a == b and 'same' or 'diff'))
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let mut lines = Vec::new();
+        let start = Instant::now();
+        while lines.len() < 3 && start.elapsed().as_secs() < 3 {
+            economy.tick(&mut core, Some(&rt));
+            rt.tick();
+            lines.extend(prints(&mut rt));
+            std::thread::yield_now();
+        }
+        assert!(lines.iter().any(|l| l.contains("valid|true|nil")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("badjob|false|unknown job")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("payid|jobs:pay:abc123:7|same")), "{lines:#?}");
+        economy.shutdown();
+    }
+
+    #[test]
+    fn mdt_access_requires_on_duty_police() {
+        let mut rt = Runtime::new(std::collections::HashMap::new());
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("");
+        let mut economy =
+            crate::economy::Economy::start(crate::db::Db::open(":memory:".into(), 16).unwrap(), &mut core).unwrap();
+        rt.start(&load_builtin("oxmysql")).unwrap();
+        rt.start(&load_builtin("lisan-jobs")).unwrap();
+        rt.start(&load_builtin("lisan-mdt")).unwrap();
+        rt.player_joined(1, "Cop", "", Some("cop1"));
+        rt.player_joined(2, "Civ", "", Some("civ1"));
+        drain_sql(&mut rt, &mut core, &mut economy);
+        let jobs = rt.test_lua("lisan-jobs").unwrap();
+        jobs.load(
+            r#"
+            SetJob(1, 'police', 1)
+            SetJob(2, 'taxi', 0)
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let mdt = rt.test_lua("lisan-mdt").unwrap();
+        mdt.load(
+            r#"
+            local ok, err = ValidateMdtAccess(2)
+            print('civ|' .. tostring(ok) .. '|' .. tostring(err))
+            ok, err = ValidateMdtAccess(1)
+            print('cop_off|' .. tostring(ok) .. '|' .. tostring(err))
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let mut lines = Vec::new();
+        let start = Instant::now();
+        while lines.len() < 2 && start.elapsed().as_secs() < 4 {
+            economy.tick(&mut core, Some(&rt));
+            rt.tick();
+            lines.extend(prints(&mut rt));
+            std::thread::yield_now();
+        }
+        assert!(lines.iter().any(|l| l.contains("civ|false|not police")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("cop_off|false|off duty")), "{lines:#?}");
+        economy.shutdown();
     }
 }
