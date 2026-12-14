@@ -6603,10 +6603,17 @@ void tickBody() {
     if (me.valid() && now - lastDiag >= 5000) {
         lastDiag = now;
         Vector3 mp = ENTITY::GET_ENTITY_COORDS(me, FALSE);
-        Vector3 cam = CAM::GET_FINAL_RENDERED_CAM_COORD();
-        logf("diag: me %.1f %.1f %.1f visible %d onscreen %d alpha %d | cam %.1f %.1f %.1f", mp.x, mp.y, mp.z,
-             (int)ENTITY::IS_ENTITY_VISIBLE(me), (int)ENTITY::IS_ENTITY_ON_SCREEN(me), ENTITY::GET_ENTITY_ALPHA(me),
-             cam.x, cam.y, cam.z);
+        Vector3 cam, rot;
+        float fov;
+        camNow(cam, rot, fov);
+        // The camera's angles and field of view too: with our head's place on screen they check the tags' projection.
+        float msx = -1, msy = -1;
+        Vector3 mhead = mp;
+        mhead.z += g_cfg.tagHeight;
+        worldToScreen(mhead, msx, msy);
+        logf("diag: me %.1f %.1f %.1f visible %d onscreen %d alpha %d | cam %.1f %.1f %.1f rot %.2f %.2f %.2f fov %.1f | our tag point at %.2f %.2f",
+             mp.x, mp.y, mp.z, (int)ENTITY::IS_ENTITY_VISIBLE(me), (int)ENTITY::IS_ENTITY_ON_SCREEN(me), ENTITY::GET_ENTITY_ALPHA(me),
+             cam.x, cam.y, cam.z, rot.x, rot.y, rot.z, fov, msx, msy);
         for (auto& [id, rm] : g_remotes) {
             if (!rm.spawned || rm.crowd) continue;
             Vector3 pp = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
