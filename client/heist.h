@@ -779,6 +779,7 @@ void step(Ped me, uint64_t now) {
         if (g_view.flags & VF_OFFER) right = ACT_HELP, left = ACT_COP;
     }
     if (ui::g_menuOpen || ui::g_typing) right = left = 0;
+    if (csync::g_revivePrompt) right = 0;
     if (right || left) blockGameInput(VH_BLOCK_PAD_LR);
     hold(g_right, right, now);
     hold(g_left, left, now);

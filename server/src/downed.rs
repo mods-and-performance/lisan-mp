@@ -211,7 +211,9 @@ impl Core {
         let (Some(a), Some(b)) = (self.player_pos(id), self.player_pos(target)) else {
             return false;
         };
-        (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>() <= 9.0
+        let holding = self.downed.holds.get(&id).is_some_and(|h| h.0 == target && self.now.saturating_sub(h.2) <= 750);
+        let radius: f32 = if holding { 3.5 } else { 3.0 };
+        (a[2] - b[2]).abs() <= 2.0 && (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) <= radius.powi(2)
     }
     pub(super) fn down_request(&mut self, id: u16, data: &[u8]) {
         if data.is_empty() {
@@ -223,8 +225,9 @@ impl Core {
         }
         let Ok(bytes) = data.try_into() else { return };
         let target = u16::from_le_bytes(bytes);
+        let allowed = self.downed.clients.contains(&id) && self.can_help(id, target);
         let old = self.downed.holds.remove(&id);
-        if !self.downed.clients.contains(&id) || !self.can_help(id, target) {
+        if !allowed {
             return;
         }
         let start = old
@@ -326,13 +329,23 @@ mod tests {
         assert!(c.players[&2].dead);
     }
     #[test]
+    fn revive_allows_height_and_small_steps_only_during_hold() {
+        let mut c = down();
+        for (t, x, z, ok) in [(0, 3.2, 1., false), (0, 3., 2.1, false), (0, 3., 1., true), (500, 3.3, 1., true), (1300, 3.3, 1., false)] {
+            c.now = t;
+            c.entities.get_mut(&1).unwrap().pose.as_mut().unwrap().1.pos = [x, 0., z];
+            c.down_request(1, &2u16.to_le_bytes());
+            assert_eq!(c.downed.holds.contains_key(&1), ok);
+        }
+    }
+    #[test]
     fn revive_needs_continuous_nearby_hold() {
         let mut c = down();
         for t in [0, 500, 1000, 1500, 2000, 2500] {
             c.now = t;
             c.down_request(1, &2u16.to_le_bytes());
         }
-        c.entities.get_mut(&1).unwrap().pose.as_mut().unwrap().1.pos[0] = 3.1;
+        c.entities.get_mut(&1).unwrap().pose.as_mut().unwrap().1.pos[0] = 3.6;
         c.down_step();
         c.entities.get_mut(&1).unwrap().pose.as_mut().unwrap().1.pos[0] = 3.0;
         for t in (3000..=6000).step_by(500) {

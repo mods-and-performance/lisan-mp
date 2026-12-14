@@ -3565,7 +3565,6 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.floating) o.place = o.setVel = false;  // already at the real pose, never slide toward the extrapolation
     if (rm.aimOrder.on && o.err < 1.0f) o.place = o.heading = false;  // aiming: its order keeps it there, a nudge would fight it
     if (o.place) {
-        bool full = o.err > fk.teleportM || g_cfg.move == follow::SET;
         bool fromFar = o.err > fk.teleportM;
         if (fromFar && g_cfg.placeClear) {
             // place_clear: like the jump, no walk order under a placing from far (the crash's suspect)
@@ -3574,7 +3573,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             bb(id, "clear-before-place");
         }
         bb(id, fromFar ? "place-far" : "place", o.placePos, o.err);
-        ENTITY::SET_ENTITY_COORDS(rm.ped, vec(o.placePos[0], o.placePos[1], o.placePos[2]), FALSE, FALSE, FALSE, full, -1.0f);
+        // Follow supplies absolute ped coordinates, including the current Z for lateral
+        // nudges. Adding the model radius on every frame stacks vertical offsets.
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(o.placePos[0], o.placePos[1], o.placePos[2]), FALSE, FALSE, FALSE, -1.0f);
         if (o.err > fk.teleportM) {
             if (id == kMirrorId || g_cfg.observe) { ++g_mstats.placed; ++g_mtotal.placed; }
             logf("player %u (%s): %.1f m off, placed", id, rm.name.c_str(), o.err);
@@ -3970,6 +3971,7 @@ void rideStep(Ped me) {
     ui::notice("/ride", "no free seat in that car", kit::kDanger);
 }
 
+namespace csync { bool g_revivePrompt = false; }
 #include "heist.h"
 
 // No jacking a friend: getting into the driver's seat of a car another player drives (the game would pull them out,
@@ -6451,6 +6453,7 @@ void tickBody() {
     rideStep(me);
     noJackStep(me, nowMs());
     mapFriendsStep(now);
+    csync::downFrame(me, now);
     heist::step(me, now);
     { perfspan::Span span(perfspan::g_people); people::step(me, now); }
     police::step(me, now);

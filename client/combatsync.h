@@ -436,7 +436,6 @@ void step(Ped me, uint64_t now) {
         g_helloSent = true;
         logf("pvp: turned on in the menu: told the server");
     }
-    downFrame(me, now);
     copyHitGuard(me, now);
     if (me.valid()) {
         int want = g_hurt.due(ENTITY::GET_ENTITY_HEALTH(me), ENTITY::IS_ENTITY_DEAD(me) != 0, now);
@@ -539,6 +538,8 @@ void step(Ped me, uint64_t now) {
 }
 
 bool holdDead(uint16_t id, Remote& rm) {
+    // Neither seat handling nor follow/aim tasks may move a knocked-out copy.
+    if (g_down.count(id)) return true;
     return g_cfg.deathSync && id != kMirrorId && !rm.crowd && rm.kind == ENTITY_PLAYER && rm.spawned && rm.haveHealth && rm.dead &&
            ENTITY::IS_ENTITY_DEAD(rm.ped);
 }
