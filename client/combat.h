@@ -204,6 +204,7 @@ struct CopyView {
 };
 
 struct Config {
+    int mirrorTarget(int owner) const { return death && floor > owner ? floor : owner; }
     bool report = true;   // damage we do to a copy is sent (damage_sync and the server takes hits)
     bool mirror = true;   // a copy's health follows its player's
     bool death = false;   // death_sync: dead there, killed here; dead here while its player lives, remade
@@ -310,7 +311,7 @@ struct HealthTrack {
         }
         // Its player's health (alive only), set when it changes and again while this one differs; with death_sync, at
         // least copy_health_floor.
-        int want = cfg.death && cfg.floor > ownerHealth ? cfg.floor : ownerHealth;
+        int want = cfg.mirrorTarget(ownerHealth);
         if (cfg.mirror && ownerHealth > 0 && !ownerDead && haveHere && here != want &&
             (!haveApplied || applied != want || now >= retryAt) && !g.dead()) {
             haveApplied = true;

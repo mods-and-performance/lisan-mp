@@ -46,7 +46,11 @@ struct Track {
     int tamed = -1;  // -1 not yet, 0 invincible, 1 damageable, 2 made mortal for owner's death
     Ped killedPed;
     bool wasInVeh = false;
-    int maxSet = 0;  // the top health given to this copy (copy_max_health)
+    int maxSet = 0;  // verified on a subsequent frame
+    int pendingMax = 0;
+    uint64_t retryMaxAt = 0;
+    uint32_t maxAttempts = 0;
+    bool maxReverted = false;
 };
 std::map<uint16_t, Track> g_tracks;
 
@@ -128,10 +132,48 @@ uint32_t normWeapon(uint64_t w) {
     return lo == 0xA2719263u ? kUnarmed : lo;
 }
 
-void raiseMaxHealth(Ped p, int h) {
-    __try {
-        if (PED::GET_PED_MAX_HEALTH(p) < h) PED::SET_PED_MAX_HEALTH(p, h);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+struct HealthReadback {
+    int ped = -1, entity = -1, health = -1;
+    bool holds(int target) const { return ped >= target && entity >= target; }
+};
+
+HealthReadback readCopyHealth(Ped p) {
+    HealthReadback r;
+    __try { r.ped = PED::GET_PED_MAX_HEALTH(p); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { r.entity = ENTITY::GET_ENTITY_MAX_HEALTH(p, FALSE); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { r.health = ENTITY::GET_ENTITY_HEALTH(p); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return r;
+}
+
+void raiseMaxHealth(Track& t, uint16_t id, int target, uint64_t now) {
+    auto sample = [&](const char* phase, int want) {
+        auto r = readCopyHealth(t.ped);
+        if (often(t.maxAttempts))
+            logf("combat: player %u max attempt %u %s target=%d pedMax=%d entityMax=%d health=%d",
+                 id, t.maxAttempts, phase, want, r.ped, r.entity, r.health);
+        return r;
+    };
+    if (t.pendingMax) {
+        auto next = sample("next frame", t.pendingMax);
+        t.maxReverted = !next.holds(t.pendingMax);
+        t.maxSet = t.maxReverted ? 0 : t.pendingMax;
+        t.pendingMax = 0;
+    }
+    if (target <= t.maxSet || now < t.retryMaxAt) return;
+    t.retryMaxAt = now + 500;
+    t.pendingMax = target;
+    ++t.maxAttempts;
+    auto before = sample("before", target);
+    if (!before.holds(target)) {
+        if (before.ped < target) {
+            __try { PED::SET_PED_MAX_HEALTH(t.ped, target); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+        auto after = sample("after PED", target);
+        // A PED write can also appear to work and revert one frame later.
+        if (!after.holds(target) || t.maxReverted) {
+            __try { ENTITY::SET_ENTITY_MAX_HEALTH(t.ped, std::max(target, after.entity)); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+            sample("after ENTITY", target);
+        }
     }
 }
 
@@ -438,11 +480,9 @@ void step(Ped me, uint64_t now) {
             if (g_cfg.copyTarget) tame(id, rm);
             else ENTITY::SET_ENTITY_INVINCIBLE(rm.ped, TRUE);
         }
-        // A made person's top health is its model's (150 for most): 164 or more from its player was cut back every
-        // time ("did not hold"). Its top is raised to its player's.
-        if (g_cfg.copyMaxHealth && rm.haveHealth && rm.health > 0 && t.maxSet < rm.health) {
-            raiseMaxHealth(rm.ped, rm.health);
-            t.maxSet = rm.health;
+        if (g_cfg.copyMaxHealth) {
+            int target = rm.haveHealth && !ownerDead && rm.health > 0 ? cfg.mirrorTarget(rm.health) : 0;
+            raiseMaxHealth(t, id, target, now);
         }
         GameCopy g;
         g.ped = rm.ped;
