@@ -22,6 +22,9 @@ pub const KIND_STOP: u8 = 5;
 pub const KIND_STATE: u8 = 6;
 /// Server to client: a replicated convar. string name, string value.
 pub const KIND_CONVAR: u8 = 7;
+/// Server to client, before a resource's START: its `ui_page` (NUI), one of the files sent. string resource,
+/// string path. A client that shows pages puts it over the game (client/nui.cpp); an older one ignores it.
+pub const KIND_NUI_PAGE: u8 = 12;
 /// Text chat. Client to server: the line (UTF-8). Server to client: u16 sender's player id (0: the
 /// server itself), string name, string line (see `chat`).
 pub const KIND_CHAT: u8 = 8;
@@ -166,6 +169,18 @@ pub fn read_convar(mut b: &[u8]) -> Option<(String, String)> {
     Some((take_str(&mut b)?.to_string(), take_str(&mut b)?.to_string()))
 }
 
+pub fn nui_page(resource: &str, path: &str) -> Vec<u8> {
+    let mut v = Vec::new();
+    put_str(&mut v, resource);
+    put_str(&mut v, path);
+    v
+}
+
+pub fn read_nui_page(mut b: &[u8]) -> Option<(String, String)> {
+    let r = (take_str(&mut b)?.to_string(), take_str(&mut b)?.to_string());
+    b.is_empty().then_some(r)
+}
+
 pub fn start(resource: &str, scripts: &[String]) -> Vec<u8> {
     let mut v = Vec::new();
     put_str(&mut v, resource);
@@ -284,6 +299,13 @@ pub fn read_hurt(b: &[u8]) -> Option<(u16, u16, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nui_page_round_trip() {
+        let b = nui_page("hud", "html/index.html");
+        assert_eq!(read_nui_page(&b), Some(("hud".into(), "html/index.html".into())));
+        assert_eq!(read_nui_page(&b[..b.len() - 1]), None);
+    }
 
     #[test]
     fn hit_and_hurt_round_trip() {

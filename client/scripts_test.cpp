@@ -46,6 +46,7 @@ VH_API uint64_t* nativeCall() {
     return g_cells;
 }
 VH_API BOOL nativeExists(uint64_t) { return TRUE; }
+VH_API void blockGameInput(uint32_t) {}  // nui.cpp holds the game's keys while a page has the focus
 
 namespace {
 

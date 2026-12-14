@@ -196,6 +196,8 @@ pub struct ClientResource {
     pub name: String,
     pub files: Vec<ClientFile>,
     pub scripts: Vec<String>,
+    /// The resource's `ui_page` (one of `files`), shown over the game by clients that can.
+    pub ui_page: Option<String>,
 }
 
 struct Entity {
@@ -290,6 +292,11 @@ impl Core {
         for cr in &self.client_resources {
             for (r, path, bytes) in &cr.files {
                 for it in blob::split(blob::KIND_FILE, &blob::file(r, path, bytes)) {
+                    p.tx.push(it);
+                }
+            }
+            if let Some(page) = &cr.ui_page {
+                for it in blob::split(blob::KIND_NUI_PAGE, &blob::nui_page(&cr.name, page)) {
                     p.tx.push(it);
                 }
             }

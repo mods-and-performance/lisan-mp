@@ -9,6 +9,7 @@
 #endif
 #include <windows.h>
 
+#include "nui.h"
 #include "scripts.h"
 #include "voice.h"
 
@@ -35,7 +36,8 @@ namespace scripts {
 namespace {
 
 // proto/src/blob.rs
-enum : uint8_t { KIND_HELLO_SCRIPTS = 1, KIND_EVENT = 2, KIND_FILE = 3, KIND_START = 4, KIND_STOP = 5, KIND_STATE = 6, KIND_CONVAR = 7 };
+enum : uint8_t { KIND_HELLO_SCRIPTS = 1, KIND_EVENT = 2, KIND_FILE = 3, KIND_START = 4, KIND_STOP = 5, KIND_STATE = 6, KIND_CONVAR = 7,
+                 KIND_NUI_PAGE = 12 };
 constexpr int kFromServer = 65535;  // `source` of an event from the server, as in FiveM
 
 struct NativeDef {
@@ -61,6 +63,8 @@ std::string g_dataDir;
 std::vector<std::unique_ptr<Vm>> g_vms;
 // Files that came for each resource, until (and after) it starts: resource -> path -> bytes.
 std::map<std::string, std::map<std::string, std::string>> g_files;
+// Each resource's ui_page (KIND_NUI_PAGE, before its START): resource -> path.
+std::map<std::string, std::string> g_uiPages;
 std::map<std::string, std::string> g_convars;
 // bag -> key -> packed value
 std::map<std::string, std::map<std::string, std::string>> g_states;
@@ -1262,6 +1266,32 @@ int h_raw_keymap(lua_State* L) {
     return 0;
 }
 
+// NUI (nui.h): the resource's page, shown over the game by `vimp nui`.
+bool nuiLive(Vm* vm) { return nui::enabled() && g_uiPages.count(vm->name); }
+int h_nui_live(lua_State* L) { lua_pushboolean(L, nuiLive(vmOf(L))); return 1; }
+int h_nui_send(lua_State* L) {
+    size_t n = 0;
+    const char* s = luaL_checklstring(L, 1, &n);
+    if (nuiLive(vmOf(L))) nui::send(vmOf(L)->name, std::string(s, n));
+    return 0;
+}
+int h_nui_focus(lua_State* L) {
+    nui::setFocus(vmOf(L)->name, lua_toboolean(L, 1) != 0, lua_toboolean(L, 2) != 0);
+    return 0;
+}
+int h_nui_keep_input(lua_State* L) {
+    nui::setKeepInput(vmOf(L)->name, lua_toboolean(L, 1) != 0);
+    return 0;
+}
+int h_nui_focused(lua_State* L) { lua_pushboolean(L, nui::focused()); return 1; }
+int h_nui_keeping_input(lua_State* L) { lua_pushboolean(L, nui::focused() && nui::keepingInput()); return 1; }
+int h_nui_reply(lua_State* L) {
+    size_t n = 0;
+    const char* s = luaL_optlstring(L, 3, "", &n);
+    nui::reply(static_cast<uint32_t>(luaL_checkinteger(L, 1)), lua_toboolean(L, 2) != 0, std::string(s, n));
+    return 0;
+}
+
 int h_kvp_get(lua_State* L) {
     Vm* vm = vmOf(L);
     auto f = vm->kvp.find(luaL_checkstring(L, 1));
@@ -1353,6 +1383,8 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking},
         {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
         {"cancel_event", h_cancel_event}, {"was_canceled", h_was_canceled},
+        {"nui_live", h_nui_live}, {"nui_send", h_nui_send}, {"nui_focus", h_nui_focus}, {"nui_keep_input", h_nui_keep_input},
+        {"nui_focused", h_nui_focused}, {"nui_keeping_input", h_nui_keeping_input}, {"nui_reply", h_nui_reply},
     };
     lua_newtable(L);
     for (auto& f : fns) {
@@ -1392,6 +1424,12 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     kvpLoad(raw);
     g_vms.push_back(std::move(vm));
     const auto& files = g_files[name];
+    // The page first, so what the scripts send it at once comes after it.
+    auto page = g_uiPages.find(name);
+    if (page != g_uiPages.end() && nui::enabled()) {
+        if (files.count(page->second)) nui::addPage(name, page->second, files);
+        else reportError(name, "ui_page " + page->second + ": not received");
+    }
     for (const auto& path : scriptsList) {
         auto f = files.find(path);
         if (f == files.end()) {
@@ -1433,6 +1471,7 @@ void stopResource(const std::string& name) {
     it = std::find_if(g_vms.begin(), g_vms.end(), [&](auto& v) { return v->name == name; });
     if (it == g_vms.end()) return;
     if ((*it)->kvpDirty) kvpSave(it->get());
+    nui::dropPage(name);
     lua_close((*it)->L);
     g_vms.erase(it);
     for (auto c = g_commands.begin(); c != g_commands.end();) c = c->second == name ? g_commands.erase(c) : std::next(c);
@@ -1451,6 +1490,7 @@ bool gameFocused() {
 void init(const Env& env, const std::string& dataDir) {
     g_env = env;
     g_dataDir = dataDir;
+    nui::init(env.log, dataDir);
 }
 
 void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
@@ -1468,6 +1508,11 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
         if (!takeStr(p, n, res)) break;
         while (n && takeStr(p, n, s)) list.push_back(s);
         if (!startResource(res, list)) logLine("scripts: could not start " + res);
+        break;
+    }
+    case KIND_NUI_PAGE: {
+        std::string res, path;
+        if (takeStr(p, n, res) && takeStr(p, n, path)) g_uiPages[res] = path;
         break;
     }
     case KIND_STOP: {  // a string, as KIND_START's (proto/src/blob.rs)
@@ -1504,7 +1549,31 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
     }
 }
 
+// The pages' fetch('https://<res>/<name>'): to the resource's RegisterNUICallback (prelude.lua), which
+// answers through nui_reply. A resource without that callback: the page gets a 404.
+static void nuiCallbacks() {
+    for (auto& c : nui::takeCallbacks()) {
+        Vm* vm = findVm(c.res);
+        if (!vm)
+            for (auto& v : g_vms)
+                if (_stricmp(v->name.c_str(), c.res.c_str()) == 0) vm = v.get();
+        bool taken = false;
+        if (vm && callIn(vm, "__vimp_nui_cb", [&](lua_State* L) {
+                lua_pushinteger(L, c.id);
+                lua_pushlstring(L, c.name.data(), c.name.size());
+                lua_pushlstring(L, c.body.data(), c.body.size());
+                return 3;
+            }, 1)) {
+            taken = lua_toboolean(vm->L, -1) != 0;
+            lua_pop(vm->L, 1);
+        }
+        if (!taken) nui::reply(c.id, false, "");
+    }
+}
+
 void tick() {
+    nui::frame();
+    nuiCallbacks();
     if (g_vms.empty()) return;
     bool focused = gameFocused();
     for (size_t i = 0; i < g_keys.size(); ++i) {
@@ -1538,7 +1607,9 @@ void tick() {
 
 void reset() {
     while (!g_vms.empty()) stopResource(g_vms.back()->name);
+    nui::dropAll();
     g_files.clear();
+    g_uiPages.clear();
     g_convars.clear();
     g_states.clear();
     // Script handles of the last session: the entities are another session's (and the list only grew).

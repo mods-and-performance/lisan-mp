@@ -491,7 +491,7 @@ fn weapon_shots_and_health() {
     }
 }
 
-/// Resources: a client that runs scripts gets every client file and then the start, in order, over
+/// Resources: a client that runs scripts gets every client file, the ui_page, then the start, in order, over
 /// a lossy network; events go both ways; a client that does not run scripts is never sent a blob.
 #[test]
 fn resources_and_script_events_over_a_lossy_network() {
@@ -501,8 +501,13 @@ fn resources_and_script_events_over_a_lossy_network() {
     let big: Vec<u8> = (0..30_000u32).map(|i| (i % 251) as u8).collect();
     w.core.set_client_resources(vec![vimp_server::ClientResource {
         name: "voz".into(),
-        files: vec![("voz".into(), "shared.lua".into(), b"Cfg = {}".to_vec()), ("voz".into(), "client/main.lua".into(), big.clone())],
+        files: vec![
+            ("voz".into(), "shared.lua".into(), b"Cfg = {}".to_vec()),
+            ("voz".into(), "client/main.lua".into(), big.clone()),
+            ("voz".into(), "ui/index.html".into(), b"<p>voz</p>".to_vec()),
+        ],
         scripts: vec!["shared.lua".into(), "client/main.lua".into()],
+        ui_page: Some("ui/index.html".into()),
     }]);
     let a = w.add("Ana");
     let old = w.add("Viejo");
@@ -515,11 +520,13 @@ fn resources_and_script_events_over_a_lossy_network() {
     w.core.send_resources(ida);
     w.run(20_000, |_| {});
     let got = std::mem::take(&mut w.cl[a].blobs);
-    assert_eq!(got.len(), 3, "two files and the start");
+    assert_eq!(got.len(), 5, "three files, the page and the start");
     assert_eq!(blob::read_file(&got[0].1).unwrap().1, "shared.lua");
     let (_, path, bytes) = blob::read_file(&got[1].1).unwrap();
     assert_eq!((path.as_str(), bytes == big), ("client/main.lua", true));
-    assert_eq!(blob::read_start(&got[2].1), Some(("voz".into(), vec!["shared.lua".into(), "client/main.lua".into()])));
+    assert_eq!(blob::read_file(&got[2].1).unwrap().1, "ui/index.html");
+    assert_eq!((got[3].0, blob::read_nui_page(&got[3].1)), (blob::KIND_NUI_PAGE, Some(("voz".into(), "ui/index.html".into()))));
+    assert_eq!(blob::read_start(&got[4].1), Some(("voz".into(), vec!["shared.lua".into(), "client/main.lua".into()])));
     ins.extend(w.core.take_script_in());
     assert!(ins.contains(&ScriptIn::Event { from: ida, name: "pma-voice:setTalkingMode".into(), args: vec![0x91, 0x02] }));
     w.core.trigger_client(-1, "pma-voice:syncRadioData", &[0x90]);

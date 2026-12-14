@@ -556,20 +556,57 @@ if not IS_SERVER then
 	function SetAudioSubmixEffectParamFloat() end
 	function SetAudioSubmixOutputVolumes() end
 
-	-- NUI (resource web pages): no browser in the game yet.
-	function SendNUIMessage() end
-	SendNuiMessage = SendNUIMessage
-	-- A resource's page would call back once loaded (pma-voice waits for 'uiReady'): with no page,
-	-- callbacks whose name says "ready" or "loaded" are called once, a second after they are set.
+	-- NUI: the resource's ui_page, shown over the game by `vimp nui` (client/nui.cpp, cli/src/nui).
+	-- Without it (no ui_page, nui=0, or no vimp.exe to show pages) these do nothing, except that callbacks
+	-- whose name says "ready" or "loaded" are called once, a second after they are set: a resource may wait
+	-- for its page to say so (pma-voice waits for 'uiReady').
+	local nuiCallbacks = {}
+	local function nuiLive() return host.nui_live and host.nui_live() end
+	function SendNUIMessage(msg)
+		if nuiLive() then host.nui_send(json.encode(msg)) end
+	end
+	-- FiveM's SendNuiMessage takes the JSON text itself.
+	function SendNuiMessage(text)
+		if not nuiLive() then return end
+		host.nui_send(type(text) == 'string' and text or json.encode(text))
+	end
 	function RegisterNUICallback(name, cb)
-		local n = tostring(name):lower()
-		if n:find('ready') or n:find('loaded') then
-			SetTimeout(1000, function() cb({}, function() end) end)
+		name = tostring(name)
+		nuiCallbacks[name] = cb
+		if not nuiLive() then
+			local n = name:lower()
+			if n:find('ready') or n:find('loaded') then
+				SetTimeout(1000, function() cb({}, function() end) end)
+			end
 		end
 	end
+	RegisterNuiCallback = RegisterNUICallback
 	RegisterNuiCallbackType = function() end
-	function SetNuiFocus() end
-	function SetNuiFocusKeepInput() end
+	function SetNuiFocus(focus, cursor) host.nui_focus(focus and true or false, cursor and true or false) end
+	function SetNuiFocusKeepInput(keep) host.nui_keep_input(keep and true or false) end
+	function IsNuiFocused() return host.nui_focused() end
+	function IsNuiFocusKeepingInput() return host.nui_keeping_input() end
+	-- A page's fetch('https://<res>/<name>', { body = JSON }): the callback gets the body decoded and a
+	-- function to answer with (a table goes back as JSON, a string as it is). True: there is one.
+	function __vimp_nui_cb(id, name, body)
+		local cb = nuiCallbacks[name]
+		if not cb then return false end
+		local ok, data = pcall(json.decode, body)
+		if not ok or data == nil then data = {} end
+		local answered = false
+		spawn(function()
+			cb(data, function(result)
+				if answered then return end
+				answered = true
+				local text
+				if type(result) == 'string' then text = result
+				elseif result == nil then text = '{}'
+				else text = json.encode(result) end
+				host.nui_reply(id, true, text)
+			end)
+		end, nil)
+		return true
+	end
 
 	-- Keys: RegisterKeyMapping('+cmd', desc, 'keyboard', 'LMENU') runs +cmd on press and -cmd on release.
 	function RegisterKeyMapping(cmd, desc, mapper, key) host.key_mapping(cmd, tostring(mapper or 'keyboard'), tostring(key or '')) end
