@@ -8,6 +8,7 @@
 
 pub mod ace;
 pub mod combat;
+pub mod db;
 pub mod heist;
 pub mod http;
 pub mod ident;
