@@ -1,0 +1,81 @@
+<!doctype html>
+<!-- vimp nui's root page: one transparent iframe per resource's ui_page, at https://nui.<resource>/<ui_page>.
+     The game talks to it through window.__vimpNui (evaluate_script); it answers through window.ipc. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; color-scheme: normal; }
+</style>
+</head>
+<body>
+<script>
+(() => {
+  const frames = new Map();   // resource -> { el, loaded, queue }
+  const pending = new Map();  // our id -> { win, cid }
+  let nextId = 1;
+  const send = s => window.ipc.postMessage(s);
+  const post = (f, data) => { try { f.el.contentWindow.postMessage(data, '*'); } catch (e) {} };
+
+  function drop(res) {
+    const f = frames.get(res);
+    if (!f) return;
+    f.el.remove();
+    frames.delete(res);
+  }
+
+  window.__vimpNui = {
+    page(res, url) {
+      drop(res);
+      const el = document.createElement('iframe');
+      const f = { el, loaded: false, queue: [] };
+      el.allow = 'autoplay; clipboard-read; clipboard-write';
+      el.addEventListener('load', () => {
+        f.loaded = true;
+        for (const m of f.queue) post(f, m);
+        f.queue = [];
+        send('loaded ' + encodeURIComponent(res));
+      });
+      el.src = url;
+      frames.set(res, f);
+      document.body.appendChild(el);
+    },
+    drop,
+    // SendNUIMessage: what the game sent, as JSON text (a bad one is dropped, not run).
+    message(res, json) {
+      const f = frames.get(res);
+      if (!f) return;
+      let data;
+      try { data = JSON.parse(json); } catch (e) { return; }
+      if (f.loaded) post(f, data); else f.queue.push(data);
+    },
+    reply(id, ok, body) {
+      const p = pending.get(id);
+      if (!p) return;
+      pending.delete(id);
+      try { p.win.postMessage({ __vimpNuiReply: p.cid, ok, body }, '*'); } catch (e) {}
+    },
+    focus(on, cursor) {
+      document.documentElement.style.cursor = on && !cursor ? 'none' : '';
+    },
+  };
+
+  // A page's fetch('https://<res>/<name>') (the frames' shim posts it here).
+  window.addEventListener('message', e => {
+    const d = e.data;
+    if (!d || typeof d !== 'object' || typeof d.__vimpNuiCall !== 'number') return;
+    let from = null;
+    for (const [res, f] of frames) if (f.el.contentWindow === e.source) from = res;
+    if (from === null) return;  // not one of our frames' own windows
+    const res = frames.has(d.res) ? d.res : from;
+    const id = nextId++;
+    pending.set(id, { win: e.source, cid: d.__vimpNuiCall });
+    send('cb ' + id + ' ' + encodeURIComponent(res) + ' ' + encodeURIComponent(String(d.name)) + ' ' + String(d.body ?? ''));
+  });
+
+  send('ready');
+})();
+</script>
+</body>
+</html>

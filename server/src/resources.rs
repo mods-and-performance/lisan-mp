@@ -332,6 +332,16 @@ impl Resource {
         v
     }
 
+    /// The page shown over the game (NUI): one of the client files. A remote page (`https://...`) is not
+    /// one of them, and is not shown.
+    pub fn ui_page(&self) -> Option<String> {
+        let p = self.manifest.first("ui_page")?;
+        if p.contains("://") || p.starts_with('@') {
+            return None;
+        }
+        expand(&self.dir, &[p]).into_iter().next()
+    }
+
     /// The convars this manifest declares with defaults (`convar_category`), as (name, default).
     pub fn declared_convars(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
@@ -609,6 +619,9 @@ convar_category 'PMA-Voice' {
         assert_eq!(m.first("ui_page").as_deref(), Some("ui/index.html"));
         assert_eq!(m.all(&["provides"]), vec!["mumble-voip", "tokovoip"]);
         let r = Resource { name: "x".into(), dir: PathBuf::new(), manifest: m };
+        assert_eq!(r.ui_page().as_deref(), Some("ui/index.html"));
+        let remote = Resource { name: "y".into(), dir: PathBuf::new(), manifest: parse_manifest("ui_page 'https://example.com/x.html'") };
+        assert_eq!(remote.ui_page(), None);
         assert_eq!(
             r.declared_convars(),
             vec![("voice_useNativeAudio".into(), "false".into()), ("voice_defaultRadio".into(), "LMENU".into())]

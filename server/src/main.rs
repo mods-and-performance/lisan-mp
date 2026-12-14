@@ -201,7 +201,8 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
             }
         }
         let scripts = r.client_scripts().into_iter().filter(|s| s.ends_with(".lua")).collect();
-        client.push(ClientResource { name: r.name.clone(), files, scripts });
+        let ui_page = r.ui_page().filter(|p| files.iter().any(|(_, f, _)| f == p));
+        client.push(ClientResource { name: r.name.clone(), files, scripts, ui_page });
     }
     log(&format!(
         "{} resource(s), {} convar(s); client files: {:.1} KB",

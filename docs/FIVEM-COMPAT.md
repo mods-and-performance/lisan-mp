@@ -275,8 +275,16 @@ unchanged. `IsVimp()` answers `true` for those who want to tell the difference.
 
 ## 7. NUI
 
-**Exists.** Nothing real. `SendNUIMessage`, `SetNuiFocus` and `RegisterNUICallback` do nothing, except calling once
-the callbacks that look like "ready".
+**Exists (option 1 below).** A resource's `ui_page` is shown by `vimp nui`, a WebView2 window over the game that
+vimp.asi starts (`vimp play` tells it where vimp.exe is: `VIMP_NUI_EXE`, or `nui_exe` in vimp.ini; `nui=0` turns
+it off). `SendNUIMessage`, `SendNuiMessage`, `RegisterNUICallback`, `SetNuiFocus`, `SetNuiFocusKeepInput`,
+`IsNuiFocused` and `IsNuiFocusKeepingInput` work; in the page, `GetParentResourceName()`, `fetch` and
+`XMLHttpRequest` (`$.post`) to `https://<resource>/<callback>`, and `nui://` / `https://cfx-nui-<resource>/`
+addresses. While a page has the focus the game's keys and pad menu buttons are held (unless the resource keeps
+input). The window follows the game's, hides when another program is in front, and needs windowed or borderless
+fullscreen. Without a page window the old behaviour stays: the calls do nothing and callbacks that look like
+"ready" are called once. Not yet: `RegisterNuiCallbackType` with `__cfx_nui:` events, `SendLoadingScreenMessage`,
+CSS `url(nui://...)`, DUI. Code: `client/nui.cpp`, `cli/src/nui/`; sample: `testdata/nui`.
 
 **How it is in FiveM.** A Chromium (CEF) inside the game draws the pages of every resource over the picture.
 `ui_page` declares the page, `SendNUIMessage` sends it a message, the page answers with
