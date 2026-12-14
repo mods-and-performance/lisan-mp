@@ -38,6 +38,37 @@ local function resolveOnlineId(target)
     return partial or nil
 end
 
+--- Exported for runtime tests in script.rs.
+function ResolveOnlineId(target)
+    return resolveOnlineId(target)
+end
+exports('ResolveOnlineId', ResolveOnlineId)
+
+local function onlinePlayerEntries(excludeSrc)
+    local out = {}
+    for _, sid in ipairs(GetPlayers()) do
+        local pid = tonumber(sid)
+        if pid and pid ~= excludeSrc then
+            local n = GetPlayerName(pid)
+            local peer = playerAccount(pid)
+            if n and peer then
+                out[#out + 1] = { id = pid, name = n, peer = peer }
+            end
+        end
+    end
+    table.sort(out, function(a, b) return a.name:lower() < b.name:lower() end)
+    return out
+end
+
+local function findOnlineByPeer(peer)
+    if type(peer) ~= 'string' or peer == '' then return nil end
+    for _, sid in ipairs(GetPlayers()) do
+        local pid = tonumber(sid)
+        if playerAccount(pid) == peer then return pid end
+    end
+    return nil
+end
+
 local function maxTransfer()
     local n = tonumber(GetConvar('phone_max_transfer', '100000'))
     if not n or n < 1 then return 100000 end
@@ -168,42 +199,64 @@ end
 
 local MESSAGE_MAX = 512
 
-local function sendMessage(src, args, id)
+local function resolveMessageTarget(src, args)
     local account = playerAccount(src)
-    if not account then return fail(id, 'unknown player') end
+    if not account then return nil, nil, 'unknown player' end
     local peer = tostring(args.peer or '')
     local targetId = resolveOnlineId(args.to)
     if peer == '' and targetId then peer = playerAccount(targetId) or '' end
-    if peer ~= '' and not targetId then
-        for _, sid in ipairs(GetPlayers()) do
-            local pid = tonumber(sid)
-            if playerAccount(pid) == peer then
-                targetId = pid
-                break
-            end
-        end
-    end
-    if peer == '' or not targetId then return fail(id, 'recipient not online') end
-    if peer == account then return fail(id, 'cannot message yourself') end
+    if peer ~= '' and not targetId then targetId = findOnlineByPeer(peer) end
+    if peer == '' or not targetId then return nil, nil, 'recipient not online' end
+    if peer == account then return nil, nil, 'cannot message yourself' end
     local body = tostring(args.body or ''):gsub('^%s+', ''):gsub('%s+$', '')
-    if body == '' then return fail(id, 'empty message') end
-    if #body > MESSAGE_MAX then return fail(id, ('message too long (max %d)'):format(MESSAGE_MAX)) end
+    if body == '' then return nil, nil, 'empty message' end
+    if #body > MESSAGE_MAX then return nil, nil, ('message too long (max %d)'):format(MESSAGE_MAX) end
+    return account, { peer = peer, targetId = targetId, body = body }, nil
+end
+
+local function deliverMessage(src, args, onDone)
+    local account, target, err = resolveMessageTarget(src, args)
+    if not account then
+        if onDone then onDone(false, err) end
+        return
+    end
     MySQL.insert(
         'INSERT INTO phone_messages (sender, recipient, body) VALUES (?, ?, ?)',
-        { account, peer, body },
-        function(rowId, err)
-            if err then return fail(id, err) end
+        { account, target.peer, target.body },
+        function(rowId, insErr)
+            if insErr then
+                if onDone then onDone(false, insErr) end
+                return
+            end
             local fromName = GetPlayerName(src)
-            TriggerClientEvent('lisan-phone:notify', targetId, {
+            TriggerClientEvent('lisan-phone:notify', target.targetId, {
                 kind = 'message',
                 from = fromName,
                 fromAccount = account,
-                preview = body:sub(1, 80),
+                preview = target.body:sub(1, 80),
                 messageId = rowId,
             })
-            ok(id, { id = rowId })
+            if onDone then onDone(true, nil, rowId) end
         end
     )
+end
+
+--- Exported for runtime tests in script.rs.
+function PhoneDeliverMessage(src, args, cb)
+    deliverMessage(src, args or {}, cb)
+end
+exports('PhoneDeliverMessage', PhoneDeliverMessage)
+
+local function sendMessage(src, args, id)
+    deliverMessage(src, args, function(done, err, rowId)
+        if not done then return fail(id, err) end
+        ok(id, { id = rowId })
+    end)
+end
+
+local function listOnlinePlayers(src, id)
+    if not playerAccount(src) then return fail(id, 'unknown player') end
+    ok(id, { players = onlinePlayerEntries(src) })
 end
 
 local function listThreads(src, id)
@@ -287,10 +340,15 @@ local function addContact(src, args, id)
     local label = tostring(args.label or ''):gsub('^%s+', ''):gsub('%s+$', '')
     if label == '' then return fail(id, 'label required') end
     if #label > 64 then return fail(id, 'label too long') end
-    local targetId = resolveOnlineId(args.to)
-    if not targetId then return fail(id, 'player not online') end
-    local peer = playerAccount(targetId)
-    if not peer then return fail(id, 'player not online') end
+    local peer = tostring(args.peer or '')
+    local targetId
+    if peer ~= '' then
+        targetId = findOnlineByPeer(peer)
+    else
+        targetId = resolveOnlineId(args.to)
+        if targetId then peer = playerAccount(targetId) or '' end
+    end
+    if not targetId or peer == '' then return fail(id, 'player not online') end
     MySQL.insert(
         'INSERT INTO phone_contacts (owner, peer, label) VALUES (?, ?, ?) ON CONFLICT(owner, peer) DO UPDATE SET label = excluded.label',
         { account, peer, label },
@@ -338,6 +396,8 @@ RegisterNetEvent('lisan-phone:rpc', function(reqId, method, args)
         addContact(src, args, reqId)
     elseif method == 'contacts.remove' then
         removeContact(src, args, reqId)
+    elseif method == 'players.online' then
+        listOnlinePlayers(src, reqId)
     else
         fail(reqId, 'unknown method')
     end

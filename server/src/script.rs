@@ -1582,6 +1582,80 @@ mod tests {
     }
 
     #[test]
+    fn phone_schema_online_resolve_and_messages_bots() {
+        let mut rt = Runtime::new(std::collections::HashMap::new());
+        rt.player_joined(1, "Jordan", "", Some("player1lic"));
+        rt.player_joined(2, "Rosa", "", None);
+        rt.player_joined(3, "Rosemary", "", None);
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("");
+        let mut economy =
+            crate::economy::Economy::start(crate::db::Db::open(":memory:".into(), 16).unwrap(), &mut core).unwrap();
+        rt.start(&load_builtin("oxmysql")).unwrap();
+        rt.start(&load_builtin("lisan-phone")).unwrap();
+        drain_sql(&mut rt, &mut core, &mut economy);
+        let lua = rt.test_lua("lisan-phone").unwrap();
+        lua.load(
+            r#"
+            MySQL.scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('phone_messages','phone_messages_inbox','phone_contacts')",
+                {},
+                function(n, e) print('schema|' .. tostring(n) .. '|' .. tostring(e)) end
+            )
+            print('rosa_id|' .. tostring(ResolveOnlineId('Rosa')))
+            print('ambig|' .. tostring(ResolveOnlineId('Ro')))
+            print('byid|' .. tostring(ResolveOnlineId(2)))
+            PhoneDeliverMessage(1, { to = 'Rosa', body = 'hey bot' }, function(ok, err)
+                print('send|' .. tostring(ok) .. '|' .. tostring(err))
+            end)
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let mut lines = Vec::new();
+        let start = Instant::now();
+        while start.elapsed().as_secs() < 4 {
+            economy.tick(&mut core, Some(&rt));
+            rt.tick();
+            lines.extend(prints(&mut rt));
+            let have_schema = lines.iter().any(|l| l.contains("schema|3|"));
+            let have_send = lines.iter().any(|l| l.contains("send|true|"));
+            if have_schema && have_send && lines.len() >= 6 {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(lines.iter().any(|l| l.contains("schema|3|")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("rosa_id|2")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("ambig|nil")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("byid|2")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("send|true|")), "{lines:#?}");
+        lua.load(
+            r#"
+            MySQL.scalar(
+                "SELECT COUNT(*) FROM phone_messages WHERE sender = ? AND recipient = ?",
+                { 'player1lic', 'name:Rosa' },
+                function(n) print('stored|' .. tostring(n)) end
+            )
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let start = Instant::now();
+        while start.elapsed().as_secs() < 3 {
+            economy.tick(&mut core, Some(&rt));
+            rt.tick();
+            lines.extend(prints(&mut rt));
+            if lines.iter().any(|l| l.contains("stored|1")) {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(lines.iter().any(|l| l.contains("stored|1")), "{lines:#?}");
+        economy.shutdown();
+    }
+
+    #[test]
     fn jobs_validate_setjob_and_paycheck_request_ids() {
         let mut rt = Runtime::new(std::collections::HashMap::new());
         let mut core = crate::Core::new(Default::default());

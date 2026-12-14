@@ -34,9 +34,11 @@ Convar `phone_max_transfer` (default `100000`) caps each phone transfer.
 
 Player-to-player SMS stored in SQLite (`phone_messages`). Delivery requires the recipient to be online (account key is resolved from their license or `name:<name>` identity). The recipient gets an on-screen toast; opening the thread marks messages read.
 
+Tap **New** to pick someone from the **Online** list (includes bots with no license). You can also start a chat from Contacts → Online.
+
 ### Contacts
 
-Saved per account in `phone_contacts`. Adding a contact resolves an online player by ID or name and stores their economy account key plus your label.
+Saved per account in `phone_contacts`. Adding a contact resolves an online player by ID or name and stores their economy account key plus your label. **Online** lists everyone else connected; **Add** prefills the form or you can type an ID / unique partial name (same rule as bank transfers).
 
 ## Security model
 

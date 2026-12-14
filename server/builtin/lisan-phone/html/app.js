@@ -5,6 +5,8 @@ const toastEl = document.getElementById('toast');
 let toastTimer;
 let currentPeer = null;
 let seq = 0;
+let focusList = null;
+let focusIndex = -1;
 
 const post = (name, data = {}) =>
   fetch(`https://${RES}/${name}`, {
@@ -29,12 +31,58 @@ function setView(name) {
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
   const el = document.getElementById(`view-${name}`);
   if (el) el.classList.add('active');
+  bindFocusListForView(name);
+}
+
+function bindFocusListForView(name) {
+  focusIndex = -1;
+  if (name === 'messages') {
+    const picker = document.getElementById('picker-panel');
+    const thread = document.getElementById('thread-panel');
+    if (!picker.classList.contains('hidden')) focusList = document.getElementById('online-msg');
+    else if (!thread.classList.contains('hidden')) focusList = null;
+    else focusList = document.getElementById('threads');
+  } else if (name === 'contacts') {
+    focusList = document.getElementById('online-contacts');
+  } else {
+    focusList = null;
+  }
+  refreshListFocus();
+}
+
+function refreshListFocus() {
+  if (!focusList) return;
+  const items = focusList.querySelectorAll('li[data-idx]');
+  items.forEach((el, i) => el.classList.toggle('selected', i === focusIndex));
+  if (focusIndex >= 0 && items[focusIndex]) items[focusIndex].scrollIntoView({ block: 'nearest' });
+}
+
+function activateFocusItem() {
+  if (!focusList || focusIndex < 0) return;
+  const el = focusList.querySelector(`li[data-idx="${focusIndex}"]`);
+  if (el) el.click();
 }
 
 function formatMoney(n) {
   const v = Number(n);
   if (!Number.isFinite(v)) return '—';
   return v.toLocaleString('en-US');
+}
+
+async function fetchOnlinePlayers() {
+  const res = await rpc('players.online');
+  if (!res.ok) return { players: [], error: res.error };
+  return { players: res.data.players || [] };
+}
+
+function renderOnlineRow(p, idx, actions) {
+  const li = document.createElement('li');
+  li.className = 'static online-row';
+  li.dataset.idx = String(idx);
+  li.innerHTML = `<div class="online-main"><strong>${p.name}</strong>
+    <small style="color:var(--muted)">#${p.id}</small></div>
+    <div class="btn-row">${actions}</div>`;
+  return li;
 }
 
 async function loadBank() {
@@ -72,22 +120,64 @@ async function loadThreads() {
   const ul = document.getElementById('threads');
   ul.innerHTML = '';
   document.getElementById('thread-panel').classList.add('hidden');
+  document.getElementById('picker-panel').classList.add('hidden');
+  bindFocusListForView('messages');
   if (!res.ok) {
     ul.innerHTML = `<li class="static">${res.error}</li>`;
     return;
   }
-  for (const t of res.data.threads || []) {
+  const threads = res.data.threads || [];
+  threads.forEach((t, i) => {
     const li = document.createElement('li');
+    li.dataset.idx = String(i);
     li.textContent = t.name || t.peer;
     li.addEventListener('click', () => openThread(t.peer, t.name));
     ul.appendChild(li);
+  });
+}
+
+async function openOnlinePicker() {
+  document.getElementById('thread-panel').classList.add('hidden');
+  document.getElementById('picker-panel').classList.remove('hidden');
+  const ul = document.getElementById('online-msg');
+  ul.innerHTML = '';
+  const { players, error } = await fetchOnlinePlayers();
+  if (error) {
+    ul.innerHTML = `<li class="static">${error}</li>`;
+    bindFocusListForView('messages');
+    return;
   }
+  if (!players.length) {
+    ul.innerHTML = '<li class="static">No one else online</li>';
+    bindFocusListForView('messages');
+    return;
+  }
+  players.forEach((p, i) => {
+    const li = renderOnlineRow(
+      p,
+      i,
+      `<button type="button" class="primary compact action">Message</button>`,
+    );
+    li.querySelector('button').addEventListener('click', e => {
+      e.stopPropagation();
+      document.getElementById('picker-panel').classList.add('hidden');
+      openThread(p.peer, p.name);
+    });
+    li.addEventListener('click', () => {
+      document.getElementById('picker-panel').classList.add('hidden');
+      openThread(p.peer, p.name);
+    });
+    ul.appendChild(li);
+  });
+  bindFocusListForView('messages');
 }
 
 async function openThread(peer, name) {
   currentPeer = peer;
+  document.getElementById('picker-panel').classList.add('hidden');
   document.getElementById('thread-title').textContent = name || peer;
   document.getElementById('thread-panel').classList.remove('hidden');
+  bindFocusListForView('messages');
   const res = await rpc('messages.thread', { peer });
   const ul = document.getElementById('messages');
   ul.innerHTML = '';
@@ -99,9 +189,48 @@ async function openThread(peer, name) {
     ul.appendChild(li);
   }
   ul.scrollTop = ul.scrollHeight;
+  document.getElementById('send-body').focus();
+}
+
+async function loadOnlineContacts() {
+  const ul = document.getElementById('online-contacts');
+  ul.innerHTML = '';
+  const { players, error } = await fetchOnlinePlayers();
+  if (error) {
+    ul.innerHTML = `<li class="static">${error}</li>`;
+    return;
+  }
+  if (!players.length) {
+    ul.innerHTML = '<li class="static">No one else online</li>';
+    return;
+  }
+  players.forEach((p, i) => {
+    const li = renderOnlineRow(
+      p,
+      i,
+      `<button type="button" class="primary compact action" data-act="msg">Message</button>
+       <button type="button" class="secondary compact action" data-act="add">Add</button>`,
+    );
+    li.querySelector('[data-act="msg"]').addEventListener('click', e => {
+      e.stopPropagation();
+      setView('messages');
+      openThread(p.peer, p.name);
+    });
+    li.querySelector('[data-act="add"]').addEventListener('click', e => {
+      e.stopPropagation();
+      const form = document.getElementById('contact-form');
+      form.elements.label.value = p.name;
+      form.elements.to.value = String(p.id);
+      form.elements.peer.value = p.peer;
+      form.elements.label.focus();
+      showToast(`Saving contact for ${p.name} — edit label and tap Save`);
+    });
+    ul.appendChild(li);
+  });
 }
 
 async function loadContacts() {
+  await loadOnlineContacts();
   const res = await rpc('contacts.list');
   const ul = document.getElementById('contacts');
   ul.innerHTML = '';
@@ -109,19 +238,25 @@ async function loadContacts() {
     ul.innerHTML = `<li class="static">${res.error}</li>`;
     return;
   }
-  for (const c of res.data.contacts || []) {
+  const list = res.data.contacts || [];
+  if (!list.length) {
+    ul.innerHTML = '<li class="static">No saved contacts</li>';
+    return;
+  }
+  list.forEach((c, i) => {
     const li = document.createElement('li');
     li.className = 'static';
+    li.dataset.idx = String(i);
     li.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
       <div><strong>${c.label}</strong><br/><small style="color:var(--muted)">${c.name || c.peer}</small></div>
-      <button type="button" class="danger" data-peer="${c.peer}">Remove</button></div>`;
+      <button type="button" class="danger action" data-peer="${c.peer}">Remove</button></div>`;
     li.querySelector('button').addEventListener('click', async e => {
       e.stopPropagation();
       await rpc('contacts.remove', { peer: c.peer });
       loadContacts();
     });
     ul.appendChild(li);
-  }
+  });
 }
 
 document.querySelectorAll('.app').forEach(btn => {
@@ -138,6 +273,11 @@ document.querySelectorAll('[data-back]').forEach(b => b.addEventListener('click'
 document.getElementById('thread-back').addEventListener('click', () => {
   document.getElementById('thread-panel').classList.add('hidden');
   loadThreads();
+});
+document.getElementById('btn-new-msg').addEventListener('click', () => openOnlinePicker());
+document.getElementById('picker-back').addEventListener('click', () => {
+  document.getElementById('picker-panel').classList.add('hidden');
+  bindFocusListForView('messages');
 });
 
 document.getElementById('transfer-form').addEventListener('submit', async e => {
@@ -176,7 +316,10 @@ document.getElementById('contact-form').addEventListener('submit', async e => {
   const fd = new FormData(e.target);
   const msg = document.getElementById('contact-msg');
   msg.className = 'hint';
-  const res = await rpc('contacts.add', { label: fd.get('label'), to: fd.get('to') });
+  const args = { label: fd.get('label'), to: fd.get('to') };
+  const peer = (fd.get('peer') || '').toString().trim();
+  if (peer) args.peer = peer;
+  const res = await rpc('contacts.add', args);
   if (!res.ok) {
     msg.textContent = res.error || 'Could not save';
     msg.classList.add('err');
@@ -185,6 +328,7 @@ document.getElementById('contact-form').addEventListener('submit', async e => {
   msg.textContent = 'Saved';
   msg.classList.add('ok');
   e.target.reset();
+  e.target.elements.peer.value = '';
   loadContacts();
 });
 
@@ -213,8 +357,30 @@ window.addEventListener('message', e => {
   }
 });
 
-window.addEventListener('keydown', e => {
+document.addEventListener('keydown', e => {
+  if (!phone.classList.contains('open')) return;
   if (e.key === 'Escape') {
+    e.preventDefault();
     post('close', {});
+    return;
+  }
+  const inInput = document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
+  if (focusList && !inInput && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    const items = focusList.querySelectorAll('li[data-idx]');
+    if (!items.length) return;
+    e.preventDefault();
+    if (e.key === 'ArrowDown') focusIndex = Math.min(items.length - 1, focusIndex + 1);
+    else focusIndex = Math.max(0, focusIndex <= 0 ? 0 : focusIndex - 1);
+    if (focusIndex < 0) focusIndex = 0;
+    refreshListFocus();
+    focusList.focus();
+  }
+  if (e.key === 'Enter' && focusList && !inInput) {
+    const items = focusList.querySelectorAll('li[data-idx]');
+    if (items.length) {
+      e.preventDefault();
+      if (focusIndex < 0) focusIndex = 0;
+      activateFocusItem();
+    }
   }
 });

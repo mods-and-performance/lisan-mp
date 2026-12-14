@@ -58,8 +58,16 @@
           <header class="bar">
             <button type="button" class="back" data-back>‹</button>
             <h2>Messages</h2>
+            <button type="button" id="btn-new-msg" class="primary compact">New</button>
           </header>
-          <ul id="threads" class="list threads"></ul>
+          <ul id="threads" class="list threads focusable" tabindex="0"></ul>
+          <div id="picker-panel" class="thread-panel hidden">
+            <header class="bar small">
+              <button type="button" id="picker-back" class="back">‹</button>
+              <h2>To: online</h2>
+            </header>
+            <ul id="online-msg" class="list focusable" tabindex="0"></ul>
+          </div>
           <div id="thread-panel" class="thread-panel hidden">
             <header class="bar small">
               <button type="button" id="thread-back" class="back">‹</button>
@@ -78,6 +86,7 @@
             <h2>Contacts</h2>
           </header>
           <form id="contact-form" class="card">
+            <input type="hidden" name="peer" value="" />
             <label>Label
               <input name="label" placeholder="Work" autocomplete="off" />
             </label>
@@ -87,7 +96,10 @@
             <button type="submit" class="primary">Save</button>
             <p id="contact-msg" class="hint"></p>
           </form>
-          <ul id="contacts" class="list"></ul>
+          <h3 class="section-label">Online</h3>
+          <ul id="online-contacts" class="list focusable" tabindex="0"></ul>
+          <h3 class="section-label">Saved</h3>
+          <ul id="contacts" class="list focusable" tabindex="0"></ul>
         </section>
       </div>
       <p class="foot">Esc or F1 to close</p>

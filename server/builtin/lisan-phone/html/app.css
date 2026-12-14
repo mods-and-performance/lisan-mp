@@ -110,6 +110,35 @@ h3 { font-size: 0.9rem; color: var(--muted); }
   margin: -4px 0 12px;
 }
 
+.bar h2 { flex: 1; }
+
+.primary.compact {
+  width: auto;
+  padding: 10px 14px;
+  min-height: 40px;
+  font-size: 0.82rem;
+}
+
+.secondary.compact {
+  width: auto;
+  padding: 10px 14px;
+  min-height: 40px;
+  font-size: 0.82rem;
+  border: none;
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.section-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin: 8px 0 6px;
+}
+
 .bar.small h2 { font-size: 0.95rem; }
 
 .back {
@@ -255,6 +284,40 @@ input:focus {
 }
 
 .list li.static { cursor: default; }
+
+.list li.selected {
+  outline: 2px solid rgba(79, 140, 255, 0.65);
+  outline-offset: 1px;
+}
+
+.online-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.online-main {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.btn-row {
+  display: flex;
+  gap: 8px;
+}
+
+.btn-row .action,
+.list button.action {
+  min-height: 44px;
+  flex: 1;
+}
+
+.list button.danger.action {
+  flex: 0 0 auto;
+  min-width: 72px;
+}
 
 .ledger-amount.pos { color: var(--good); }
 .ledger-amount.neg { color: var(--bad); }
