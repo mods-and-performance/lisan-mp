@@ -2,14 +2,14 @@
 // can replay a recording through it with a simple ped model. vimp.cpp turns the decisions into
 // natives. Two ways (vimp.ini move=):
 //   task  : walk orders toward a point a little ahead (TASK_GO_TO_COORD_ANY_MEANS), placed only
-//           when 8 m off. The animation is the game's, but the ped lags when running and turning.
+//           when over 50 m off. The animation is the game's, but the ped lags when running and turning.
 //   blend : the same walk orders for the animation, and every frame the ped's velocity is set to
 //           the sender's plus a correction toward where it should be; past 1.5 m it is also slid
 //           part of the way. Stopping, it is nudged onto the spot.
 //   set   : placed every frame (no walk animation).
-//   lead  : walk orders only, never a velocity: the goal is put further ahead the more the ped is
+//   lead  : walk orders: the goal is put further ahead the more the ped is
 //           behind, and the walk animation plays faster (SET_PED_MOVE_RATE_OVERRIDE, 0.8 to 1.4)
-//           while it catches up. Placed part of the way only past 3 m. In the game the velocity of
+//           while it catches up. Velocity can help close larger gaps. In the game the velocity of
 //           blend broke the gait (12-24 % matched) and the ped still lagged 1.4 m.
 #pragma once
 #include <cmath>
@@ -20,7 +20,7 @@ namespace follow {
 enum Mode { TASK = 0, BLEND = 1, SET = 2, LEAD = 3 };
 
 struct Params {
-    float teleportM = 8.0f;   // further than this: placed
+    float teleportM = 50.0f;   // further than this: placed
     float slideFromM = 1.5f;  // blend: further than this, slid part of the way each frame
     float slidePart = 0.15f;  // blend: the part
     float gain = 2.5f;        // blend: correction m/s per m off
@@ -33,7 +33,7 @@ struct Params {
     // lead, more than 3 m behind: pushed toward the pose with SET_ENTITY_VELOCITY, the pose's speed plus this many
     // m/s per m behind past the first (at most 8 more), in place of a half-way jump every taskEveryMs (a sprinter's crew jumped
     // forward). Gravity stays the game's: setting the place each frame instead kept a ped lifted 2 m up there (21:22).
-    // 0: jumps.
+    // 0: walk orders alone.
     float farSlideRate = 0.0f;
     // lead, with truePos (ahead_true_err): pushed along from this far off (from 2 m a sprinting copy only started
     // catching up once already behind, and stayed 3-8 m back, 2026-12-14; far_slide_from).
@@ -128,12 +128,6 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
         o.vel[0] = t.vel[0] + tdx / therr * fix;
         o.vel[1] = t.vel[1] + tdy / therr * fix;
         o.vel[2] = curVel[2];
-    } else if (mode == LEAD && therr > 3.0f && k.farSlideRate <= 0) {  // far: part of the way, once in a while
-        if (now - s.lastTask >= k.taskEveryMs) {
-            float at[3] = {cur[0] + tdx * 0.5f, cur[1] + tdy * 0.5f, t.pos[2]};
-            place(at);
-            o.heading = false;
-        }
     }
     bool moving = speed > 0.3f || herr > (mode == LEAD ? k.stopM : mode == BLEND ? 0.6f : 1.5f);
     if (moving) {

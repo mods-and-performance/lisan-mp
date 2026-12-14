@@ -66,7 +66,7 @@ struct Settings {
     bool tags = true;
     float tagHeight = 1.0f;
     int delayMs = 120;                       // interpolation delay
-    float teleportM = 8.0f;
+    float teleportM = 50.0f;
     bool sendRealModel = true;               // model=auto (default): the others are asked for our own ped's model
     bool probe = false;                      // probe=1: natives probe in the log (tests)
     bool pillarProbes = false;               // pillar_probes=1 (dev): on-demand native probes (F12 on foot)
@@ -162,11 +162,11 @@ struct Settings {
     float minRate = 0.8f;                    // min_rate: lead's slowest walk animation while ahead
     float retaskDeg = 0.0f;                  // retask_deg: lead gives a new walk order only past this turn (0: every 200 ms)
     float nudge = 0.0f;                      // nudge: lead slides the ped this part of its gap per second (0 off)
-    float farSlide = 2.5f;                   // far_slide: lead, over 3 m behind: pushed, m/s more per m behind (0: jumps)
+    float farSlide = 2.5f;                   // far_slide: lead, over 3 m behind: pushed, m/s more per m behind (0: orders only)
     float farSlideFrom = 1.2f;               // far_slide_from: with ahead_true_err, pushed from this far off (was 2)
     float behindBias = 0.25f;                // behind_bias: with ahead_true_err, s of speed counted as behind (0 off)
     float stopM = 0.3f;                      // stop_m: lead, stands once this close (was 0.6)
-    float farGlide = 3.0f;                   // far_glide: lead, further off than this, slid along, height kept (0 off)
+    float farGlide = 0.0f;                   // far_glide: lead, further off than this, slid along, height kept (0 off)
     bool aheadLive = true;                   // ahead_live=1: a live sender's ahead pose at its full speed (no fade)
     bool tagCalibrate = false;               // tag_calibrate=1: work out the camera's reading even on 1.0.2.1
     float maxRate = 1.4f;                    // max_rate: lead's fastest walk animation while catching up (1.6 crashed the game while sprinting)
@@ -401,7 +401,7 @@ void loadSettings() {
     g_cfg.farSlideFrom = static_cast<float>(std::atof(iniString("far_slide_from", "1.2").c_str()));
     g_cfg.behindBias = static_cast<float>(std::atof(iniString("behind_bias", "0.25").c_str()));
     g_cfg.stopM = std::clamp(static_cast<float>(std::atof(iniString("stop_m", "0.3").c_str())), 0.1f, 2.0f);
-    g_cfg.farGlide = static_cast<float>(std::atof(iniString("far_glide", "3").c_str()));
+    g_cfg.farGlide = static_cast<float>(std::atof(iniString("far_glide", "0").c_str()));
     g_cfg.aheadLive = iniString("ahead_live", "1") != "0";
     g_cfg.tagCalibrate = iniString("tag_calibrate", "0") == "1";
     g_cfg.retaskDeg = static_cast<float>(std::atof(iniString("retask_deg", "0").c_str()));
@@ -458,7 +458,7 @@ void loadSettings() {
     g_cfg.tags = iniString("tags", "1") != "0";
     g_cfg.tagHeight = static_cast<float>(std::atof(iniString("tag_height", "1.0").c_str()));
     g_cfg.delayMs = std::atoi(iniString("delay_ms", "120").c_str());
-    g_cfg.teleportM = static_cast<float>(std::atof(iniString("teleport_m", "8").c_str()));
+    g_cfg.teleportM = std::max(50.0f, static_cast<float>(std::atof(iniString("teleport_m", "50").c_str())));
     // The test bench (the mirror, the probe, the autotest...) only with dev=1 (or VIMP_DEV=1): an old vimp.ini
     // from the tests must not put a copy of us in a normal game.
     g_cfg.dev = iniString("dev", "0") == "1";

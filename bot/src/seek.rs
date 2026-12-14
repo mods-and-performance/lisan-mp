@@ -11,7 +11,7 @@ use vimp_proto::blob;
 use vimp_proto::client::Client;
 
 /// Out of sight this long before we ask (a leader just behind a range edge comes back by itself).
-pub const LOST_MS: u64 = 3_000;
+pub const LOST_MS: u64 = 30_000;
 /// Asked again this often while still lost (the server refuses /tp during a robbery, or the GOTO was lost).
 pub const ASK_MS: u64 = 5_000;
 
@@ -70,12 +70,12 @@ mod tests {
         assert!(!s.step(&mut cl, None, true, 200 + LOST_MS + ASK_MS - 1));
         assert!(s.step(&mut cl, None, true, 200 + LOST_MS + ASK_MS));
         // Not while it may not go (a robbery), and the clock starts over after.
-        assert!(!s.step(&mut cl, None, false, 20_000));
-        assert!(!s.step(&mut cl, None, true, 20_001));
-        assert!(s.step(&mut cl, None, true, 20_001 + LOST_MS));
+        assert!(!s.step(&mut cl, None, false, 40_000));
+        assert!(!s.step(&mut cl, None, true, 40_001));
+        assert!(s.step(&mut cl, None, true, 40_001 + LOST_MS));
         // Seen again: all over.
-        assert!(!s.step(&mut cl, Some("jorda"), true, 30_000));
-        assert!(!s.step(&mut cl, None, true, 30_001));
+        assert!(!s.step(&mut cl, Some("jorda"), true, 80_000));
+        assert!(!s.step(&mut cl, None, true, 80_001));
     }
 
     const SERVER: usize = 0;
@@ -150,7 +150,7 @@ mod tests {
         let mut seek = Seek::default();
         let mut bot_at: Option<[f32; 3]> = None;
         let mut asked = 0;
-        let end = w.now + 20_000;
+        let end = w.now + LOST_MS + 20_000;
         while w.now < end {
             let lpos = if w.now < 3_000 { at(-445.0, 746.0) } else { at(-453.0, 1196.0) };
             if w.now % 50 == 0 {
@@ -186,7 +186,7 @@ mod tests {
         let (l, b) = (w.add("jorda"), w.add("rosa"));
         let mut h = crate::heist::Heister::new("holdup", None);
         let human = |s: &str| s == "jorda";
-        let end = w.now + 20_000;
+        let end = w.now + LOST_MS + 20_000;
         let mut last = None;
         while w.now < end {
             let lpos = if w.now < 3_000 { at(-445.0, 746.0) } else { at(-453.0, 1196.0) };
