@@ -13,6 +13,7 @@ pub mod downed;
 pub mod db;
 pub mod economy;
 mod outfits;
+mod emotes;
 mod vehicles;
 pub mod inventory;
 pub mod oxmysql;
@@ -142,6 +143,7 @@ struct Player {
     asm: blob::Asm,
     /// It said it runs scripts (HELLO_SCRIPTS): it may be sent blobs.
     scripts: bool,
+    emote: Option<u8>,
     /// It said it shows chat (HELLO_CHAT): it is sent chat lines.
     chat: bool,
     /// When its last chat lines arrived (for the rate limit).
@@ -609,6 +611,7 @@ impl Core {
                 sent: HashMap::new(),
                 asm: blob::Asm::default(),
                 scripts: false,
+                emote: None,
                 chat: false,
                 said: VecDeque::new(),
                 voice_channel: 0,
@@ -721,6 +724,7 @@ impl Core {
                         self.tell_crowd(id);
                         self.tell_marks(id, true);
                     }
+                    blob::KIND_EMOTE => self.emote_message(id, &body),
                     blob::KIND_GARAGE => self.garage_message(id, &body),
                     blob::KIND_OUTFIT => self.outfit_message(id, body),
                     blob::KIND_CHAT => self.on_chat(id, &body),
@@ -1258,6 +1262,7 @@ impl Core {
             return;
         }
         let (name, mark) = (p.name.clone(), p.mark);
+        self.sync_emotes(id, true);
         self.leave_outfits(id);
         // The old bucket: its markers off our map, ours off theirs.
         self.down_visibility(id, false);
@@ -1286,6 +1291,7 @@ impl Core {
         }
         self.tell_crowd(id);
         self.sync_outfits(id, false);
+        self.sync_emotes(id, false);
         self.log.push(format!("bucket: {name} (id {id}) {old} -> {bucket}"));
     }
 
@@ -1339,6 +1345,7 @@ impl Core {
     }
 
     pub fn drop_player(&mut self, id: u16, why: &str) {
+        self.sync_emotes(id, true);
         self.leave_outfits(id);
         self.outfits.ready.remove(&id);
         self.garage_leave(id);

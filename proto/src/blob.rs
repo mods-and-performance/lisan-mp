@@ -63,6 +63,8 @@ pub const CARRY_DROP: u8 = 2;
 pub const CARRY_ON: u8 = 1;
 /// Server to client: carry ended; optional f32 x, y, z, heading when 21 bytes.
 pub const CARRY_OFF: u8 = 0;
+/// Empty client hello or one emote byte (0 cancels). Server prefixes player id (u16 LE).
+pub const KIND_EMOTE: u8 = 23;
 
 /// The PvP rule in the KIND_HELLO_COMBAT answer.
 pub const PVP_OFF: u8 = 0;
