@@ -11,6 +11,8 @@ pub struct Request {
 
 #[derive(Debug)]
 pub enum Op {
+    Outfits,
+    Sql(crate::oxmysql::Work),
     Economy(crate::economy::Operation),
     Import(std::collections::BTreeMap<String, u32>),
     Account(String),
@@ -46,6 +48,7 @@ pub struct Reply {
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
+    Outfits(std::collections::BTreeMap<String, Vec<u8>>),
     Imported(std::collections::BTreeMap<String, u32>),
     Money {
         value: i64,
@@ -58,6 +61,7 @@ pub enum Outcome {
     Value(Option<Vec<u8>>),
     Applied,
     Duplicate,
+    Sql(crate::oxmysql::SqlResult),
 }
 
 pub struct Db {
@@ -189,6 +193,12 @@ fn migrate(db: &mut Connection) -> Result<(), Box<dyn std::error::Error>> {
 
 fn execute(db: &mut Connection, id: &str, op: Op) -> rusqlite::Result<Outcome> {
     match op {
+        Op::Outfits => {
+            let mut stmt = db.prepare("SELECT key,value FROM kv WHERE script='vimp:outfits'")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(Outcome::Outfits(rows.collect::<rusqlite::Result<_>>()?))
+        }
+        Op::Sql(work) => Ok(Outcome::Sql(crate::oxmysql::execute(db, work)?)),
         Op::Economy(op) => crate::economy::execute(db, id, op),
         Op::Import(old) => crate::economy::import(db, old),
         Op::Account(player) => Ok(Outcome::Balance(

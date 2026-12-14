@@ -45,8 +45,10 @@ vimp: VI:MP for larp (GTA VI multiplayer)
   vimp host [--lan] [--port 7788] [--name N] [--spawn x,y,z[,h]] [--max 32] [--password P] [--cfg FILE]
                                          run vimp-server here (--cfg: a server.cfg, e.g. the window's Host server one)
        [--invite [--public] [--invite-addr host:port]]
-                                         --invite: get a code friends join with (needs --lan and `vimp config
-                                         lookup <url>`); --public: list it; --invite-addr: a tunnel's address
+                                         --invite: register a join code with the lookup service so friends can
+                                         `vimp join` it (needs --lan and `vimp config lookup <url>`); --public:
+                                         publish the server in the list; --invite-addr: the address players reach
+                                         when you tunnel (defaults to your public IP:port)
   vimp register-links                    make vimp:// invite links open VI:MP (the installer does it)
   vimp bots [vimp-bot options]           run vimp-bot here (test players)
   vimp config [key [value]]              show or change config.ini ([vimp] section)

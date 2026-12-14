@@ -24,6 +24,12 @@ if IS_SERVER then
     function LaunderMoney(player, amount, basisPoints, request, cb)
         host.money('launder', player, 'dirty', amount, basisPoints, request, cb)
     end
+    function __vimp_db_call(method, query, parameters, cb, invoker)
+        host.sql(method, query, parameters, cb, invoker)
+    end
+    function __vimp_invoke_cb(cb, ...)
+        return cb(...)
+    end
 end
 
 -- ---- vectors ---------------------------------------------------------------------------------
@@ -287,7 +293,56 @@ function __vimp_export(name, payload, invoker)
 	end
 	return msgpack.pack_args(table.unpack(r, 2, r.n))
 end
+-- This build exposes one ordered list of item/variant hashes, including props.
+-- Lua arrays start at 1. The native-style position argument starts at 0.
+local function outfit(ped)
+    local bytes = host.outfit(tonumber(ped) or 0)
+    if not bytes then return nil end
+    local pieces = {}
+    for pos = 1, #bytes, 8 do
+        local item, variant = string.unpack('<I4I4', bytes, pos)
+        pieces[#pieces+1] = {item=item, variant=variant}
+    end
+    return pieces
+end
+local function dress(ped, pieces)
+    if type(pieces) ~= 'table' or #pieces < 1 or #pieces > 72 then return false end
+    local parts = {}
+    for i = 1, #pieces do
+        local p = pieces[i]
+        if type(p) ~= 'table' then return false end
+        local item, variant = math.tointeger(p.item), math.tointeger(p.variant or 0)
+        if not item or not variant or item & 0xffffffff == 0 then return false end
+        parts[i] = string.pack('<I4I4', item & 0xffffffff, variant & 0xffffffff)
+    end
+    return host.outfit(tonumber(ped) or 0, table.concat(parts)) ~= nil
+end
+function GetPedDrawableVariation(ped, pos)
+    local piece = (outfit(ped) or {})[pos+1]
+    return piece and piece.item or -1
+end
+function GetPedTextureVariation(ped, pos)
+    local piece = (outfit(ped) or {})[pos+1]
+    return piece and piece.variant or -1
+end
+function SetPedComponentVariation(ped, pos, item, variant)
+    local pieces = outfit(ped) or {}
+    if pos < 0 or pos > #pieces or pos % 1 ~= 0 then return false end
+    pieces[pos+1] = {item=item, variant=variant}
+    return dress(ped, pieces)
+end
+GetPedPropIndex, GetPedPropTextureIndex = GetPedDrawableVariation, GetPedTextureVariation
+SetPedPropIndex = SetPedComponentVariation
+function ClearPedProp(ped, pos)
+    local pieces = outfit(ped) or {}
+    if pos < 0 or pos >= #pieces then return false end
+    table.remove(pieces, pos+1)
+    return dress(ped, pieces)
+end
 local proxies = {}
+if IS_SERVER then
+    GetPlayerOutfit, SetPlayerOutfit = outfit, dress
+end
 exports = setmetatable({}, {
 	__call = function(_, name, fn) myExports[name] = fn end,
 	__index = function(_, res)
@@ -298,6 +353,10 @@ exports = setmetatable({}, {
 				return function(first, ...)
 					local args = table.pack(...)
 					if first ~= proxy then args = table.pack(first, ...) end
+					if IS_SERVER and res == 'vimp' then
+						if fname == 'GetPlayerOutfit' then return outfit(args[1]) end
+						if fname == 'SetPlayerOutfit' then return dress(args[1], args[2]) end
+					end
 					if res == RES then
 						local fn = myExports[fname]
 						if not fn then error(('no such export %s in resource %s'):format(fname, res), 2) end
@@ -439,6 +498,9 @@ if IS_SERVER then
 		host.voice_mute(id, m and true or false)
 	end
 	function MumbleIsPlayerMuted(id) return muted[tonumber(id) or 0] == true end
+	function IsPlayerDowned(id) return host.is_downed(tonumber(id) or 0) end
+	function RevivePlayer(id) host.revive(tonumber(id) or 0) end
+	function SetDownedEnabled(on) SetConvar('downed_enabled', (on == true or tonumber(on) == 1) and '1' or '0') end
 	-- Routing buckets: separate worlds. Who is in one sees, hears and meets only what is in the same one; 0 is
 	-- everyone's to start with. A player's entities go with them; a player's ped is the player.
 	function SetPlayerRoutingBucket(id, bucket) host.set_bucket(math.tointeger(tonumber(id) or 0) or 0, math.tointeger(tonumber(bucket) or 0) or 0, true) end

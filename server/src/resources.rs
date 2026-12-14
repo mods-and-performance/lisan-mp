@@ -461,10 +461,23 @@ impl ServerCfg {
 }
 
 /// Finds a resource folder by name under `root`: FiveM allows `[category]` folders to group them.
+pub fn builtin_resource(name: &str) -> Option<PathBuf> {
+    if name == "oxmysql" {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/oxmysql");
+        if dir.join("fxmanifest.lua").is_file() {
+            return Some(dir);
+        }
+    }
+    None
+}
+
 pub fn find_resource(root: &Path, name: &str) -> Option<PathBuf> {
     let direct = root.join(name);
     if direct.join("fxmanifest.lua").is_file() || direct.join("__resource.lua").is_file() {
         return Some(direct);
+    }
+    if let Some(builtin) = builtin_resource(name) {
+        return Some(builtin);
     }
     let rd = std::fs::read_dir(root).ok()?;
     for e in rd.flatten() {
@@ -531,7 +544,12 @@ pub fn load(cfg: &ServerCfg, root: &Path) -> Loaded {
             Err(e) => l.log.push(format!("resource {e}")),
         }
     }
-    for name in &cfg.start {
+    let mut start = cfg.start.clone();
+    if !start.iter().any(|s| s == "oxmysql") {
+        start.insert(0, "oxmysql".into());
+        l.log.push("resource oxmysql: started automatically (builtin)".into());
+    }
+    for name in &start {
         add(name, root, &mut l, &mut stack);
     }
     l
@@ -640,8 +658,8 @@ convar_category 'PMA-Voice' {
         assert_eq!(cfg.endpoints, vec!["0.0.0.0:7790"]);
         let l = load(&cfg, &root.join("resources"));
         let names: Vec<&str> = l.resources.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, vec!["base", "voice"]);
-        let voice = &l.resources[1];
+        assert_eq!(names, vec!["oxmysql", "base", "voice"]);
+        let voice = &l.resources[2];
         assert_eq!(voice.client_files(), vec!["shared.lua", "client/a.lua", "client/b.lua"]);
         assert_eq!(voice.server_files(), vec!["shared.lua", "server/main.lua"]);
         assert!(l.log.iter().any(|s| s.contains("base: missing file missing.lua")));

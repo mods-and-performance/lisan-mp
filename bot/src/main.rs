@@ -289,6 +289,7 @@ struct Bot {
     /// --hurtable: health now, and until when it is dead (0: alive).
     hp: i16,
     dead_until: u64,
+    downed_enabled: bool,
 }
 
 /// --tour: where a bot is in its round.
@@ -839,6 +840,7 @@ fn main() {
                 queue: Vec::new(),
                 hp: HURTABLE_HP,
                 dead_until: 0,
+                downed_enabled: false,
             }
         })
         .collect();
@@ -907,8 +909,10 @@ fn main() {
                 b.model_set = true;
                 if c.hurtable && !c.tour && !c.showcase {
                     b.cl.send_blob(blob::KIND_HELLO_COMBAT, &[]);
+                    b.cl.send_blob(blob::KIND_DOWNED, &[]);
                     b.hp = HURTABLE_HP;
                     b.dead_until = 0;
+                    b.downed_enabled = false;
                     b.cl.set_node(id, NODE_HEALTH, health(b.hp, false));
                 }
                 if c.scripts {
@@ -984,11 +988,23 @@ fn main() {
                         }
                     }
                     blob::KIND_HELLO_COMBAT => println!("{}: combat on, pvp rule {:?}", b.cl.name, body.first()),
+                    blob::KIND_DOWNED if body.len() == 1 => b.downed_enabled = body[0] != 0,
+                    blob::KIND_DOWNED => {
+                        if body.len() == 7 && u16::from_le_bytes([body[0], body[1]]) == id {
+                            (b.hp, b.dead_until) = match body[2] {
+                                1 => (0, u64::MAX), // Only the server ends a downed hold.
+                                2 => (HURTABLE_HP, 0),
+                                3 => (0, now + 6000),
+                                _ => continue,
+                            };
+                            b.cl.set_node(id, NODE_HEALTH, health(b.hp, body[2] == 3));
+                        }
+                    }
                     blob::KIND_HURT if c.hurtable && !c.tour && !c.showcase => {
                         if let Some((from, dmg, _)) = blob::read_hurt(&body) {
                             if b.dead_until == 0 {
                                 b.hp = (b.hp - dmg.min(i16::MAX as u16) as i16).max(0);
-                                let dead = b.hp == 0;
+                                let dead = b.hp == 0 && !b.downed_enabled;
                                 if dead {
                                     b.dead_until = now + 6000;
                                 }
@@ -1049,6 +1065,10 @@ fn main() {
                     b.said = turn;
                     b.cl.send_blob(blob::KIND_CHAT, LINES[turn % LINES.len()].as_bytes());
                 }
+            }
+            if b.dead_until == u64::MAX {
+                flush(b, &c, now, &mut rng);
+                continue;
             }
             let name_of = |cl: &Client, net: u16| {
                 cl.remotes.get(&net).and_then(|r| r.nodes.get(&NODE_IDENTITY)).map(|n| String::from_utf8_lossy(&n.1).into_owned())

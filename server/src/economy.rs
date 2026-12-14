@@ -258,6 +258,9 @@ pub struct Economy {
 
 impl Economy {
     pub fn start(mut db: Db, core: &mut Core) -> Result<Self, String> {
+        if let Outcome::Outfits(saved) = db.startup(Request { id: "outfits".into(), op: Op::Outfits })? {
+            core.outfits.load(saved);
+        }
         let old = core.heist.cash.clone();
         let Outcome::Imported(cash) = db.startup(Request {
             id: "startup".into(),
@@ -286,6 +289,12 @@ impl Economy {
     }
 
     fn receive(&mut self, core: &mut Core, reply: Reply) {
+        if reply.id.starts_with("outfit:") {
+            if let Err(err) = reply.result {
+                core.log.push(format!("outfit save failed: {err}"));
+            }
+            return;
+        }
         let result = reply
             .result
             .map(|out| {
@@ -367,17 +376,42 @@ impl Economy {
         self.submit(core, Ok(request), Destination::Admin(id, account, label));
     }
 
+    pub fn db_mut(&mut self) -> Option<&mut Db> {
+        self.db.as_mut()
+    }
+
     pub fn tick(&mut self, core: &mut Core, rt: Option<&Runtime>) {
         while let Some(reply) = self.db.as_mut().and_then(|d| d.poll().ok()) {
-            self.receive(core, reply)
+            if matches!(&reply.result, Ok(crate::db::Outcome::Sql(_))) {
+                if let Some(rt) = rt {
+                    rt.oxmysql().lock().unwrap().receive(core, reply);
+                    continue;
+                }
+            }
+            self.receive(core, reply);
+        }
+        if let Some(rt) = rt {
+            rt.oxmysql()
+                .lock()
+                .unwrap()
+                .tick(self.db_mut(), core, Some(rt));
         }
         for reward in std::mem::take(&mut core.heist.rewards) {
             let req = self.request(reward);
             self.rewards.push_back(req);
         }
         if let Some(db) = &mut self.db {
+            for (key, value) in std::mem::take(&mut core.outfits.dirty) {
+                self.seq += 1;
+                self.rewards.push_back(Request {
+                    id: format!("outfit:{}:{}", self.session, self.seq),
+                    op: Op::Put { script: "vimp:outfits".into(), key, value },
+                });
+            }
             while let Some(req) = self.rewards.pop_front() {
+                let outfit = matches!(req.op, Op::Put { .. });
                 match db.submit(req) {
+                    Ok(()) if outfit => (),
                     Ok(()) => self.pending.push_back(Destination::Heist),
                     Err(std::sync::mpsc::TrySendError::Full(req)) => {
                         self.rewards.push_front(req);
