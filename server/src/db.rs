@@ -11,6 +11,8 @@ pub struct Request {
 
 #[derive(Debug)]
 pub enum Op {
+    Economy(crate::economy::Operation),
+    Import(std::collections::BTreeMap<String, u32>),
     Account(String),
     Ledger {
         player: String,
@@ -44,6 +46,12 @@ pub struct Reply {
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
+    Imported(std::collections::BTreeMap<String, u32>),
+    Money {
+        value: i64,
+        cash: Vec<(String, i64)>,
+        duplicate: bool,
+    },
     Balance(Option<i64>),
     /// Up to 100 rows in ascending sequence order. Pass the last sequence as 'after'.
     Ledger(Vec<(i64, Entry)>),
@@ -113,6 +121,13 @@ impl Db {
         Ok(reply)
     }
 
+    pub(crate) fn startup(&mut self, request: Request) -> Result<Outcome, String> {
+        self.submit(request).map_err(|e| e.to_string())?;
+        let result = self.replies.recv().map_err(|e| e.to_string())?;
+        self.available += 1;
+        result.result
+    }
+
     fn stop(&mut self) -> thread::Result<()> {
         drop(self.sender.take());
         self.worker.take().map_or(Ok(()), |worker| worker.join())
@@ -165,6 +180,8 @@ fn migrate(db: &mut Connection) -> Result<(), Box<dyn std::error::Error>> {
 
 fn execute(db: &mut Connection, id: &str, op: Op) -> rusqlite::Result<Outcome> {
     match op {
+        Op::Economy(op) => crate::economy::execute(db, id, op),
+        Op::Import(old) => crate::economy::import(db, old),
         Op::Account(player) => Ok(Outcome::Balance(
             db.query_row(
                 "SELECT balance FROM accounts WHERE player=?",
