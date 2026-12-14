@@ -55,6 +55,7 @@ DWORD WINAPI hkPad(DWORD slot, XINPUT_STATE* state) {
         if (blocked(VH_BLOCK_PAD_NAV)) state->Gamepad.wButtons &= ~kPadNav;
         if (blocked(VH_BLOCK_PAD_ENTER)) state->Gamepad.wButtons &= ~XINPUT_GAMEPAD_Y;
         if (blocked(VH_BLOCK_PAD_LR)) state->Gamepad.wButtons &= ~(XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT);
+        if (blocked(VH_BLOCK_PAD_ALL)) state->Gamepad = {};
     }
     return r;
 }
@@ -156,6 +157,7 @@ bool __cdecl hkSdlButton(void* pad, int b) {
     if (down && sdlNav(b) && blocked(VH_BLOCK_PAD_NAV)) return false;
     if (down && b == kSdlNorth && blocked(VH_BLOCK_PAD_ENTER)) return false;
     if (down && (b == kSdlLeft || b == kSdlRight) && blocked(VH_BLOCK_PAD_LR)) return false;
+    if (down && blocked(VH_BLOCK_PAD_ALL)) return false;
     return down;
 }
 
@@ -168,6 +170,7 @@ int16_t __cdecl hkSdlAxis(void* pad, int a) {
             s->at.store(now, std::memory_order_relaxed);
         }
     }
+    if (blocked(VH_BLOCK_PAD_ALL)) return 0;
     return v;
 }
 
