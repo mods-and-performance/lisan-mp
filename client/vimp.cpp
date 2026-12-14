@@ -38,6 +38,7 @@
 #include "look.h"
 #include "combat.h"
 #include "ui_kit.h"
+#include "perfspan.h"
 #include "scripts.h"
 #include "voice.h"
 #include "phone.h"
@@ -134,6 +135,9 @@ struct Settings {
     int meleeReact = 1;                      // melee_react=1: cry + push on incoming melee hit
     int hurtApply = 1;                       // hurt_apply=1: APPLY_DAMAGE_TO_PED with SET_ENTITY_HEALTH fallback
     bool copyHitGuard = true;                // copy_hit_guard=1: undo incidental local damage from player copies
+    int hitGuardWaitMs = 600;                // hit_guard_wait: ms a server hurt may take to show in our health (0: the frame it came)
+    int aimPointM = 300;                     // aim_point_m: the aim point this far along the camera's line (was 60)
+    bool copyMaxHealth = true;               // copy_max_health=1: a player copy's top health is its player's (164+ holds)
     int copyHealthFloor = 100;               // copy_health_floor: living player copy keeps at least this much health
     int respawnMs = 400;                     // respawn_ms: how soon a dead copy respawns once its player is alive again
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
@@ -147,6 +151,8 @@ struct Settings {
     // it bails out at once when the range is 0). anymeans_range: 0 by default; the old values were 0.2-2.0.
     float anyMeansRange = 0.0f;
     bool aheadAdapt = false;                 // ahead_adapt=1: less ahead where the recorded path turns (corners, tight turns)
+    bool keepForTaker = true;                // keep_for_taker=1: a street car someone else takes stays for its new driver
+    bool aheadTrueErr = true;                // ahead_true_err=1: with ahead_ms, judge how far off a copy is by its real pose
     int aheadMs = 500;                       // ahead_ms: the ped follows the pose this much later (0 off; 400-700 halve the error)
     bool noRate = false;                     // no_rate=1: never SET_PED_MOVE_RATE_OVERRIDE (crash suspect)
     int taskMs = 0;                          // task_ms: a new walk order this often (0: follow.h's 200 ms)
@@ -387,6 +393,8 @@ void loadSettings() {
     g_cfg.noRate = iniString("no_rate", "0") == "1";
     g_cfg.aheadMs = std::atoi(iniString("ahead_ms", "500").c_str());
     g_cfg.aheadAdapt = iniString("ahead_adapt", "0") == "1";
+    g_cfg.aheadTrueErr = iniString("ahead_true_err", "1") != "0";
+    g_cfg.keepForTaker = iniString("keep_for_taker", "1") != "0";
     g_cfg.anyMeansRange = static_cast<float>(std::atof(iniString("anymeans_range", "0").c_str()));
     g_cfg.taskCheck = std::atoi(iniString("task_check", "0").c_str());
     g_cfg.aimFace = iniString("aim_face", "1") != "0";
@@ -412,6 +420,9 @@ void loadSettings() {
     g_cfg.meleeReact = std::atoi(iniString("melee_react", "1").c_str());
     g_cfg.hurtApply = std::atoi(iniString("hurt_apply", "1").c_str());
     g_cfg.copyHitGuard = iniString("copy_hit_guard", "1") != "0";
+    g_cfg.hitGuardWaitMs = std::clamp(std::atoi(iniString("hit_guard_wait", "600").c_str()), 0, 5000);
+    g_cfg.copyMaxHealth = iniString("copy_max_health", "1") != "0";
+    g_cfg.aimPointM = std::clamp(std::atoi(iniString("aim_point_m", "300").c_str()), 20, 1000);
     g_cfg.copyHealthFloor = std::clamp(std::atoi(iniString("copy_health_floor", "100").c_str()), 0, 200);
     g_cfg.respawnMs = std::clamp(std::atoi(iniString("respawn_ms", "400").c_str()), 0, 5000);
     g_cfg.shotDamage = std::atoi(iniString("shot_damage", "0").c_str());
@@ -456,6 +467,8 @@ void loadSettings() {
          "ahead_ms %d, lead_ms %d, voice %d, debug %d, dev %d",
          (int)g_cfg.playersOnly, (int)g_cfg.carCommand, (unsigned long long)g_cfg.carFallback, g_cfg.carClear, g_cfg.carSnap,
          g_cfg.carPull, g_cfg.aheadMs, g_cfg.leadMs, (int)g_cfg.voice, (int)g_cfg.debug, (int)g_cfg.dev);
+    logf("fixes: hit_guard_wait=%d copy_max_health=%d aim_point_m=%d ahead_true_err=%d keep_for_taker=%d", g_cfg.hitGuardWaitMs,
+         (int)g_cfg.copyMaxHealth, g_cfg.aimPointM, (int)g_cfg.aheadTrueErr, (int)g_cfg.keepForTaker);
 }
 
 // ---- network ------------------------------------------------------------------------------------
@@ -556,6 +569,9 @@ struct Remote {
     Ped ped;
     bool spawned = false;
     uint64_t nextSpawnTry = 0;
+    // A crowd copy waiting to be made (crowd.h): since when it has been in range for it (0: not waiting), and how far.
+    uint64_t queuedAt = 0;
+    float queuedD = 0;
     int spawnFails = 0;
     uint64_t lastTask = 0;
     bool standing = false;
@@ -1514,6 +1530,11 @@ void mapFriendsStep(uint64_t now) {
 // ---- remote peds --------------------------------------------------------------------------------
 void deletePedNow(Remote& rm);
 void deletePed(Remote& rm) {
+    if (!rm.spawned) return deletePedNow(rm);
+    perfspan::Span span(perfspan::g_delete);
+    deletePedNow(rm);
+}
+void deletePedNow(Remote& rm) {
     dropBlip(rm);
     clothes::forget(rm);
     rm.aimOrder = aimorder::State{};
@@ -3308,6 +3329,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     }
     if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) mirrorMeasure(rm, p, err, now);
     rm.lastErr = err;
+    float truePos[3] = {p.pos[0], p.pos[1], p.pos[2]};
+    bool ledAhead = false;
     if (g_cfg.aheadMs > 0 && speed > 1.0f) {
         // ahead_ms: follow the pose this much later (the ped runs ~0.4 s behind what it is given); measured
         // above against the real one. For a player past its newest pose this is poseAt's extrapolation.
@@ -3335,6 +3358,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             p.pos[1] = pf.pos[1];
             p.vel[0] = pf.vel[0];
             p.vel[1] = pf.vel[1];
+            ledAhead = true;
         }
     }
 
@@ -3477,6 +3501,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     }
     tg.heading = p.heading;
     tg.gait = p.flags & GAIT_MASK;
+    if (ledAhead && g_cfg.aheadTrueErr) {
+        tg.haveTrue = true;
+        for (int i = 0; i < 3; ++i) tg.truePos[i] = truePos[i];
+    }
     {
         Pose pa;  // the path 0.7 s later, from the timeline (the mirror has 1.5 s of it; a player 0.12 s, then a guess)
         if (g_cfg.leadMs > 0 && poseAt(rm, renderTime(rm, now) + static_cast<uint32_t>(g_cfg.leadMs), pa) &&
@@ -4476,9 +4504,12 @@ void aimPoint(float out[3]) {
     Vector3 cam = CAM::GET_FINAL_RENDERED_CAM_COORD();
     Vector3 rot = CAM::GET_FINAL_RENDERED_CAM_ROT(2);
     float yaw = rot.z, pitch = rot.x;  // radians in this build (the tag calibration found it)
-    out[0] = cam.x - std::sin(yaw) * std::cos(pitch) * 60.f;
-    out[1] = cam.y + std::cos(yaw) * std::cos(pitch) * 60.f;
-    out[2] = cam.z + std::sin(pitch) * 60.f;
+    // aim_point_m: how far along the camera's line. Shots are judged on a line from the shooter's chest to this point;
+    // at 60 m the camera sitting off the shoulder bent that line enough to miss a target 150 m or more away.
+    float m = static_cast<float>(g_cfg.aimPointM);
+    out[0] = cam.x - std::sin(yaw) * std::cos(pitch) * m;
+    out[1] = cam.y + std::cos(yaw) * std::cos(pitch) * m;
+    out[2] = cam.z + std::sin(pitch) * m;
 }
 
 void pushNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& data) {
@@ -6206,12 +6237,36 @@ void perf(double passMs) {
     most = std::max(most, passMs);
     longest = std::max(longest, gap);
     slow += gap > 100.0;
+    static std::vector<float> gaps;
+    gaps.push_back(static_cast<float>(gap));
     double span = static_cast<double>(t.QuadPart - since.QuadPart) / static_cast<double>(freq.QuadPart);
     if (span < 10.0) return;
     int copies = 0;
     for (auto& [id, rm] : g_remotes) copies += rm.spawned;
-    logf("perf: %.1f frames a second, longest %.0f ms, %d over 100 ms | our part %.2f ms a frame, most %.1f | %s, %d copies", n / span,
-         longest, slow, sum / n, most, !g_online ? "single player" : g_myId >= 0 ? "joined" : "joining", copies);
+    // Gaps between our ticks (a frame, give or take), with their count: at 8 frames a second a 10 s p99 is the worst.
+    std::sort(gaps.begin(), gaps.end());
+    auto pct = [&](double q) { return gaps.empty() ? 0.0 : static_cast<double>(gaps[std::min(gaps.size() - 1, static_cast<size_t>(q * gaps.size()))]); };
+    logf("perf: %.1f frames a second, longest %.0f ms, %d over 100 ms | gaps p50 %.0f p95 %.0f p99 %.0f ms of %d | our part %.2f ms a "
+         "frame, most %.1f | %s, %d copies",
+         n / span, longest, slow, pct(0.5), pct(0.95), pct(0.99), n, sum / n, most,
+         !g_online ? "single player" : g_myId >= 0 ? "joined" : "joining", copies);
+    // Where our part goes, as total ms over the window and the most at once (perfspan.h). Only once there is a crowd.
+    using perfspan::Section;
+    const std::pair<const char*, Section*> parts[] = {{"drive", &perfspan::g_drive}, {"look", &perfspan::g_look},
+                                                      {"moods", &perfspan::g_moods}, {"host", &perfspan::g_hostStep},
+                                                      {"hide", &perfspan::g_hideFar}, {"people", &perfspan::g_people},
+                                                      {"sweep", &perfspan::g_sweep}, {"delete", &perfspan::g_delete}};
+    if (copies || perfspan::g_look.n || perfspan::g_delete.n) {
+        std::string line;
+        char b[64];
+        for (auto& [name, s] : parts) {
+            snprintf(b, sizeof b, "%s%s %.0f/%.1f ms x%d", line.empty() ? "" : ", ", name, s->ms, s->most, s->n);
+            line += b;
+        }
+        logf("perf parts (total/most, count): %s", line.c_str());
+    }
+    for (auto& [name, s] : parts) s->clear();
+    gaps.clear();
     n = slow = 0;
     sum = most = longest = 0;
     since = t;
@@ -6299,11 +6354,11 @@ void tickBody() {
     noJackStep(me, nowMs());
     mapFriendsStep(now);
     heist::step(me, now);
-    people::step(me, now);
+    { perfspan::Span span(perfspan::g_people); people::step(me, now); }
     police::step(me, now);
     csync::step(me, now);
     crowd::frame(me, now);
-    crowd::hideFar(me, now);
+    { perfspan::Span span(perfspan::g_hideFar); crowd::hideFar(me, now); }
     chauffeur::step(me, now);
     marks::step(now);
     music::step(me, now);
@@ -6407,7 +6462,7 @@ void tickBody() {
             if (mirror != g_remotes.end()) mirror->second.events.push_back({static_cast<uint32_t>(now), EVENT_JUMP, {}});
         }
         sendStage2(me, now);
-        crowd::hostStep(me, now);
+        { perfspan::Span span(perfspan::g_hostStep); crowd::hostStep(me, now); }
         recordPose(now, p, myModel);
         feedMirror(now, p, myModel);
     }
@@ -6420,6 +6475,8 @@ void tickBody() {
     }
 
     // Players who left, or the server stopped sending (out of range, or gone).
+    {
+    perfspan::Span sweepSpan(perfspan::g_sweep);
     for (auto it = g_remotes.begin(); it != g_remotes.end();) {
         Remote& rm = it->second;
         bool stale = it->first != kMirrorId && rm.lastSeen && now - rm.lastSeen > 5000;
@@ -6444,9 +6501,11 @@ void tickBody() {
             ++it;
         }
     }
+    }
 
     if (me.valid()) {
         // Spawning runs on crowd::spawnerMain (its own script fiber) so tick() never blocks 100-250 ms on spawnPed/spawnVehicle.
+        perfspan::Span span(perfspan::g_drive);
         for (auto& [id, rm] : g_remotes) {
             if (!rm.spawned) continue;
             drive(id, rm, nowMs());

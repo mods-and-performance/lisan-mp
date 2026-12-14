@@ -296,7 +296,10 @@ bool punching(Remote& rm, uint64_t now) {
 void step(Ped me, uint64_t now) {
     if (g_myId < 0 || !me.valid()) return;
     ours(me, now);
-    if (crowd::canRun()) hostMoods(now);
+    if (crowd::canRun()) {
+        perfspan::Span span(perfspan::g_moods);
+        hostMoods(now);
+    }
 }
 
 }  // namespace people

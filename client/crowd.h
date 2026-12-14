@@ -422,6 +422,7 @@ void hostStep(Ped me, uint64_t now) {
     }
     if (now - g_lookAt >= 500) {
         g_lookAt = now;
+        perfspan::Span span(perfspan::g_look);
         look(me, now);
     }
     if (twins) {
@@ -578,13 +579,27 @@ Vehicle carOf(uint16_t net) {
     return Vehicle{};
 }
 // A copy of a car whose owner no longer shares it, with that player at its door: they took it themselves.
+// keep_for_taker=1: any player, not only its owner: the one whose copy sits in it, else the nearest within 6 m. When
+// player B took player A's street car, everyone else's copy of it went and came back made anew once B's car arrived.
 bool keptFor(uint16_t id, const Remote& rm) {
     if (!rm.crowd || rm.kind != ENTITY_VEHICLE || !rm.spawned || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) return false;
-    auto o = g_remotes.find(rm.owner);
-    if (o == g_remotes.end() || o->second.kind != ENTITY_PLAYER || !o->second.spawned) return false;
-    Vector3 a = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), b = ENTITY::GET_ENTITY_COORDS(o->second.ped, FALSE);
-    if (std::hypot(a.x - b.x, a.y - b.y) > 6.0f) return false;
-    hand(rm.owner, id, rm.ped, 5000);
+    Vector3 a = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+    uint16_t to = 0;
+    float best = 6.0f;
+    for (auto& [pid, p] : g_remotes) {
+        if (p.kind != ENTITY_PLAYER || p.crowd || !p.spawned || !ENTITY::DOES_ENTITY_EXIST(p.ped)) continue;
+        if (pid != rm.owner && !g_cfg.keepForTaker) continue;
+        if (vh::invoke<Entity>(0xE5D157829F6B52FEull, p.ped, FALSE) == rm.ped) {  // GET_VEHICLE_PED_IS_USING: in it
+            to = pid;
+            break;
+        }
+        Vector3 b = ENTITY::GET_ENTITY_COORDS(p.ped, FALSE);
+        float d = std::hypot(a.x - b.x, a.y - b.y);
+        if (d <= best) best = d, to = pid;
+    }
+    if (!to) return false;
+    if (to != rm.owner) logf("crowd: car %u: player %u took it from player %u: kept for them", id, to, rm.owner);
+    hand(to, id, rm.ped, 5000);
     return true;
 }
 
@@ -688,7 +703,11 @@ void frame(Ped me, uint64_t now) {
 
 // ---- the others: copies ---------------------------------------------------------------------------------------------
 int g_made = 0, g_failed = 0;
-uint64_t g_madeMs = 0;
+uint64_t g_madeMs = 0;  // elapsed across the spawn's script yields: not the game's work alone
+// Over the 10 s window (report): copies made, how long they waited in range first, the one being made now.
+int g_winMade = 0;
+uint64_t g_winWait = 0, g_winWaitMost = 0, g_winElapsedMost = 0;
+uint16_t g_inFlight = 0;
 
 // A person of the crowd, moved as a player's copy is (follow.h), without what only players do.
 void drivePed(uint16_t id, Remote& rm, uint64_t now) {
@@ -751,6 +770,7 @@ void drivePed(uint16_t id, Remote& rm, uint64_t now) {
 // Copies further off than this are not made, and past kHideM they go: another player's streets, far down the road, cost
 // as much as ours.
 constexpr float kShowM = 180.f, kHideM = 230.f;
+int g_winHidden = 0;
 void hideFar(Ped me, uint64_t now) {
     static uint64_t next = 0;
     if (now < next || !me.valid()) return;
@@ -760,6 +780,7 @@ void hideFar(Ped me, uint64_t now) {
         if (!rm.crowd || !rm.spawned || rm.left || rm.taken || isTwin(id) || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
         Vector3 at = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
         if (std::hypot(at.x - mine.x, at.y - mine.y) < kHideM) continue;
+        ++g_winHidden;
         deletePed(rm);
         rm.nextSpawnTry = now + 1000;
     }
@@ -771,9 +792,15 @@ uint16_t nextToMake(Ped me, uint64_t now, Pose& at) {
     uint16_t best = 0;
     float bestD = 1e9f;
     for (auto& [id, rm] : g_remotes) {
-        if (!rm.crowd || rm.spawned || rm.left || !rm.haveInfo || now < rm.nextSpawnTry) continue;
+        if (!rm.crowd || rm.spawned || rm.left || !rm.haveInfo) { rm.queuedAt = 0; continue; }
+        // Measurement (report): a copy in range waits from here; which one is picked is as before.
         Pose p;
         if (!poseAt(rm, renderTime(rm, now), p)) continue;
+        float d = std::hypot(p.pos[0] - mine.x, p.pos[1] - mine.y);
+        if (d > kShowM) { rm.queuedAt = 0; continue; }
+        if (!rm.queuedAt) rm.queuedAt = now;
+        rm.queuedD = d;
+        if (now < rm.nextSpawnTry) continue;
         if (rm.kind == ENTITY_PED && (p.flags & F_VEHICLE) && !vehicleFor(rm.vehNet).valid()) continue;
         // A car put down on top of us would throw us about.
         if (rm.kind == ENTITY_VEHICLE && d < 4.0f) continue;
@@ -816,12 +843,15 @@ void spawnerMain() {
         if (!id) continue;
         uint8_t kind = g_remotes[id].kind;
         uint64_t wanted = g_remotes[id].model, model = wanted;
+        uint64_t waitedSince = g_remotes[id].queuedAt;
+        g_inFlight = id;
         // A model that would not load twice: a plain one that does.
         if (g_remotes[id].spawnFails >= 2) model = kind == ENTITY_VEHICLE ? g_cfg.carFallback : g_cfg.model;
         Entity made;
         BOOL ok = kind == ENTITY_VEHICLE ? spawnVehicle(model, vec(p.pos[0], p.pos[1], p.pos[2]), p.heading, &made)
                                          : spawnPed(model, vec(p.pos[0], p.pos[1], p.pos[2]), p.heading, &made);
         uint64_t now = nowMs();
+        g_inFlight = 0;
         ok = ok && made.valid();
         auto f = g_remotes.find(id);
         bool still = f != g_remotes.end() && !f->second.left && !f->second.spawned && f->second.kind == kind && f->second.model == wanted;
@@ -844,6 +874,13 @@ void spawnerMain() {
         }
         ++g_made;
         g_madeMs += now - t0;
+        ++g_winMade;
+        g_winElapsedMost = std::max<uint64_t>(g_winElapsedMost, now - t0);
+        if (waitedSince && t0 >= waitedSince) {
+            g_winWait += t0 - waitedSince;
+            g_winWaitMost = std::max<uint64_t>(g_winWaitMost, t0 - waitedSince);
+        }
+        rm.queuedAt = 0;
         if (kind == ENTITY_VEHICLE) {
             carMade(rm, made, wanted);
         } else {
@@ -863,6 +900,32 @@ void spawnerMain() {
         }
         setState(id, rm, "made", now);
     }
+}
+
+// Every 10 s, the spawn queue as it stands (measurement for docs/SYNC-V2.md's scheduler work; nothing changes here):
+// copies in range not made yet by why (ready, a driver waiting for its car, waiting to try again, being made now), the
+// oldest wait overall and within 60 m, and over the window: made (how long they waited, elapsed per create) and hidden.
+void queueReport(uint64_t now) {
+    int ready = 0, onCar = 0, retry = 0, making = 0;
+    uint64_t oldest = 0, oldestNear = 0;
+    for (auto& [id, rm] : g_remotes) {
+        if (!rm.crowd || rm.spawned || rm.left || !rm.queuedAt) continue;
+        uint64_t age = now >= rm.queuedAt ? now - rm.queuedAt : 0;
+        oldest = std::max(oldest, age);
+        if (rm.queuedD <= 60.f) oldestNear = std::max(oldestNear, age);
+        if (id == g_inFlight) ++making;
+        else if (now < rm.nextSpawnTry) ++retry;
+        else if (rm.kind == ENTITY_PED && rm.vehNet && !vehicleFor(rm.vehNet).valid()) ++onCar;
+        else ++ready;
+    }
+    int queued = ready + onCar + retry + making;
+    if (queued || g_winMade || g_winHidden)
+        logf("crowd perf: queue %d (ready %d, on a car %d, retry %d, making %d), oldest %.1f s, within 60 m %.1f s | "
+             "made %d, waited %.1f s on average, most %.1f s, elapsed per create most %llu ms | hidden %d",
+             queued, ready, onCar, retry, making, oldest / 1000.0, oldestNear / 1000.0, g_winMade,
+             g_winMade ? g_winWait / 1000.0 / g_winMade : 0.0, g_winWaitMost / 1000.0, (unsigned long long)g_winElapsedMost,
+             g_winHidden);
+    g_winMade = 0, g_winWait = g_winWaitMost = g_winElapsedMost = 0, g_winHidden = 0;
 }
 
 // Every 10 s on the games that show copies: how many are told, made, how long they take and how far off they are.
@@ -886,10 +949,11 @@ void report(uint64_t now) {
         err += rm.lastErr;
         worst = std::max(worst, static_cast<double>(rm.lastErr));
     }
+    queueReport(now);
     if (!cars && !peds) return;
     int up = carsUp + pedsUp;
     logf("crowd: copies: %d of %d cars, %d of %d people | %.2f m off on average, worst %.2f | %d made, %llu ms each, %d failed | "
-         "ride height told for %d, %d more than 8 cm low, the lowest %.2f m", carsUp, cars,
+         "ride height told for %d, %d more than 8 cm low, the lowest %.2f m (ms each: elapsed, across script waits)", carsUp, cars,
          pedsUp, peds, up ? err / up : 0.0, worst, g_made, (unsigned long long)(g_made ? g_madeMs / g_made : 0), g_failed, rideKnown, low, sunk);
 }
 

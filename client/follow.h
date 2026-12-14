@@ -49,6 +49,11 @@ struct Target {
     // when the timeline has it. Better than pos + vel * t, which cuts no corner.
     bool haveAhead = false;
     float ahead[3] = {};
+    // Where it really is now, when `pos` was moved ahead to lead the ped (vimp.cpp ahead_ms): how far off the ped is
+    // (placing it, pushing it along) is judged against this. Against the point ahead a sprinter on time looked 3.5 m
+    // behind, was pushed every frame and placed back every ~10 s.
+    bool haveTrue = false;
+    float truePos[3] = {};
 };
 
 struct State {
@@ -91,21 +96,29 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
         s.lastTask = 0;
         s.standing = false;
     };
+    // How far off it really is (see truePos): what decides placing it and pushing it along.
+    float tdx = dx, tdy = dy, therr = herr;
+    if (t.haveTrue) {
+        tdx = t.truePos[0] - cur[0], tdy = t.truePos[1] - cur[1];
+        float tdz = t.truePos[2] - cur[2];
+        therr = std::sqrt(tdx * tdx + tdy * tdy);
+        o.err = std::sqrt(tdx * tdx + tdy * tdy + tdz * tdz);
+    }
     if (mode == SET || o.err > k.teleportM) {
-        place(t.pos);
+        place(t.haveTrue ? t.truePos : t.pos);
         return o;
     }
-    if (speed > 0.5f) o.behind = (dx * t.vel[0] + dy * t.vel[1]) / speed;
-    if (mode == LEAD && herr > 2.0f && k.farSlideRate > 0) {  // far: pushed along each frame (from 2 m: from 3 m a
+    if (speed > 0.5f) o.behind = (tdx * t.vel[0] + tdy * t.vel[1]) / speed;
+    if (mode == LEAD && therr > 2.0f && k.farSlideRate > 0) {  // far: pushed along each frame (from 2 m: from 3 m a
         // long sprint still left the crew 8 m back and placed on the player every few seconds, 21:26)
-        float fix = std::fmin((herr - 1.0f) * k.farSlideRate, 8.0f);
+        float fix = std::fmin((therr - 1.0f) * k.farSlideRate, 8.0f);
         o.setVel = true;
-        o.vel[0] = t.vel[0] + dx / herr * fix;
-        o.vel[1] = t.vel[1] + dy / herr * fix;
+        o.vel[0] = t.vel[0] + tdx / therr * fix;
+        o.vel[1] = t.vel[1] + tdy / therr * fix;
         o.vel[2] = curVel[2];
-    } else if (mode == LEAD && herr > 3.0f && k.farSlideRate <= 0) {  // far: part of the way, once in a while
+    } else if (mode == LEAD && therr > 3.0f && k.farSlideRate <= 0) {  // far: part of the way, once in a while
         if (now - s.lastTask >= k.taskEveryMs) {
-            float at[3] = {cur[0] + dx * 0.5f, cur[1] + dy * 0.5f, t.pos[2]};
+            float at[3] = {cur[0] + tdx * 0.5f, cur[1] + tdy * 0.5f, t.pos[2]};
             place(at);
             o.heading = false;
         }

@@ -128,3 +128,17 @@ dev=0
 ; vista=1 and top_cam=<m>: a camera from above for the tests. jump_mode=test: each jump way in turn.
 ;autotest=1
 ;observe=1
+
+; Fixes being tried (all on by default). For the in-game test, each can be turned off to compare with how it was;
+; vimp.log says at the start which are on ("fixes:").
+; hit_guard_wait: how long (ms) a hit from another player may take to show in your health. 0: as before (health could
+; drop, jump back up, then drop again).
+;hit_guard_wait=600
+; copy_max_health=0: player copies keep their model's top health (150), as before; their player's 164+ did not hold.
+;copy_max_health=1
+; aim_point_m: shots are judged along a line to a point this far along your camera's aim. 60 was before (long shots missed).
+;aim_point_m=300
+; ahead_true_err=0: a running copy is judged by where it is led to, as before (it was pushed and put back every ~10 s).
+;ahead_true_err=1
+; keep_for_taker=0: a street car someone else takes goes and is made again for you, as before.
+;keep_for_taker=1

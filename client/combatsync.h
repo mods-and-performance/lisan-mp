@@ -46,6 +46,7 @@ struct Track {
     int tamed = -1;  // -1 not yet, 0 invincible, 1 damageable, 2 made mortal for owner's death
     Ped killedPed;
     bool wasInVeh = false;
+    int maxSet = 0;  // the top health given to this copy (copy_max_health)
 };
 std::map<uint16_t, Track> g_tracks;
 
@@ -125,6 +126,13 @@ bool hasDamage(Ped p) { return hasPart(p, kDamagePart); }
 uint32_t normWeapon(uint64_t w) {
     uint32_t lo = static_cast<uint32_t>(w & 0xFFFFFFFFull);
     return lo == 0xA2719263u ? kUnarmed : lo;
+}
+
+void raiseMaxHealth(Ped p, int h) {
+    __try {
+        if (PED::GET_PED_MAX_HEALTH(p) < h) PED::SET_PED_MAX_HEALTH(p, h);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
 }
 
 void setHealth(Ped p, int h, Entity killer) {
@@ -341,6 +349,21 @@ void copyHitGuard(Ped me, uint64_t now) {
     bool dead = ENTITY::IS_ENTITY_DEAD(me) != 0;
     int real = g_hurtSinceGuard;
     g_hurtSinceGuard = 0;
+    // A server hurt (onHurt) may show in our health a frame or more after it came (APPLY_DAMAGE_TO_PED; g_hurt checks
+    // at 300 ms). Counted only on the frame it came, the drop a frame later looked like a copy's doing and was put
+    // back, then taken again: health bounced. So what came stays owed for hit_guard_wait and explains drops till then.
+    static int owed = 0;
+    static uint64_t owedUntil = 0;
+    bool explained = real > 0;
+    if (g_cfg.hitGuardWaitMs > 0) {
+        if (real > 0) owed += real, owedUntil = now + static_cast<uint64_t>(g_cfg.hitGuardWaitMs);
+        if (now >= owedUntil) owed = 0;
+        int drop = lastHp > 0 ? std::max(0, lastHp - hp) : 0;
+        int paid = std::min(drop, owed);
+        owed -= paid;
+        real = paid;
+        explained = explained || paid > 0;
+    }
     if (lastHp > 0 && hp < lastHp - real && !dead) {
         for (auto& [id, rm] : g_remotes) {
             if (id == kMirrorId || rm.crowd || !rm.spawned || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
@@ -355,7 +378,7 @@ void copyHitGuard(Ped me, uint64_t now) {
             break;
         }
     }
-    if (real > 0) ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY(me);
+    if (explained) ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY(me);
     lastHp = dead ? -1 : hp;
 }
 
@@ -414,6 +437,12 @@ void step(Ped me, uint64_t now) {
             t.tamed = -1;
             if (g_cfg.copyTarget) tame(id, rm);
             else ENTITY::SET_ENTITY_INVINCIBLE(rm.ped, TRUE);
+        }
+        // A made person's top health is its model's (150 for most): 164 or more from its player was cut back every
+        // time ("did not hold"). Its top is raised to its player's.
+        if (g_cfg.copyMaxHealth && rm.haveHealth && rm.health > 0 && t.maxSet < rm.health) {
+            raiseMaxHealth(rm.ped, rm.health);
+            t.maxSet = rm.health;
         }
         GameCopy g;
         g.ped = rm.ped;

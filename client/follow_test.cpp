@@ -172,6 +172,24 @@ int main(int argc, char** argv) {
                     r.placed);
     bool ok = blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
+    {
+        // A sprinter right on its pose, led 0.5 s ahead (3.5 m at 7 m/s): judged by where it really is, it is not
+        // pushed along or placed; judged by the point ahead, it was (the ~10 s snap-back).
+        follow::Params k;
+        k.farSlideRate = 2.0f;
+        k.teleportM = 3.0f;
+        follow::Target t{};
+        float cur[3] = {0, 0, 0}, curV[3] = {7, 0, 0};
+        t.pos[0] = 3.5f, t.vel[0] = 7.0f, t.gait = 3;
+        follow::State s1, s2;
+        follow::Step old = follow::step(follow::LEAD, k, s1, t, cur, curV, 1000);
+        t.haveTrue = true;  // truePos: where it is, on the ped
+        follow::Step now = follow::step(follow::LEAD, k, s2, t, cur, curV, 1000);
+        bool fixed = (old.setVel || old.place) && !now.setVel && !now.place && now.task && now.goal[0] > 3.5f;
+        std::printf("  sprint led ahead: before %s, judged by its real pose %s\n", old.place ? "placed" : old.setVel ? "pushed" : "left",
+                    now.place ? "placed" : now.setVel ? "pushed" : "left alone, still ordered ahead");
+        ok = ok && fixed;
+    }
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");
     return ok ? 0 : 1;
 }
