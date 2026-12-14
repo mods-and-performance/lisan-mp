@@ -64,7 +64,8 @@ behind a tunnel and register its address (`addr=`), or wait for the relay.
 
 ## Setting it up on a PC
 
-`vimp config lookup https://vimp.example.net` (the release can carry a default). Behind a tunnel,
+Nothing to set: a release uses `https://join.patrolradar.us`. `vimp config lookup https://vimp.example.net` picks another
+service, and `vimp config lookup off` turns invites off (then a host's address is never sent to a service). Behind a tunnel,
 `vimp config invite_addr <tunnel host:port>` makes the window register the tunnel's address in place of yours. The installer registers `vimp://`
 for the current user (HKCU\Software\Classes\vimp); `vimp.exe register-links` does it again.
 

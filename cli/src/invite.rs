@@ -40,14 +40,19 @@ pub fn parse(input: &str) -> Option<Invite> {
     Some(Invite { code, password })
 }
 
-/// The lookup service: VIMP_LOOKUP, else the config's `lookup`.
+/// The invite service a release uses when the config names no other.
+pub const DEFAULT_SERVICE: &str = "https://join.patrolradar.us";
+
+/// The lookup service: VIMP_LOOKUP, else the config's `lookup`, else `DEFAULT_SERVICE`. Anything that is not a web
+/// address (`vimp config lookup off`) turns invites off.
 pub fn service(config: Option<String>) -> Result<String, String> {
     std::env::var("VIMP_LOOKUP")
         .ok()
         .or(config)
+        .or_else(|| Some(DEFAULT_SERVICE.to_string()))
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
-        .ok_or_else(|| "no invite service set: `vimp config lookup https://...` (docs/INVITES.md)".to_string())
+        .ok_or_else(|| "invites are off: `vimp config lookup https://...` sets the invite service (docs/INVITES.md)".to_string())
 }
 
 fn curl() -> Command {
@@ -230,6 +235,7 @@ mod tests {
         std::env::remove_var("VIMP_LOOKUP");
         assert_eq!(service(Some("https://vimp.example.net/".into())).unwrap(), "https://vimp.example.net");
         assert!(service(Some("vimp.example.net".into())).is_err());
-        assert!(service(None).is_err());
+        assert!(service(Some("off".into())).is_err());
+        assert_eq!(service(None).unwrap(), DEFAULT_SERVICE);
     }
 }
