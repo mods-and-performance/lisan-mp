@@ -9,6 +9,7 @@
 
 mod heist;
 mod ride;
+mod seek;
 
 use vimp_proto::blob;
 use std::collections::BTreeMap;
@@ -273,6 +274,8 @@ struct Bot {
     trail: Vec<[f32; 3]>,
     crew_pos: Option<[f32; 3]>,
     crew_seat: (u16, i8),
+    /// --crew: asks the server where the leader is when it is out of range.
+    seek: seek::Seek,
     tour: Tour,
     ch: Chauffeur,
     hs: heist::Heister,
@@ -875,6 +878,7 @@ fn main() {
                 trail: Vec::new(),
                 crew_pos: None,
                 crew_seat: (0, 0),
+                seek: seek::Seek::default(),
                 tour: Tour::default(),
                 ch: Chauffeur::default(),
                 hs: heist::Heister::new(c.heist.as_deref().unwrap_or(""), c.center),
@@ -1025,6 +1029,18 @@ fn main() {
                             println!("{:7.1} {}: chat from {from}: {line}", now as f32 / 1000.0, b.cl.name);
                             let name = b.cl.name.clone();
                             b.hs.on_chat(&name, &line);
+                        }
+                    }
+                    // The answer to our /tp (seek.rs): there at once, the old path left behind; the leader is in
+                    // range again from there.
+                    blob::KIND_GOTO if c.crew => {
+                        if let Some((pos, _, to)) = blob::read_goto(&body) {
+                            println!("{:7.1} {}: to {to} at {:.1} {:.1} {:.1}", now as f32 / 1000.0, b.cl.name, pos[0], pos[1], pos[2]);
+                            b.trail.clear();
+                            b.crew_pos = Some(pos);
+                            b.crew_seat = (0, 0);
+                            b.cl.set_node(id, NODE_VEHICLE, vehicle(0, 0));
+                            b.cl.send_move(id, Pose { pos, ..Pose::default() }, now);
                         }
                     }
                     blob::KIND_GOTO if c.heist.is_some() => {
@@ -1203,6 +1219,8 @@ fn main() {
                 let leader = b.cl.remotes.iter().find(|(&n, r)| {
                     !r.timeline.is_empty() && name_of(&b.cl, n).is_some_and(|s| c.human(&s))
                 });
+                // Out of range (seek.rs): the leader's name, while it is in sight.
+                let seen = leader.and_then(|(&ln, _)| name_of(&b.cl, ln));
                 if let Some((&ln, r)) = leader {
                     let lp = r.timeline.at(r.timeline.last_t().unwrap()).unwrap();
                     let lveh = r.nodes.get(&NODE_VEHICLE).and_then(|n| read_vehicle(&n.1)).unwrap_or((0, -1));
@@ -1285,6 +1303,7 @@ fn main() {
                         b.cl.send_move(id, Pose { pos: p, heading, vel, flags: gait(vel), rot: [0.0; 2] }, now);
                     }
                 }
+                b.seek.step(&mut b.cl, seen.as_deref(), true, now);
             } else {
                 if center.is_none() {
                     // Beside the first player who is not a bot.

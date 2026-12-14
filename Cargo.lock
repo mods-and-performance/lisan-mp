@@ -2292,6 +2292,7 @@ name = "vimp-bot"
 version = "0.2.3"
 dependencies = [
  "vimp-proto",
+ "vimp-server",
 ]
 
 [[package]]

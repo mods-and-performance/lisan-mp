@@ -6,3 +6,7 @@ license = "MIT"
 
 [dependencies]
 vimp-proto = { path = "../proto" }
+
+[dev-dependencies]
+# seek.rs: the bots against the real server on the simulated network.
+vimp-server = { path = "../server" }

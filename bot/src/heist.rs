@@ -110,6 +110,8 @@ pub struct Heister {
     /// holdup: where it waits for the player; None once they came.
     post: Option<[f32; 3]>,
     hello: bool,
+    /// The player out of range: /tp to them (seek.rs).
+    seek: crate::seek::Seek,
     told: bool,
     trail: Vec<[f32; 3]>,
     /// Where along the trail the bot is: a point's number and a part.
@@ -510,8 +512,15 @@ impl Heister {
             let name = String::from_utf8_lossy(&r.nodes.get(&NODE_IDENTITY)?.1).into_owned();
             let human = r.kind == ENTITY_PLAYER && human(&name);
             let pose = human.then(|| r.timeline.last_t().and_then(|t| r.timeline.at(t))).flatten()?;
-            Some((pose, r.nodes.get(&NODE_VEHICLE).and_then(|x| read_vehicle(&x.1)).filter(|v| v.0 != 0)))
+            Some((pose, r.nodes.get(&NODE_VEHICLE).and_then(|x| read_vehicle(&x.1)).filter(|v| v.0 != 0), name))
         });
+        // The player out of range (its game loaded far from its first pose, a respawn): asked for, unless we wait at
+        // our post, are in a robbery, or (the robber) have a place of our own to rob.
+        let want = self.post.is_none()
+            && self.view.phase == PHASE_NONE
+            && (self.helper || self.cop || (self.trail.len() as f32) * POINT_M < 60.0);
+        self.seek.step(cl, found.as_ref().map(|f| f.2.as_str()), want, now);
+        let found = found.map(|f| (f.0, f.1));
         let player = found.map(|f| f.0);
         if let (Some(post), Some(p)) = (self.post, player) {
             if gap(post, p.pos) < 15.0 {
