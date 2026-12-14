@@ -49,6 +49,38 @@ Entity lockdown `relaxed`: no crowd either, players' own cars still go; `strict`
 Client files, events, state bags and replicated convars travel as *blobs* (`docs/PROTOCOL.md`). The server only
 sends them to a vimp.asi that said HELLO_SCRIPTS.
 
+## Client targeting (ox_target, qtarget, look-at menus)
+
+Client Lua gets FiveM-shaped helpers for aiming at players and vehicles. They are installed when a resource starts
+(`client/scripts_target.cpp`, maths in `client/target.h`, wired from `vimp.cpp`).
+
+**Screen position** — `GetScreenCoordFromWorldCoord` / `World3dToScreen2d` use the same projection as the name tags
+(`projectWith` in `client/ui.h`, camera read on build 1.0.2.1: yaw = `rot.z`, pitch = `rot.x`, radians). Normalised
+`0..1` coordinates, `(0,0)` top left. Behind the camera or nearer than 0.2 m: `false` and `-1, -1`.
+
+**Camera** — `GetGameplayCamCoord` / `GetFinalRenderedCamCoord`, `GetGameplayCamRot` / `GetFinalRenderedCamRot`
+(degrees: pitch, roll 0, yaw), `GetGameplayCamFov` (degrees).
+
+**Raycast** — `StartShapeTestLosProbe`, `StartExpensiveSynchronousShapeTestLosProbe`, `StartShapeTestRay`, and
+`GetShapeTestResult` / `GetShapeTestResultIncludingMaterial`. Each probe runs at once (no async native wait).
+
+The ray tries **both**:
+
+1. The game's shape test on build 1.0.2.1: `START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE` and
+   `GET_SHAPE_TEST_RESULT` (ViceHook natives).
+2. **VI:MP's fallback** — axis-aligned boxes around entities the client knows: your ped, your cars, other players'
+   copies, their cars, crowd copies (`scriptTargets` in `vimp.cpp`).
+
+The nearer hit wins; VI:MP's box hit only replaces the game's when it is at least 0.05 m closer (boxes are rougher
+than models). `RaycastGameplayCamera(distance, flags?, ignorePed?)` returns an extra string:
+`"game"` or `"vimp"` for who answered.
+
+**Entity identity** — `GetEntityType` (0 none, 1 ped, 2 vehicle, 3 object), `GetEntityServerId` (player owner, `-1`
+for crowd/unknown), `NetworkGetNetworkIdFromEntity` / `NetToPed` / `NetToVeh` (a player's net id is their server id),
+`NetworkGetPlayerIndexFromPed`, `IsPedAPlayer`.
+
+Offline maths only (no server): `build/client/Release/scripts_test.exe --math`.
+
 ## Testing without the game
 
 `vimp-bot --scripts` says HELLO_SCRIPTS and prints what it receives; `--event name:hex` sends an event with its
