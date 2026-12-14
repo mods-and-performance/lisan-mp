@@ -480,7 +480,8 @@ inline void tag(const TagView& v) {
     text(d, tx, ty, subSize, BOLD, kSand, a, 0, false, 40);
 }
 
-// The player list, top right.
+// The player list, at the right edge; `top` is how far down it starts (a fraction of the height), below the
+// game's wanted stars and cash.
 struct RowView {
     std::string name, state;
     uint32_t colour = kOk;       // the dot; the state takes it too unless it is the plain one
@@ -490,11 +491,12 @@ struct RowView {
 };
 
 inline void playerList(const std::vector<RowView>& rows, size_t more, const std::string& title, const std::string& summary,
-                       const std::string& keyName) {
-    float w = u(430), pad = u(14), rowH = u(31), x = W - u(24) - w, y = u(40);
+                       const std::string& keyName, float top = 0.30f) {
+    float w = u(430), pad = u(14), rowH = u(31), x = W - u(24) - w;
     float band = u(4), headH = u(46);
     float footH = more ? u(30) : u(8);
     float h = band + headH + (rows.empty() ? rowH : rows.size() * rowH) + footH;
+    float y = std::max(u(40), std::min(top * H, H - h - u(24)));
     rect(x, y, w, h, kNight0, kPlateA);
     stripe(x, y, w, band);
     float ty = y + band;

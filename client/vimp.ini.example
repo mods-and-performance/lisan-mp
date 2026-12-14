@@ -49,6 +49,8 @@ tag_lead_ms=33
 ; The player list, top right (1/0), and the key that shows and hides it.
 players_list=1
 players_key=F3
+; where the player list starts, as a fraction of the screen's height (0 is the top; 0.30 clears the stars and cash)
+players_top=0.30
 ; Corner notices when a player comes near or leaves and when the connection drops or comes back (1/0).
 notices=1
 ; Everything bigger or smaller (0.5 to 3).

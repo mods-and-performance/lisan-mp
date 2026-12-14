@@ -5,7 +5,7 @@
 //   player and red for one that is down.
 // - The connection badge, bottom left: the VI:MP wordmark, a dot (green connected, amber joining, red no
 //   answer), the server, our name and the ping.
-// - The player list, top right (players_key, F3 by default, shows and hides it), with ourselves first.
+// - The player list, on the right below the game's stars and cash (players_key, F3 by default, shows and hides it), with ourselves first.
 // - Notices, top left, when a player comes near or leaves, and when the link drops.
 //
 // This file turns the game's players into plain views; ui_kit.h draws them (the look, the typeface, the
@@ -21,6 +21,7 @@ namespace ui {
 struct UiSettings {
     bool list = true;            // players_list=0: no list
     int listKey = VK_F3;         // players_key=F3
+    float listTop = 0.30f;       // players_top: where the list starts, a fraction of the screen's height
     float tagRange = 150.0f;     // tag_range: no tag past this many metres
     bool notices = true;         // notices=0: no toasts
     float scale = 1.0f;          // ui_scale: everything bigger or smaller
@@ -34,6 +35,7 @@ void load() {
     s.scale = static_cast<float>(std::atof(iniString("ui_scale", "1").c_str()));
     if (s.scale < 0.5f || s.scale > 3.0f) s.scale = 1.0f;
     s.leadMs = std::clamp(static_cast<float>(std::atof(iniString("tag_lead_ms", "33").c_str())), -200.0f, 200.0f);
+    s.listTop = std::clamp(static_cast<float>(std::atof(iniString("players_top", "0.30").c_str())), 0.0f, 0.9f);
     std::string k = iniString("players_key", "F3");
     int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
     if (fnum >= 1 && fnum <= 24) s.listKey = VK_F1 + fnum - 1;
@@ -329,7 +331,7 @@ void playerList(const std::vector<Row>& rows, bool meValid) {
     char sum[48], key[8];
     snprintf(sum, sizeof sum, "%zu near", rows.size());
     snprintf(key, sizeof key, "F%d", s.listKey - VK_F1 + 1);
-    kit::playerList(out, rows.size() - n, "PLAYERS", sum, key);
+    kit::playerList(out, rows.size() - n, "PLAYERS", sum, key, s.listTop);
 }
 
 // ---- text chat ------------------------------------------------------------------------------------------

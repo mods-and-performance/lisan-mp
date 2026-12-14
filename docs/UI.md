@@ -40,6 +40,7 @@ without a native that is not tested yet.
 |---|---|---|
 | `tag_range` | 150 | metres up to which tags show |
 | `players_list` | 1 | 0: no list |
+| `players_top` | 0.30 | where the player list starts on the right, as a fraction of the screen's height; 0.30 clears the game's wanted stars and cash |
 | `players_key` | F3 | key for the list (F4 to F10 belong to larp and ViceHook; F11 is the debug panel) |
 | `notices` | 1 | 0: no notices |
 | `ui_scale` | 1 | everything bigger or smaller (0.5 to 3) |
