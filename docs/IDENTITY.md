@@ -38,7 +38,7 @@ To redo an image: `sh design/shot.sh banner.html 1280 720`.
 
 **In the game** (`client/ui_kit.h`) the interface has its own set, so it does not look like the game's: lime `#C6FF00`
 in place of flamingo, ice `#B8E6FF` in place of aqua, graphite `#08090B` behind, dark text on lime. The table above is
-the window's and the covers'.
+the covers'. The window (`launcher/launcher.css`) wears the in-game set too, so it matches the menu.
 
 Flamingo never means an error: the danger red leans orange so the two are not confused.
 

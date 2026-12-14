@@ -1406,7 +1406,7 @@ pub fn run(from_explorer: bool) -> Result<(), String> {
     let mut web = WebContext::new(data);
     let ipc_host = host.clone();
     let webview = WebViewBuilder::new_with_web_context(&mut web)
-        .with_background_color((11, 9, 20, 255))
+        .with_background_color((8, 9, 11, 255))
         .with_custom_protocol("vimp".into(), |_id, req| serve(req))
         .with_ipc_handler(move |req: Request<String>| ipc_host.on_message(req.body()))
         .with_devtools(std::env::var_os("VIMP_UI_DEVTOOLS").is_some())

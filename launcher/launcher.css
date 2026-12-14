@@ -1,3 +1,23 @@
+/* The window wears the in-game interface's colours (client/ui_kit.h): lime on graphite, ice in place of aqua.
+ * design/vimp.css keeps the covers' set; these names are the same, so every rule below follows. */
+:root {
+  --night-0: #08090b;
+  --night-1: #101215;
+  --night-2: #1b1e22;
+  --night-3: #272b30;
+  --line: #353a41;
+  --flamingo: #c6ff00;
+  --sunset: #ff9a4d;
+  --aqua: #b8e6ff;
+  --sun: #e4ff7a;
+  --sand: #f6f8f5;
+  --mist: #a3abb0;
+  --mist-2: #687078;
+  --ok: #4be38a;
+  --warn: #ffc247;
+  --danger: #ff5a3c;
+}
+
 html, body { height: 100%; }
 body { min-width: 1100px; overflow: hidden; user-select: none; cursor: default; display: grid; grid-template-rows: 40px 1fr 34px; background: var(--night-0); font-size: 14px; }
 
@@ -42,7 +62,7 @@ main { display: grid; grid-template-columns: 1fr 470px; min-height: 0; }
 .addsrv .host { flex: 1 1 280px; } .addsrv .port { flex: 0 0 130px; min-width: 0; } .addsrv .name { flex: 0 1 220px; }
 .addsrv input[type=number]::-webkit-inner-spin-button { display: none; }
 .addsrv .ghost { color: var(--mist); }
-.tag { color: var(--aqua); font-size: 11px; font-family: var(--display); font-weight: 700; letter-spacing: .1em; border: 1px solid rgba(39,211,195,.45); padding: 1px 5px; margin-left: 8px; vertical-align: 2px; }
+.tag { color: var(--aqua); font-size: 11px; font-family: var(--display); font-weight: 700; letter-spacing: .1em; border: 1px solid rgba(184,230,255,.45); padding: 1px 5px; margin-left: 8px; vertical-align: 2px; }
 .enter .btn2.rm:hover { border-color: var(--danger); color: var(--danger); }
 /* Host server: Advanced */
 .adv-head { cursor: pointer; display: flex; align-items: center; gap: 8px; }
@@ -80,7 +100,7 @@ tbody tr.offline { opacity: .45; }
 /* ---- detail ---- */
 .detail { background: var(--night-0); border-left: 1px solid var(--night-2); display: flex; flex-direction: column; min-height: 0; }
 .photo { height: 250px; position: relative; background: var(--night-2) 30% 40% / cover; flex: none; }
-.photo::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(11,9,20,0) 35%, rgba(11,9,20,.92) 100%); }
+.photo::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(8,9,11,0) 35%, rgba(8,9,11,.92) 100%); }
 .photo .over { position: absolute; left: 26px; right: 26px; bottom: 16px; z-index: 1; }
 .photo .mode { color: var(--aqua); font-size: 14px; }
 .photo h2 { font-family: var(--display); font-weight: 900; font-style: italic; text-transform: uppercase; font-size: 46px; line-height: .95; margin-top: 2px; }
@@ -220,7 +240,7 @@ main.only-host .list, main.only-host .detail { display: none; }
 .host-status .head small { font-family: var(--display); font-weight: 700; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--mist-2); }
 .host-status .state { display: flex; align-items: center; gap: 12px; font-family: var(--display); font-weight: 900; font-style: italic; font-size: 46px; text-transform: uppercase; line-height: 1; margin-top: 6px; }
 .host-status .state i { width: 14px; height: 14px; background: var(--mist-2); transform: skewX(-12deg); }
-.host-status .state.on i { background: var(--ok); box-shadow: 0 0 0 4px rgba(62,224,161,.18); }
+.host-status .state.on i { background: var(--ok); box-shadow: 0 0 0 4px rgba(75,227,138,.18); }
 .host-status .state.bad i { background: var(--danger); }
 .host-status .who { display: block; margin-top: 8px; color: var(--mist); font-size: 14px; } .host-status .who b { color: var(--sand); font-weight: 600; }
 .host-status .stats { margin: 0 26px; }
