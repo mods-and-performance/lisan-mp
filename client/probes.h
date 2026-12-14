@@ -1300,6 +1300,12 @@ inline void step(Ped me, uint64_t now) {
         }
     }
 
+    // Someone joined while it ran: stop and put everything back, so no one sees the test car or a swapped model.
+    if (s.runner.running && countOtherPlayers() > 0) {
+        logf("probe: another player connected: stopping");
+        s.runner.stop(now, cleanupGame, logFn);
+    }
+
     if (s.runner.running) {
         auto stepFn = [&](StepId id, uint64_t t, uint64_t, Resources& res) -> StepResult {
             Ped curMe = PLAYER::PLAYER_PED_ID();
