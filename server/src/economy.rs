@@ -367,9 +367,25 @@ impl Economy {
         self.submit(core, Ok(request), Destination::Admin(id, account, label));
     }
 
+    pub fn db_mut(&mut self) -> Option<&mut Db> {
+        self.db.as_mut()
+    }
+
     pub fn tick(&mut self, core: &mut Core, rt: Option<&Runtime>) {
         while let Some(reply) = self.db.as_mut().and_then(|d| d.poll().ok()) {
-            self.receive(core, reply)
+            if matches!(&reply.result, Ok(crate::db::Outcome::Sql(_))) {
+                if let Some(rt) = rt {
+                    rt.oxmysql().lock().unwrap().receive(core, reply);
+                    continue;
+                }
+            }
+            self.receive(core, reply);
+        }
+        if let Some(rt) = rt {
+            rt.oxmysql()
+                .lock()
+                .unwrap()
+                .tick(self.db_mut(), core, Some(rt));
         }
         for reward in std::mem::take(&mut core.heist.rewards) {
             let req = self.request(reward);

@@ -24,6 +24,12 @@ if IS_SERVER then
     function LaunderMoney(player, amount, basisPoints, request, cb)
         host.money('launder', player, 'dirty', amount, basisPoints, request, cb)
     end
+    function __vimp_db_call(method, query, parameters, cb, invoker)
+        host.sql(method, query, parameters, cb, invoker)
+    end
+    function __vimp_invoke_cb(cb, ...)
+        return cb(...)
+    end
 end
 
 -- ---- vectors ---------------------------------------------------------------------------------

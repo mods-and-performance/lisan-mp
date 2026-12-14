@@ -10,6 +10,7 @@ pub mod ace;
 pub mod combat;
 pub mod db;
 pub mod economy;
+pub mod oxmysql;
 pub mod heist;
 pub mod http;
 pub mod ident;

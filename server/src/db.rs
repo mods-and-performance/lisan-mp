@@ -11,6 +11,7 @@ pub struct Request {
 
 #[derive(Debug)]
 pub enum Op {
+    Sql(crate::oxmysql::Work),
     Economy(crate::economy::Operation),
     Import(std::collections::BTreeMap<String, u32>),
     Account(String),
@@ -58,6 +59,7 @@ pub enum Outcome {
     Value(Option<Vec<u8>>),
     Applied,
     Duplicate,
+    Sql(crate::oxmysql::SqlResult),
 }
 
 pub struct Db {
@@ -189,6 +191,7 @@ fn migrate(db: &mut Connection) -> Result<(), Box<dyn std::error::Error>> {
 
 fn execute(db: &mut Connection, id: &str, op: Op) -> rusqlite::Result<Outcome> {
     match op {
+        Op::Sql(work) => Ok(Outcome::Sql(crate::oxmysql::execute(db, work)?)),
         Op::Economy(op) => crate::economy::execute(db, id, op),
         Op::Import(old) => crate::economy::import(db, old),
         Op::Account(player) => Ok(Outcome::Balance(
