@@ -21,7 +21,7 @@ Use the permanent car ID from `exports.vimp:ListVehicles(player)` in these comma
 | `/removekeys <car> <player>` | Owner revokes that spare |
 | `/lock <car>` or `/unlock <car>` | Owner or spare holder within 10 m in the same bucket |
 
-Ownership always grants keys. Spare keys are tied to accounts and survive reconnects during the server process. A restart clears spares and resets locks to unlocked. A spare authorizes door locks only. The built-in trunk interface remains owner-only.
+Ownership always grants keys. Spare keys are tied to accounts. With vimp_db configured, garage saves persist shared keys and lock state across restarts. Existing cars start unlocked with no spares on first migration. A spare authorizes door locks only. The built-in trunk interface remains owner-only.
 
 ## Server Lua
 

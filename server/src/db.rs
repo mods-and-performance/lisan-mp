@@ -173,7 +173,7 @@ const MIGRATIONS: &[&str] = &["
     ) STRICT;
     CREATE INDEX ledger_player ON ledger(player,seq);
     CREATE TABLE kv(script TEXT, key TEXT, value BLOB NOT NULL, PRIMARY KEY(script,key)) STRICT;
-", crate::vehicles::SCHEMA, crate::inventory::SCHEMA];
+", crate::vehicles::SCHEMA, crate::inventory::SCHEMA, crate::vehicles::ACCESS];
 
 fn connect(path: PathBuf) -> Result<Connection, String> {
     let mut db = Connection::open(path).map_err(|e| e.to_string())?;

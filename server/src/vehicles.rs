@@ -20,6 +20,8 @@ CREATE INDEX vehicles_owner ON vehicles(owner);";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Car {
+    pub(crate) locked: bool,
+    pub(crate) keys: BTreeSet<String>,
     id: u32,
     pub(crate) owner: String,
     model: i64,
@@ -28,6 +30,13 @@ pub struct Car {
     // plate[8], fuel, engine, preset, primary, secondary, eight (slot,item) pairs
     props: Vec<u8>,
 }
+pub(crate) const ACCESS: &str = "
+ALTER TABLE vehicles ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE vehicle_keys (
+ vehicle INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+ account TEXT NOT NULL, PRIMARY KEY(vehicle,account)
+) STRICT;";
+
 fn number(b: &[u8]) -> f32 {
     f32::from_le_bytes(b[..4].try_into().unwrap())
 }
@@ -53,12 +62,13 @@ impl Car {
     }
 }
 pub(crate) fn save(db: &Connection, c: Car) -> rusqlite::Result<Outcome> {
-    db.execute(
-        "INSERT INTO vehicles(id,owner,model,plate,fuel,health,colours,mods,x,y,z,heading,state)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+    let tx = db.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO vehicles(id,owner,model,plate,fuel,health,colours,mods,x,y,z,heading,state,locked)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET plate=excluded.plate, fuel=excluded.fuel,
          health=excluded.health, colours=excluded.colours, mods=excluded.mods,
-         x=excluded.x, y=excluded.y, z=excluded.z, heading=excluded.heading, state=excluded.state",
+         x=excluded.x, y=excluded.y, z=excluded.z, heading=excluded.heading, state=excluded.state, locked=excluded.locked",
         params![
             c.id,
             c.owner,
@@ -72,9 +82,14 @@ pub(crate) fn save(db: &Connection, c: Car) -> rusqlite::Result<Outcome> {
             c.at[1],
             c.at[2],
             c.at[3],
-            c.state
+            c.state, c.locked
         ],
     )?;
+    tx.execute("DELETE FROM vehicle_keys WHERE vehicle=?", [c.id])?;
+    for account in c.keys {
+        tx.execute("INSERT INTO vehicle_keys VALUES (?,?)", params![c.id, account])?;
+    }
+    tx.commit()?;
     Ok(Outcome::Applied)
 }
 pub(crate) fn load(db: &mut Connection) -> rusqlite::Result<Outcome> {
@@ -84,7 +99,7 @@ pub(crate) fn load(db: &mut Connection) -> rusqlite::Result<Outcome> {
         [],
     )?;
     let mut stmt = tx.prepare(
-        "SELECT id,owner,model,plate,fuel,health,colours,mods,x,y,z,heading,state FROM vehicles",
+        "SELECT id,owner,model,plate,fuel,health,colours,mods,x,y,z,heading,state,locked FROM vehicles",
     )?;
     let cars = stmt
         .query_map([], |r| {
@@ -99,8 +114,13 @@ pub(crate) fn load(db: &mut Connection) -> rusqlite::Result<Outcome> {
             if !valid(&props) {
                 return Err(rusqlite::Error::InvalidQuery);
             }
+            let id: u32 = r.get(0)?;
+            let keys = tx.prepare_cached("SELECT account FROM vehicle_keys WHERE vehicle=?")?
+                .query_map([id], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
             Ok(Car {
-                id: r.get(0)?,
+                keys,
+                locked: r.get(13)?,
+                id,
                 owner: r.get(1)?,
                 model: r.get(2)?,
                 props,
@@ -117,13 +137,11 @@ pub(crate) fn load(db: &mut Connection) -> rusqlite::Result<Outcome> {
 pub(crate) type Shared = Arc<Mutex<Garage>>;
 #[derive(Default)]
 pub(crate) struct Garage {
-    pub(crate) keys: BTreeSet<(u32, String)>,
-    pub(crate) locked: BTreeSet<u32>,
     pub(crate) cars: BTreeMap<u32, Car>,
     players: BTreeMap<u16, String>,
     // Reserve synchronously in Lua, allocate the entity on the next network tick.
     pub(crate) active: BTreeMap<u32, (u16, u16)>,
-    dirty: BTreeSet<u32>,
+    pub(crate) dirty: BTreeSet<u32>,
     pub(crate) changed: BTreeSet<u32>,
     last_save: u64,
     awaiting_pose: BTreeMap<u16, u64>,
@@ -159,6 +177,8 @@ impl Garage {
         self.cars.insert(
             id,
             Car {
+                locked: false,
+                keys: BTreeSet::new(),
                 id,
                 owner,
                 model,
@@ -327,7 +347,7 @@ impl Core {
                 let mut props = c.props.clone();
                 // Only the server can append a lock byte. Keep unlocked cars compatible
                 // with clients that understand the original fixed-size garage packet.
-                if g.locked.contains(&id) {
+                if g.cars[&id].locked {
                     props.push(1);
                 }
                 body.extend(&props);
@@ -461,6 +481,26 @@ mod tests {
         assert_eq!(g.cars[&id].state, "impounded");
         assert_eq!(g.cars[&stored].state, "stored");
         assert_eq!(g.cars[&id].at, [1., 2., 3., 4.]);
+    }
+    #[test]
+    fn shared_keys_and_lock_round_trip() {
+        let (core, id) = setup();
+        let mut g = core.garage.lock().unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(ACCESS).unwrap();
+        for enabled in [true, false] {
+            let car = g.cars.get_mut(&id).unwrap();
+            car.locked = enabled;
+            if enabled {
+                car.keys.insert("license:guest".into());
+            } else {
+                car.keys.clear();
+            }
+            save(&db, car.clone()).unwrap();
+            let Outcome::Vehicles(cars) = load(&mut db).unwrap() else { panic!() };
+            assert_eq!(cars, [car.clone()]);
+        }
     }
     #[test]
     fn persistence_and_restart_impound() {

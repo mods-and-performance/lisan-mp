@@ -264,18 +264,19 @@ fn prepare(
             let a = account(core, &w.src).ok_or("unknown player")?;
             let car = u32::try_from(w.n).map_err(|_| "invalid car")?;
             let owner = g.cars.get(&car).ok_or("unknown car")?.owner == a;
-            let has = owner || g.keys.contains(&(car, a.clone()));
+            let has = owner || g.cars[&car].keys.contains(&a);
             let ok = match w.op.as_str() {
                 "keys" => has,
                 "lock" => {
                     if !has || distance(core, &g, w.src.parse().unwrap(), car, false).is_none() {
                         return Err("no keys or too far away");
                     }
-                    match w.dst.as_str() {
-                        "true" => g.locked.insert(car),
-                        "false" => g.locked.remove(&car),
+                    g.cars.get_mut(&car).unwrap().locked = match w.dst.as_str() {
+                        "true" => true,
+                        "false" => false,
                         _ => return Err("invalid lock"),
                     };
+                    g.dirty.insert(car);
                     g.changed.insert(car);
                     true
                 }
@@ -284,10 +285,12 @@ fn prepare(
                     if !owner || a == target {
                         return Err("only owners can manage spare keys");
                     }
+                    g.dirty.insert(car);
+                    let keys = &mut g.cars.get_mut(&car).unwrap().keys;
                     if w.op == "give" {
-                        g.keys.insert((car, target));
+                        keys.insert(target);
                     } else {
-                        g.keys.remove(&(car, target));
+                        keys.remove(&target);
                     }
                     true
                 }
@@ -298,7 +301,7 @@ fn prepare(
             let p = w.src.parse().map_err(|_| "invalid player")?;
             let a = account(core, &w.src).ok_or("unknown player")?;
             let near = |car: u32| {
-                if g.cars.get(&car)?.owner != a || g.locked.contains(&car) {
+                if g.cars.get(&car)?.owner != a || g.cars[&car].locked {
                     return None;
                 }
                 distance(core, &g, p, car, true)
