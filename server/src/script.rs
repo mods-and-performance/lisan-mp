@@ -96,6 +96,8 @@ struct Host {
     /// The routing bucket of every player and entity that is not in 0 (`Runtime::set_buckets`, and what scripts set).
     buckets: HashMap<u16, u32>,
     downed: Vec<u16>,
+    /// carried player id -> carrier id
+    carry_by: HashMap<u16, u16>,
 }
 
 pub struct Runtime {
@@ -491,6 +493,13 @@ impl Runtime {
         })?)?;
         t.set("is_downed", lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().downed.contains(&id)))?)?;
         let h = host.clone();
+        t.set("is_carried", lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().carry_by.contains_key(&id)))?)?;
+        let h = host.clone();
+        t.set(
+            "get_carrier",
+            lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().carry_by.get(&id).copied().unwrap_or(0)))?,
+        )?;
+        let h = host.clone();
         t.set("revive", lua.create_function(move |_, id: u16| {
             h.lock().unwrap().out.push(Out::Revive(id));
             Ok(())
@@ -756,6 +765,14 @@ impl Runtime {
         self.host.lock().unwrap().downed = ids;
         for (event, id) in events {
             Self::dispatch(&self.host, &self.vms, event, &luaval_args(&id.to_string()), Some(id), false, None);
+        }
+    }
+
+    pub fn carry_events(&mut self, by: HashMap<u16, u16>, events: Vec<(&str, u16, u16)>) {
+        self.host.lock().unwrap().carry_by = by;
+        for (event, carrier, carried) in events {
+            let args = luaval_args(&carried.to_string());
+            Self::dispatch(&self.host, &self.vms, event, &args, Some(carrier), false, None);
         }
     }
 

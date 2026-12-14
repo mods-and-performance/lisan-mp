@@ -6437,7 +6437,7 @@ void goOffline(Ped me) {
     clothes::newSession();
     garage::reset();
     g_online = false;
-    csync::leaveDown();
+    csync::leaveCombat();
     g_myId = -1;
     g_refused.clear();
     g_lastFromServer = 0;
@@ -6452,7 +6452,7 @@ void goOnline() {
         ui::notice("Multiplayer", "could not find " + g_cfg.server, kit::kDanger);
         return;
     }
-    csync::leaveDown();
+    csync::leaveCombat();
     g_myId = -1;
     g_refused.clear();
     g_lastFromServer = g_lastHello = 0;
@@ -6480,6 +6480,7 @@ void tickBody() {
     noJackStep(me, nowMs());
     mapFriendsStep(now);
     csync::downFrame(me, now);
+    csync::carryFrame(me, now);
     heist::step(me, now);
     { perfspan::Span span(perfspan::g_people); people::step(me, now); }
     police::step(me, now);

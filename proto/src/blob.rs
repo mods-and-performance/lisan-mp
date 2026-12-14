@@ -50,6 +50,19 @@ pub const KIND_OUTFIT: u8 = 19;
 pub const KIND_DOWNED: u8 = 20;
 /// Owned vehicle lifecycle and owner property updates.
 pub const KIND_GARAGE: u8 = 21;
+/// Both ways: a player carrying another player's body (see `crate::carry` / client carry sync).
+pub const KIND_CARRY: u8 = 22;
+
+/// Client to server: first thing after WELCOME (body: nothing).
+pub const CARRY_HELLO: u8 = 0;
+/// Client to server: picked up `target` (u16 LE follows).
+pub const CARRY_PICKUP: u8 = 1;
+/// Client to server: threw or dropped `target`; u16 LE, then f32 x, y, z, heading.
+pub const CARRY_DROP: u8 = 2;
+/// Server to client: `carrier` carries `carried` (u16 LE each, then this byte).
+pub const CARRY_ON: u8 = 1;
+/// Server to client: carry ended; optional f32 x, y, z, heading when 21 bytes.
+pub const CARRY_OFF: u8 = 0;
 
 /// The PvP rule in the KIND_HELLO_COMBAT answer.
 pub const PVP_OFF: u8 = 0;
@@ -304,6 +317,56 @@ pub fn read_hurt(b: &[u8]) -> Option<(u16, u16, u64)> {
     read_hit(b)
 }
 
+/// Server CARRY_ON/OFF: carrier, carried, state, then landing on OFF.
+pub fn carry_sync(carrier: u16, carried: u16, on: bool, land: Option<([f32; 3], f32)>) -> Vec<u8> {
+    let mut v = Vec::with_capacity(if on { 5 } else { 21 });
+    v.extend_from_slice(&carrier.to_le_bytes());
+    v.extend_from_slice(&carried.to_le_bytes());
+    v.push(if on { CARRY_ON } else { CARRY_OFF });
+    if let Some((pos, heading)) = land {
+        v.extend(pos.iter().flat_map(|f| f.to_le_bytes()));
+        v.extend_from_slice(&heading.to_le_bytes());
+    }
+    v
+}
+
+pub fn read_carry_sync(b: &[u8]) -> Option<(u16, u16, u8, Option<([f32; 3], f32)>)> {
+    if b.len() < 5 {
+        return None;
+    }
+    let carrier = u16::from_le_bytes([b[0], b[1]]);
+    let carried = u16::from_le_bytes([b[2], b[3]]);
+    let state = b[4];
+    if state == CARRY_OFF && b.len() >= 21 {
+        let f = |i: usize| -> Option<f32> {
+            Some(f32::from_le_bytes(b.get(5 + i * 4..9 + i * 4)?.try_into().ok()?))
+        };
+        Some((carrier, carried, state, Some(([f(0)?, f(1)?, f(2)?], f(3)?))))
+    } else if state == CARRY_ON && b.len() == 5 {
+        Some((carrier, carried, state, None))
+    } else if state == CARRY_OFF && b.len() == 5 {
+        Some((carrier, carried, state, None))
+    } else {
+        None
+    }
+}
+
+pub fn read_carry_pickup(b: &[u8]) -> Option<u16> {
+    if b.first() != Some(&CARRY_PICKUP) || b.len() < 3 {
+        return None;
+    }
+    Some(u16::from_le_bytes([b[1], b[2]]))
+}
+
+pub fn read_carry_drop(b: &[u8]) -> Option<(u16, [f32; 3], f32)> {
+    if b.first() != Some(&CARRY_DROP) || b.len() < 19 {
+        return None;
+    }
+    let target = u16::from_le_bytes([b[1], b[2]]);
+    let f = |i: usize| -> Option<f32> { Some(f32::from_le_bytes(b.get(3 + i * 4..7 + i * 4)?.try_into().ok()?)) };
+    Some((target, [f(0)?, f(1)?, f(2)?], f(3)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,6 +385,20 @@ mod tests {
         assert_eq!(read_hit(&b), Some((7, 34, 0x1B06_D571_0000_0001)));
         assert_eq!(read_hurt(&hurt(3, 250, 0)), Some((3, 250, 0)));
         assert_eq!(read_hit(&b[..11]), None);
+    }
+
+    #[test]
+    fn carry_round_trip() {
+        let on = carry_sync(3, 9, true, None);
+        assert_eq!(read_carry_sync(&on), Some((3, 9, CARRY_ON, None)));
+        let off = carry_sync(3, 9, false, Some(([1.0, 2.0, 3.0], 90.0)));
+        assert_eq!(
+            read_carry_sync(&off),
+            Some((3, 9, CARRY_OFF, Some(([1.0, 2.0, 3.0], 90.0))))
+        );
+        assert_eq!(read_carry_pickup(&[CARRY_PICKUP, 2, 0]), Some(2));
+        let drop = [CARRY_DROP, 4, 0, 0, 0, 0x80, 0x3f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(read_carry_drop(&drop), Some((4, [1.0, 0.0, 0.0], 0.0)));
     }
 
     fn feed(a: &mut Asm, items: Vec<Item>) -> Vec<(u8, Vec<u8>)> {
