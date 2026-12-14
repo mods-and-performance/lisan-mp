@@ -22,6 +22,7 @@
 // 1 a drop on a copy in reach while we fight in melee (`meleeHit`, vimp.ini melee_blame) is ours as well, so punches
 // the record misses still hurt.
 #pragma once
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -312,7 +313,9 @@ struct HealthTrack {
         // Its player's health (alive only), set when it changes and again while this one differs; with death_sync, at
         // least copy_health_floor.
         int want = cfg.mirrorTarget(ownerHealth);
-        if (cfg.mirror && ownerHealth > 0 && !ownerDead && haveHere && here != want &&
+        // Within 1 is held: the game keeps a copy set to 164 at 163 (2026-12-14, the max raised to 164), and each
+        // retry counted as "did not hold" (512 in 2 minutes).
+        if (cfg.mirror && ownerHealth > 0 && !ownerDead && haveHere && std::abs(here - want) > 1 &&
             (!haveApplied || applied != want || now >= retryAt) && !g.dead()) {
             haveApplied = true;
             applied = want;
@@ -320,7 +323,7 @@ struct HealthTrack {
             g.setHealth(want);
             int back = 0;
             haveHere = g.health(back);
-            out.unheld = haveHere && back != want;
+            out.unheld = haveHere && std::abs(back - want) > 1;
             // Never above what was set: a set that lands late must not make its player's own loss read as ours.
             here = std::min(back, want);
         }

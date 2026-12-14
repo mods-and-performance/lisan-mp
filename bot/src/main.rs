@@ -81,6 +81,19 @@ struct Cfg {
     /// --hurtable: the bots take the players' hits (HELLO_COMBAT, then each KIND_HURT): their health goes down,
     /// at 0 they are dead for 6 s, then back at full health. Not with --tour or --showcase (they set health themselves).
     hurtable: bool,
+    /// --leader <name>: the real player is this one only (else any player whose name is not a bot's: with bots
+    /// in several processes, a bot not named with --prefix, Rosa or Jensen Huang, was taken for the player).
+    leader: Option<String>,
+}
+
+impl Cfg {
+    /// Is this player the real one the bots follow?
+    fn human(&self, name: &str) -> bool {
+        match &self.leader {
+            Some(l) => name == l,
+            None => !name.starts_with(&self.prefix) && !self.names.iter().any(|n| n == name),
+        }
+    }
 }
 
 /// The pistol (the one gun a give is known safe for) and a car seen in play (vimp-ingame.log).
@@ -89,7 +102,7 @@ const CAR_MODEL: u64 = 0xFC18_BB00_1EEE_AB2F;
 
 fn usage() -> ! {
     eprintln!(
-        "vimp-bot [--server 127.0.0.1:{DEFAULT_PORT}] [--count 3] [--prefix bot] [--radius 5] [--speed 1.4]\n\
+        "vimp-bot [--server 127.0.0.1:{DEFAULT_PORT}] [--count 3] [--prefix bot] [--leader <player name>] [--radius 5] [--speed 1.4]\n\
          \x20        [--center x,y,z] [--model 0x32EDCFD0174003E8] [--wander] [--seconds N] [--names Ana,Mateo] [--showcase] [--crew]\n\
          \x20        [--tour] [--hurtable] [--heist helper|robber|cop|holdup] [--watch] [--crowd|--streets] [--say \"5:a line;9:another\"] [--lag ms [--loss percent]]\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
@@ -128,6 +141,7 @@ fn cfg() -> Cfg {
         lag: 0,
         loss: 0,
         hurtable: false,
+        leader: None,
     };
     let mut a = std::env::args().skip(1);
     while let Some(k) = a.next() {
@@ -176,6 +190,7 @@ fn cfg() -> Cfg {
             }
             "--count" => c.count = v.parse().unwrap_or_else(|_| usage()),
             "--prefix" => c.prefix = v,
+            "--leader" => c.leader = Some(v),
             "--names" => c.names = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
             "--radius" => c.radius = v.parse().unwrap_or_else(|_| usage()),
             "--speed" => c.speed = v.parse().unwrap_or_else(|_| usage()),
@@ -383,7 +398,7 @@ fn chauffeur_step(b: &mut Bot, id: u16, c: &Cfg, now: u64) {
         let human = b.cl.remotes.iter().find(|(&n, r)| {
             r.kind == ENTITY_PLAYER
                 && !r.timeline.is_empty()
-                && name_of(&b.cl, n).is_some_and(|x| !x.starts_with(&c.prefix) && !c.names.contains(&x))
+                && name_of(&b.cl, n).is_some_and(|x| c.human(&x))
         });
         if let Some((&n, r)) = human {
             let p = r.timeline.at(r.timeline.last_t().unwrap()).unwrap();
@@ -1071,7 +1086,7 @@ fn main() {
                     let human = b.cl.remotes.iter().find(|(&n, r)| {
                         r.kind == ENTITY_PLAYER
                             && !r.timeline.is_empty()
-                            && name_of(&b.cl, n).is_some_and(|s| !s.starts_with(&c.prefix) && !c.names.contains(&s))
+                            && name_of(&b.cl, n).is_some_and(|s| c.human(&s))
                     });
                     if let Some((&n, r)) = human {
                         center = r.timeline.last_t().and_then(|t| r.timeline.at(t)).map(|p| p.pos);
@@ -1084,12 +1099,12 @@ fn main() {
             } else if c.chauffeur {
                 chauffeur_step(b, id, &c, now);
             } else if c.heist.is_some() {
-                b.hs.step(&mut b.cl, id, &c.names, &c.prefix, now);
+                b.hs.step(&mut b.cl, id, &|s: &str| c.human(s), now);
             } else if c.tour {
                 if center.is_none() {
                     // 3 m east of the first player who is not a bot.
                     let human = b.cl.remotes.iter().find(|(&n, r)| {
-                        !r.timeline.is_empty() && name_of(&b.cl, n).is_some_and(|s| !s.starts_with(&c.prefix) && !c.names.contains(&s))
+                        !r.timeline.is_empty() && name_of(&b.cl, n).is_some_and(|s| c.human(&s))
                     });
                     if let Some((&n, r)) = human {
                         let p = r.timeline.at(r.timeline.last_t().unwrap()).unwrap();
@@ -1115,7 +1130,7 @@ fn main() {
             } else if c.crew {
                 // The leader: the first player who is not a bot.
                 let leader = b.cl.remotes.iter().find(|(&n, r)| {
-                    !r.timeline.is_empty() && name_of(&b.cl, n).is_some_and(|s| !s.starts_with(&c.prefix) && !c.names.contains(&s))
+                    !r.timeline.is_empty() && name_of(&b.cl, n).is_some_and(|s| c.human(&s))
                 });
                 if let Some((&ln, r)) = leader {
                     let lp = r.timeline.at(r.timeline.last_t().unwrap()).unwrap();
@@ -1203,7 +1218,7 @@ fn main() {
                 if center.is_none() {
                     // Beside the first player who is not a bot.
                     let human = b.cl.remotes.iter().find(|(&n, r)| {
-                        !r.timeline.is_empty() && name_of(&b.cl, n).is_some_and(|s| !s.starts_with(&c.prefix) && !c.names.contains(&s))
+                        !r.timeline.is_empty() && name_of(&b.cl, n).is_some_and(|s| c.human(&s))
                     });
                     if let Some((&n, r)) = human {
                         let p = r.timeline.at(r.timeline.last_t().unwrap()).unwrap();
