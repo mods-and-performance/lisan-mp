@@ -41,6 +41,8 @@ pub struct Client {
     last_hello: Option<u64>,
     last_ping: Option<u64>,
     pings: u32,
+    /// Most recent outgoing player pose, excluding owned vehicles and NPCs.
+    pub last_pose: Option<Pose>,
     move_seq: u32,
     out: Vec<Vec<u8>>,
 }
@@ -64,6 +66,7 @@ impl Client {
             key: None,
             last_ping: None,
             pings: 0,
+            last_pose: None,
             move_seq: 0,
             out: Vec::new(),
         }
@@ -141,6 +144,7 @@ impl Client {
     /// My pose (or that of an entity of mine), stamped with the shared clock.
     pub fn send_move(&mut self, net: u16, pose: Pose, now: u64) {
         let (Some(_), Some(t)) = (self.id, self.server_now(now)) else { return };
+        if Some(net) == self.id { self.last_pose = Some(pose); }
         self.move_seq = self.move_seq.wrapping_add(1);
         self.out.push(Msg::Move { net, seq: self.move_seq, t, pose }.encode());
     }

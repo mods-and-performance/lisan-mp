@@ -160,6 +160,11 @@ impl Heister {
         self.ride.out();
     }
 
+    pub fn dismount(&mut self) {
+        self.ride.out();
+        self.sat = None;
+    }
+
     fn say(&self, cl: &mut Client, line: &str) {
         cl.send_blob(blob::KIND_CHAT, line.as_bytes());
     }
@@ -479,7 +484,7 @@ impl Heister {
 
     fn follow(&mut self, p: [f32; 3]) {
         match self.trail.last() {
-            Some(&q) if gap(p, q) > 40.0 => {
+            Some(&q) if super::displaced(p, q, 40.0) || super::displaced(p, self.here(), 150.0) => {
                 // The player was moved (a respawn, /tp): the old way leads nowhere.
                 self.trail = vec![p];
                 self.at = 0.0;
@@ -662,7 +667,8 @@ impl Heister {
             Some((p, _)) => p,
             None => self.hit_step(cl, now).unwrap_or_else(|| self.here()),
         };
-        let vel = [(p[0] - was[0]) / dt, (p[1] - was[1]) / dt, 0.0];
+        let vel = if gap(p, was) > 12.0 * dt { [0.0; 3] }
+            else { [(p[0] - was[0]) / dt, (p[1] - was[1]) / dt, 0.0] };
         let look = player.map_or([0.0, 1.0], |q| [q.pos[0] - p[0], q.pos[1] - p[1]]);
         let aim = if self.holdup { self.hold_up(cl, player, now) } else { None };
         if self.holdup {
@@ -679,4 +685,14 @@ impl Heister {
         let heading = if moving { heading_of(vel[0], vel[1]) } else { heading_of(look[0], look[1]) };
         cl.send_move(id, Pose { pos: p, heading, vel, flags: if in_car { F_VEHICLE } else { gait(vel) }, rot: [0.0; 2] }, now);
     }
+}
+
+#[test]
+fn reanchor_after_loading_and_when_left_behind() {
+    let mut h = Heister::new("holdup", None);
+    h.follow([0.; 3]);
+    h.follow([600., 0., 5.]);
+    assert_eq!(h.here(), [600., 0., 5.]);
+    for i in 1..=151 { h.follow([600., i as f32, 5.]); }
+    assert_eq!(h.here(), [600., 151., 5.]);
 }

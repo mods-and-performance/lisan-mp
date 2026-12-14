@@ -270,6 +270,7 @@ struct Bot {
     /// The showcase turn this bot last chatted in.
     said: usize,
     /// Crew mode: where this bot is, and the car (net, seat) it last said it sits in.
+    trail: Vec<[f32; 3]>,
     crew_pos: Option<[f32; 3]>,
     crew_seat: (u16, i8),
     tour: Tour,
@@ -796,6 +797,50 @@ fn gait(vel: [f32; 3]) -> u8 {
     if speed < 0.3 { 0 } else if speed < 2.2 { 1 } else if speed < 4.5 { 2 } else { 3 }
 }
 
+// Player coordinates are standing origins. Lower the resting origin once,
+// leaving terrain contact and the actual knocked-out task to the game.
+fn down_pose(mut p: Pose) -> Pose {
+    if p.flags & vimp_proto::F_FALL == 0 {
+        p.pos[2] -= 0.75;
+    }
+    p.flags = vimp_proto::F_FALL;
+    p.vel = [0.0; 3];
+    p
+}
+
+fn displaced(a: [f32; 3], b: [f32; 3], limit: f32) -> bool {
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>() > limit * limit
+}
+
+fn reset_crew_anchor(trail: &mut Vec<[f32; 3]>, pos: &mut Option<[f32; 3]>, leader: [f32; 3]) {
+    if trail.last().is_some_and(|&q| displaced(q, leader, 20.0))
+        || pos.is_some_and(|q| displaced(q, leader, 150.0)) {
+        *pos = None;
+        trail.clear();
+    }
+}
+
+#[test]
+fn crew_discards_both_path_and_fallback_after_load() {
+    let mut trail = vec![[0.; 3]];
+    let mut pos = Some([2., 0., 0.]);
+    reset_crew_anchor(&mut trail, &mut pos, [1., 0., 0.]);
+    assert!(pos.is_some());
+    reset_crew_anchor(&mut trail, &mut pos, [600., 0., 0.]);
+    assert!(trail.is_empty() && pos.is_none());
+    pos = Some([0.; 3]);
+    reset_crew_anchor(&mut trail, &mut pos, [600., 0., 0.]);
+    assert!(pos.is_none());
+}
+
+#[test]
+fn down_pose_stays_put_and_dismounts() {
+    let p = down_pose(Pose { pos: [2., 3., 4.], vel: [12., 1., 2.], flags: F_VEHICLE, ..Pose::default() });
+    assert_eq!(p.flags, vimp_proto::F_FALL);
+    assert_eq!(p.vel, [0.; 3]);
+    assert_eq!(down_pose(p).pos, [2., 3., 3.25]);
+}
+
 fn main() {
     let mut c = cfg();
     let recording = c.replay.as_deref().map(|path| {
@@ -827,6 +872,7 @@ fn main() {
                 shown: (i16::MIN, false, u64::MAX, false),
                 last_show: 0,
                 said: usize::MAX,
+                trail: Vec::new(),
                 crew_pos: None,
                 crew_seat: (0, 0),
                 tour: Tour::default(),
@@ -852,8 +898,7 @@ fn main() {
     let mut replay_start: Option<u64> = None;
     let mut last_flags = 0u8;
     let mut ghost_net: Option<u16> = None;
-    // Crew mode: where the leader walked (newest last), a point every 0.3 m.
-    let mut trail: Vec<[f32; 3]> = Vec::new();
+
     let period = Duration::from_millis(1000 / SEND_HZ);
     let mut buf = [0u8; 1500];
     println!("{} bot(s) -> {}", c.count, c.server);
@@ -992,7 +1037,7 @@ fn main() {
                     blob::KIND_DOWNED => {
                         if body.len() == 7 && u16::from_le_bytes([body[0], body[1]]) == id {
                             (b.hp, b.dead_until) = match body[2] {
-                                1 => (0, u64::MAX), // Only the server ends a downed hold.
+                                1 => (1, u64::MAX), // Only the server ends a downed hold.
                                 2 => (HURTABLE_HP, 0),
                                 3 => (0, now + 6000),
                                 _ => continue,
@@ -1067,6 +1112,12 @@ fn main() {
                 }
             }
             if b.dead_until == u64::MAX {
+                b.crew_seat = (0, 0);
+                b.hs.dismount();
+                b.cl.set_node(id, NODE_VEHICLE, vehicle(0, 0));
+                if let Some(p) = b.cl.last_pose {
+                    b.cl.send_move(id, down_pose(p), now);
+                }
                 flush(b, &c, now, &mut rng);
                 continue;
             }
@@ -1163,7 +1214,9 @@ fn main() {
                     // A weapon out while the leader has one out, lowered: the bots aim only at threats, which
                     // the game client picks. Unarmed otherwise.
                     b.cl.set_node(id, NODE_WEAPON, weapon(lweap.0, false));
+                    let trail = &mut b.trail;
                     if lveh.0 != 0 {
+                        trail.clear();
                         // In the leader's car: passenger seats 0, 1, 2 in turn, skipping the leader's own.
                         let seat = (0i8..3).filter(|&s| s != lveh.1).nth(k % 3).unwrap_or(0);
                         if b.crew_seat != (lveh.0, seat) {
@@ -1177,16 +1230,14 @@ fn main() {
                         if b.crew_seat.0 != 0 {
                             println!("{}: out of car {}", b.cl.name, b.crew_seat.0);
                             b.crew_seat = (0, 0);
+                            b.crew_pos = None;
                         }
                         b.cl.set_node(id, NODE_VEHICLE, vehicle(0, 0));
                         // On foot: on the leader's own path, 2 m, 3.5 m or 5 m back along it (bots take turns), so
                         // the height is the ground's where the leader walked (a spot beside it at the leader's
                         // height floated 2 m up on slopes, 21:19) and the way is one the leader could walk.
                         let lv = (lp.vel[0] * lp.vel[0] + lp.vel[1] * lp.vel[1]).sqrt();
-                        let jump = trail.last().map_or(0.0, |q| ((q[0] - lp.pos[0]).powi(2) + (q[1] - lp.pos[1]).powi(2)).sqrt());
-                        if jump > 20.0 {
-                            trail.clear(); // the leader was moved (a respawn, a load): the old path leads nowhere
-                        }
+                        reset_crew_anchor(trail, &mut b.crew_pos, lp.pos);
                         if trail.last().is_none_or(|q| ((q[0] - lp.pos[0]).powi(2) + (q[1] - lp.pos[1]).powi(2)).sqrt() > 0.3) {
                             trail.push(lp.pos);
                             if trail.len() > 400 {
@@ -1223,7 +1274,7 @@ fn main() {
                         let far = d > 30.0;
                         let speed = if far { d / dt } else { (lv + d * 0.8).min(7.5) };
                         let step = (speed * dt).min(d);
-                        let p = if d > 0.05 { [cur[0] + dx / d * step, cur[1] + dy / d * step, want[2]] } else { want };
+                        let p = if d > 0.05 { [cur[0] + dx / d * step, cur[1] + dy / d * step, cur[2] + (want[2] - cur[2]) * (step / d)] } else { want };
                         let vel = if far { [0.0; 3] } else { [(p[0] - cur[0]) / dt, (p[1] - cur[1]) / dt, 0.0] };
                         b.crew_pos = Some(p);
                         let heading = if vel[0].abs() + vel[1].abs() > 0.05 {
