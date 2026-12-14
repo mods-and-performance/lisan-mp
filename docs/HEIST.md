@@ -83,4 +83,14 @@ run or hit back). `/bring` gets it to you.
 
 ## The wire
 
+Cash reports without item locations (including the robber bot's) count only for crew members who already
+took part and are still inside the store before the getaway. The crew shares the cooldown and budget.
+These are the defaults in `server.cfg` syntax. Set the job budget to zero to disable these payouts.
+
+```cfg
+set vimp_heist_empty_report 1000
+set vimp_heist_empty_cooldown_ms 1000
+set vimp_heist_empty_job 3000
+```
+
 Blobs of kind 11, both ways; see `proto/src/heist.rs`. A client that never says ACT_HELLO gets none.
