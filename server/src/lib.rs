@@ -7,6 +7,7 @@
 //! nodes that change and the events that happen. It simulates nothing.
 
 pub mod ace;
+pub mod carry;
 pub mod combat;
 pub mod downed;
 pub mod db;
@@ -223,6 +224,7 @@ pub struct Core {
     garage: vehicles::Shared,
     outfits: outfits::Outfits,
     pub downed: downed::Downed,
+    pub carry: carry::Carry,
     pub cfg: Config,
     players: BTreeMap<u16, Player>,
     by_addr: HashMap<SocketAddr, u16>,
@@ -279,6 +281,7 @@ impl Core {
             pvp: pvp::Pvp::new(cfg_pvp),
             combat: combat::CombatStats::default(),
             downed: Default::default(),
+            carry: Default::default(),
             poses_sent: 0,
             poses_held: 0,
             hit_hook: false,
@@ -744,6 +747,7 @@ impl Core {
                         self.blob_to(id, blob::KIND_HELLO_COMBAT, &[rule]);
                     }
                     blob::KIND_DOWNED => self.down_request(id, &body),
+                    blob::KIND_CARRY => self.carry_request(id, &body),
                     blob::KIND_HIT if p.combat => self.on_hit(id, &body),
                     blob::KIND_STATE => {
                         if let Some((bag, key, value)) = blob::read_state(&body) {
@@ -1251,6 +1255,8 @@ impl Core {
         self.leave_outfits(id);
         // The old bucket: its markers off our map, ours off theirs.
         self.down_visibility(id, false);
+        self.carry_visibility(id, false);
+        self.carry_end_for(id, None);
         self.tell_marks(id, false);
         if mark.is_some() {
             self.tell_mark(id, None);
@@ -1261,6 +1267,7 @@ impl Core {
         p.streets_told = None;
         p.last_hurt = None;
         self.down_visibility(id, true);
+        self.carry_visibility(id, true);
         for e in self.entities.values_mut().filter(|e| e.owner == id) {
             e.bucket = bucket;
         }
@@ -1335,6 +1342,7 @@ impl Core {
             self.tell_mark(id, None);
         }
         self.down_leave(id);
+        self.carry_leave(id);
         let Some(p) = self.players.remove(&id) else { return };
         self.pvp.leave(&key, self.now);
         self.by_addr.remove(&p.addr);
@@ -1353,6 +1361,7 @@ impl Core {
         self.now = now;
         self.garage_step();
         self.down_step();
+        self.carry_step();
         self.tick = self.tick.wrapping_add(1);
         let gone: Vec<u16> =
             self.players.iter().filter(|(_, p)| now.saturating_sub(p.last_seen) > TIMEOUT_MS).map(|(&id, _)| id).collect();

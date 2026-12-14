@@ -206,11 +206,19 @@ void tame(uint16_t id, Remote& rm) {
 }
 
 #include "downed.h"
+#include "carry.h"
+
+void leaveCombat() {
+    leaveDown();
+    leaveCarry();
+}
 
 void hello() {
     g_down.clear();
     g_help = 0;
+    leaveCarry();
     sendBlob(KIND_DOWNED, {});
+    sendBlob(KIND_CARRY, {});
     g_srv = false;
     g_rule = PVP_OFF;
     g_tracks.clear();
@@ -303,6 +311,7 @@ void onHurt(const std::vector<uint8_t>& b, uint64_t now) {
 
 bool onBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now) {
     if (kind == KIND_DOWNED) { downBlob(b, now); return true; }
+    if (kind == KIND_CARRY) { carryBlob(b); return true; }
     if (kind == KIND_HELLO_COMBAT) {
         g_srv = true;
         g_rule = b.empty() ? PVP_ON : b[0];
@@ -539,6 +548,7 @@ void step(Ped me, uint64_t now) {
 
 bool holdDead(uint16_t id, Remote& rm) {
     // Neither seat handling nor follow/aim tasks may move a knocked-out copy.
+    if (holdCarried(id, rm)) return true;
     if (g_down.count(id)) return true;
     return g_cfg.deathSync && id != kMirrorId && !rm.crowd && rm.kind == ENTITY_PLAYER && rm.spawned && rm.haveHealth && rm.dead &&
            ENTITY::IS_ENTITY_DEAD(rm.ped);

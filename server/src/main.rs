@@ -248,6 +248,8 @@ fn handle_out(rt: &mut Runtime, core: &mut Core) {
 /// What players did, to the scripts.
 fn handle_in(rt: Option<&mut Runtime>, core: &mut Core) {
     let events = std::mem::take(&mut core.downed.events);
+    let carry_map = core.carry.map();
+    let carry_events = std::mem::take(&mut core.carry.events);
     let ins = core.take_script_in();
     let Some(rt) = rt else {
         for i in ins {
@@ -261,6 +263,7 @@ fn handle_in(rt: Option<&mut Runtime>, core: &mut Core) {
     };
     if !ins.is_empty() { rt.set_outfits(core); }
     rt.down_events(core.downed.ids(), events);
+    rt.carry_events(carry_map, carry_events);
     for i in ins {
         match i {
             ScriptIn::Joined { id, name } => {
