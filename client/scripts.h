@@ -50,6 +50,9 @@ struct Env {
 void init(const Env& env, const std::string& dataDir);
 // A whole blob from the server (KIND_FILE, KIND_START, KIND_STOP, KIND_EVENT, KIND_STATE, KIND_CONVAR).
 void onBlob(uint8_t kind, const std::vector<uint8_t>& body);
+// A line typed in chat: a "/name ..." that a client script registered (RegisterCommand) runs here, as in FiveM,
+// and true comes back: it is not sent to the server. Anything else: false.
+bool command(const std::string& line);
 // Every frame: threads due, key mappings.
 void tick();
 // The server dropped us or we joined again: stop every resource (the server sends them again).

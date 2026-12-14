@@ -27,7 +27,8 @@ RegisterNUICallback('report', function(data, cb)
 end)
 
 -- By hand in game: /nuifocus gives the page the mouse and keys for 5 s.
-RegisterCommand('nuifocus', function()
+RegisterCommand('nuifocus', function(_, args)
+    print('nuifocus ran' .. (args[1] and (' (' .. args[1] .. ')') or ''))
     SetNuiFocus(true, true)
     SendNUIMessage({ action = 'show', text = 'focus for 5 s: click the button' })
     SetTimeout(5000, function() SetNuiFocus(false, false) end)

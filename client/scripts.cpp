@@ -927,14 +927,16 @@ void setState(const std::string& bag, const std::string& key, const std::string&
     stateChanged(bag, key, value, replicated);
 }
 
-void runCommand(const std::string& line) {
+// A command line ("/name args" or "name args"): run by the resource that registered the name. Whether one did.
+bool runCommand(const std::string& line) {
     std::string l = line;
     while (!l.empty() && (l[0] == '/' || l[0] == ' ')) l.erase(0, 1);
     std::string cmd = l.substr(0, l.find(' '));
     std::transform(cmd.begin(), cmd.end(), cmd.begin(), [](unsigned char c) { return static_cast<char>(tolower(c)); });
     auto f = g_commands.find(cmd);
-    if (f == g_commands.end()) return;
-    if (Vm* vm = findVm(f->second)) {
+    if (cmd.empty() || f == g_commands.end()) return false;
+    Vm* vm = findVm(f->second);
+    if (vm) {
         callIn(vm, "__vimp_command", [&](lua_State* L) {
             lua_pushstring(L, cmd.c_str());
             lua_pushinteger(L, 0);
@@ -942,6 +944,7 @@ void runCommand(const std::string& line) {
             return 3;
         });
     }
+    return vm != nullptr;
 }
 
 // FiveM's keyboard names (RegisterKeyMapping's last argument) to virtual keys.
@@ -1505,6 +1508,13 @@ bool gameFocused() {
 }
 
 }  // namespace
+
+bool command(const std::string& line) {
+    if (line.empty() || line[0] != '/') return false;
+    if (!runCommand(line)) return false;
+    if (g_env.log) g_env.log(("scripts: " + line.substr(0, line.find(' ')) + ": a client script's command, not sent").c_str());
+    return true;
+}
 
 // For scripts_target.cpp.
 int entityHandle(const Entity& e) { return handleOf(e); }

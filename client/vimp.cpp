@@ -4574,6 +4574,9 @@ namespace chauffeur { void heard(std::string line); }
 void ui::sendChat(const std::string& line) {
     if (carCommand(line) || rideCommand(line) || heist::command(line)) return;  // ours, not the server's
     if (entsCommand(line) || markCommand(line)) return;
+    // A client script's RegisterCommand runs here first, as in FiveM; only what none has goes to the server (run 5:
+    // /nuifocus went out as chat).
+    if (scripts::command(line)) return;
     chauffeur::heard(line);
     sendBlob(8, std::vector<uint8_t>(line.begin(), line.end()));
     logf("chat: sent %zu bytes", line.size());

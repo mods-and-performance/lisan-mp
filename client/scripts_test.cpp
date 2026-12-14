@@ -1,11 +1,14 @@
 // scripts_test: the client scripts (scripts.cpp) against a real vimp-server, with no game.
 //
 //   vimp-server --bind 127.0.0.1:7799 --cfg <server.cfg>
-//   scripts_test [127.0.0.1:7799] [seconds 12]
+//   scripts_test [127.0.0.1:7799] [seconds 12] [command]
 //
 // One client: joins, says HELLO_SCRIPTS, gets the resources and runs their client scripts here,
 // with natives answered by stubs (zeros; PlayerPedId a ped, GetEntityCoords a fixed place).
 // Prints what the scripts log. Exit code 0 when resources started and no script error happened.
+// With a command (nuifocus for testdata/nui): once the resources run, "/<command>" typed in chat must run
+// the client script's RegisterCommand (scripts::command, as vimp.cpp's chat does) and print "<command> ran";
+// unknown commands and lines without a slash must not.
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -61,6 +64,9 @@ uint8_t g_blobKind = 0;
 int g_errors = 0;
 int g_blobs[8] = {};
 int g_rels = 0;
+// The chat command check (third argument).
+std::string g_wantRan;
+bool g_ran = false;
 
 void send(const Writer& w) {
     sendto(g_s, reinterpret_cast<const char*>(w.b.data()), static_cast<int>(w.b.size()), 0,
@@ -198,10 +204,14 @@ int mathTests() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps what was printed
     if (mathTests() != 0) return 3;
     if (argc > 1 && strcmp(argv[1], "--math") == 0) return 0;
     std::string addr = argc > 1 ? argv[1] : "127.0.0.1:7799";
     int seconds = argc > 2 ? atoi(argv[2]) : 12;
+    std::string cmd = argc > 3 ? argv[3] : "";
+    if (!cmd.empty()) g_wantRan = cmd + " ran";
+    int cmdFails = -1;  // not tried yet
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
     g_s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -217,6 +227,7 @@ int main(int argc, char** argv) {
     env.log = [](const char* line) {
         printf("%s\n", line);
         if (strstr(line, "script error")) ++g_errors;
+        if (!g_wantRan.empty() && strstr(line, g_wantRan.c_str())) g_ran = true;
     };
     env.myServerId = []() { return g_id; };
     env.myName = []() { return std::string("scripts_test"); };
@@ -243,6 +254,22 @@ int main(int argc, char** argv) {
             lastPing = now;
         }
         scripts::tick();
+        if (!cmd.empty() && cmdFails < 0 && scripts::running() > 0 && now - start >= 3000) {
+            cmdFails = 0;
+            auto expect = [&](bool ok, const char* what) {
+                printf("chat command: %s: %s\n", ok ? "ok" : "FAIL", what);
+                if (!ok) ++cmdFails;
+            };
+            expect(!scripts::command("/vimp_no_such_command"), "an unknown /command is not ours: it goes to the server");
+            expect(!scripts::command(cmd), "a line without a slash is chat");
+            expect(!scripts::command("/"), "a bare slash is chat");
+            expect(!g_ran, "nothing ran yet");
+            expect(scripts::command("/" + cmd + " now"), "the client script's /command runs here, not on the server");
+            std::string upper = cmd;
+            for (char& ch : upper) ch = static_cast<char>(toupper(static_cast<unsigned char>(ch)));
+            expect(scripts::command("/" + upper), "in any case, as FiveM");
+            expect(g_ran, "its Lua function ran");
+        }
         if (g_id >= 0) g_tx.due(now, 32, [](const Writer& w) { send(w); });
         if (g_rx.ackDue) {
             send(g_rx.ack());
@@ -264,5 +291,10 @@ int main(int argc, char** argv) {
     }
     send(Writer(BYE));
     printf("resources running: %zu, natives called: %d, script errors: %d\n", scripts::running(), g_nativeCalls, g_errors);
-    return scripts::running() > 0 && g_errors == 0 ? 0 : 1;
+    if (!cmd.empty()) printf("chat command /%s: %s\n", cmd.c_str(), cmdFails == 0 ? "ok" : cmdFails < 0 ? "never tried (no resource ran)" : "FAILED");
+    int code = scripts::running() > 0 && g_errors == 0 && (cmd.empty() || cmdFails == 0) ? 0 : 1;
+    // Not a return: nui.cpp's pipe thread (detached; in the game it lives as long as the process) would still run
+    // while the statics are destroyed, and the test crashed there with a page loaded (testdata/nui).
+    fflush(stdout);
+    ExitProcess(static_cast<UINT>(code));
 }
