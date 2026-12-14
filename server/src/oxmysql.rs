@@ -356,6 +356,20 @@ fn to_rusqlite(v: &SqlValue) -> RValue {
     }
 }
 
+fn no_params(p: &SqlParams) -> bool {
+    match p {
+        SqlParams::None => true,
+        SqlParams::Positional(v) => v.is_empty(),
+        SqlParams::Named(m) => m.is_empty(),
+    }
+}
+
+/// True when `sql` holds more than one statement (text after a `;` that is not just whitespace or `;`).
+fn is_batch(sql: &str) -> bool {
+    let t = sql.trim().trim_end_matches(';').trim_end();
+    t.contains(';')
+}
+
 fn run_statement(conn: &Connection, sql: &str, params: &SqlParams) -> Result<SqlResult, String> {
     let translated = translate_sql(sql);
     let (bound, values) = bind_sql(&translated, params)?;
@@ -425,6 +439,11 @@ fn execute_inner(conn: &mut Connection, work: Work) -> Result<SqlResult, String>
             SqlResult::Raw(m) => Ok(SqlResult::Insert(m.insert_id)),
             other => Ok(other),
         },
+        Method::RawExecute if no_params(&work.params) && is_batch(&work.sql) => {
+            // Several statements (a resource's schema): run them in order, so a later one sees an earlier one's table.
+            conn.execute_batch(&translate_sql(&work.sql)).map_err(|e| e.to_string())?;
+            Ok(SqlResult::Affected(0))
+        }
         Method::Update | Method::RawExecute => match run_statement(conn, &work.sql, &work.params)? {
             SqlResult::Raw(m) => Ok(SqlResult::Affected(m.affected_rows)),
             other => Ok(other),
@@ -777,4 +796,19 @@ mod tests {
         assert_eq!(count, crate::db::Outcome::Sql(SqlResult::Scalar(Some(SqlValue::Int(0)))));
     }
 
+    #[test]
+    fn raw_execute_runs_a_multi_statement_schema() {
+        let mut db = Db::open(":memory:".into(), 4).unwrap();
+        let w = |method, sql: &str| Request {
+            id: "s".into(),
+            op: Op::Sql(Work { method, sql: sql.into(), params: SqlParams::Positional(vec![]), transaction: vec![], prepare_id: None }),
+        };
+        db.startup(w(
+            Method::RawExecute,
+            "CREATE TABLE IF NOT EXISTS m (id INTEGER PRIMARY KEY, r TEXT);\n CREATE INDEX IF NOT EXISTS m_r ON m(r);\n CREATE TABLE IF NOT EXISTS c (o TEXT);\n",
+        ))
+        .unwrap();
+        let n = db.startup(w(Method::Scalar, "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('m','m_r','c')")).unwrap();
+        assert_eq!(n, crate::db::Outcome::Sql(SqlResult::Scalar(Some(SqlValue::Int(3)))));
+    }
 }
