@@ -50,6 +50,8 @@ pub const KIND_OUTFIT: u8 = 19;
 pub const KIND_DOWNED: u8 = 20;
 /// Owned vehicle lifecycle and owner property updates.
 pub const KIND_GARAGE: u8 = 21;
+/// Empty client hello or one emote byte (0 cancels). Server prefixes player id (u16 LE).
+pub const KIND_EMOTE: u8 = 22;
 
 /// The PvP rule in the KIND_HELLO_COMBAT answer.
 pub const PVP_OFF: u8 = 0;

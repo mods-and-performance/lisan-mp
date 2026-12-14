@@ -916,6 +916,7 @@ void sendBlob(uint8_t kind, const std::vector<uint8_t>& body) {
         off += n;
     } while (off < body.size());
 }
+#include "emotes.h"
 namespace ui { void onChat(const std::vector<uint8_t>& body); }
 namespace heist { void onBlob(const std::vector<uint8_t>& body); }
 namespace csync {
@@ -1022,6 +1023,7 @@ void onItem(const Item& it, uint64_t now) {
             body.swap(g_blob);
             g_blobKind = 0;
             if (it.blobKind == 8) ui::onChat(body);  // KIND_CHAT
+            else if (it.blobKind == emotes::kind) emotes::receive(body);
             else if (it.blobKind == 21) garage::receive(body);
             else if (it.blobKind == look::kOutfit) clothes::receiveOutfit(body);
             else if (it.blobKind == 10) goTo(body);  // KIND_GOTO: the answer to our /tp
@@ -1204,6 +1206,8 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             }
             g_sentModel = 0;  // tell this server our model
             clothes::newSession();
+            emotes::reset();
+            sendBlob(emotes::kind, {});
             sendBlob(look::kOutfit, {});
             g_sentVeh = -1;
             g_sentWeapon = ~0ull;
@@ -3658,7 +3662,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             rm.follow.lastIssued = 0;  // the next frame gives the real order
         }
     }
-    if (aimStep(id, rm, p, curA, o.blend, now)) o.task = o.stand = false;  // it aims: its aim order walks it, or holds it
+    if (rm.kind == ENTITY_PLAYER && emotes::copy(id, rm.ped, now)) o.task = o.stand = false;
+    else if (aimStep(id, rm, p, curA, o.blend, now)) o.task = o.stand = false;  // it aims: its aim order walks it, or holds it
     if (o.task) {
         // blend_as=speed: give the walk order the speed itself (m/s, a little more while behind), in case
         // this build reads that argument as a speed; gait (default): 1 walk, 2 run, 3 sprint as in GTA V.
@@ -4597,6 +4602,11 @@ void ui::sendChat(const std::string& line) {
     // A client script's RegisterCommand runs here first, as in FiveM; only what none has goes to the server (run 5:
     // /nuifocus went out as chat).
     if (scripts::command(line)) return;
+    if (line.compare(0, 3, "/e ") == 0) {
+        if (!emotes::request(line.c_str() + 3))
+            ui::notice("Emotes", "Try handsup, cower, duck or c", kit::kDanger);
+        return;
+    }
     chauffeur::heard(line);
     sendBlob(8, std::vector<uint8_t>(line.begin(), line.end()));
     logf("chat: sent %zu bytes", line.size());
@@ -6436,6 +6446,7 @@ void goOffline(Ped me) {
     population::restore();
     clothes::newSession();
     garage::reset();
+    emotes::reset();
     g_online = false;
     csync::leaveDown();
     g_myId = -1;
@@ -6475,6 +6486,7 @@ void tickBody() {
     population::step(me, now);
     dayclock::step(me, now);
     garage::step(now);
+    emotes::step(me, now);
     carStep(me);
     rideStep(me);
     noJackStep(me, nowMs());
@@ -6727,6 +6739,7 @@ void scriptMain() {
     loadSettings();
     {
         scripts::Env env;
+        env.emote = emotes::request;
         env.vehicle = garage::script;
         env.outfit = clothes::scriptOutfit;
         env.sendBlob = [](uint8_t kind, const std::vector<uint8_t>& body) { sendBlob(kind, body); };

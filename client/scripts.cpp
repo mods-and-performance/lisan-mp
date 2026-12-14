@@ -1389,6 +1389,12 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     lua_pushcfunction(L, l_pack_args); lua_setfield(L, -2, "pack_args");
     lua_pushcfunction(L, l_unpack_args); lua_setfield(L, -2, "unpack_args");
     lua_setglobal(L, "msgpack");
+    lua_pushcfunction(L, [](lua_State* state) -> int {
+        const char* name = luaL_checkstring(state, 1);
+        lua_pushboolean(state, g_env.emote && g_env.emote(name));
+        return 1;
+    });
+    lua_setglobal(L, "PlayEmote");
     lua_newtable(L);
     lua_pushcfunction(L, l_json_encode); lua_setfield(L, -2, "encode");
     lua_pushcfunction(L, l_json_decode); lua_setfield(L, -2, "decode");

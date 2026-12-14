@@ -14,6 +14,7 @@ namespace scripts {
 
 // What the script host needs from vimp.cpp.
 struct Env {
+    bool (*emote)(const char*) = nullptr;
     std::vector<uint8_t> (*vehicle)(Entity, const std::vector<uint8_t>*) = nullptr;
     std::vector<uint8_t> (*outfit)(Entity ped, const std::vector<uint8_t>* set) = nullptr;
     // A blob to the server (proto/src/blob.rs kinds), reliably and in order.
