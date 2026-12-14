@@ -12,6 +12,7 @@ pub mod downed;
 pub mod db;
 pub mod economy;
 mod outfits;
+pub mod oxmysql;
 pub mod heist;
 pub mod http;
 pub mod ident;

@@ -87,6 +87,7 @@ struct Host {
     out: Vec<Out>,
     acl: Acl,
     money: Vec<crate::economy::Call>,
+    sql: Vec<crate::oxmysql::Call>,
     /// CancelEvent: one flag per event being dispatched, and the flag of the last one that ended.
     cancel: Vec<bool>,
     was_canceled: bool,
@@ -98,6 +99,7 @@ struct Host {
 pub struct Runtime {
     host: Arc<Mutex<Host>>,
     vms: Arc<Mutex<Vec<Vm>>>,
+    ox: Arc<Mutex<crate::oxmysql::Service>>,
     start: Instant,
 }
 
@@ -135,7 +137,12 @@ fn strip_colors(s: &str) -> String {
 impl Runtime {
     pub fn new(convars: HashMap<String, (String, bool)>) -> Runtime {
         let host = Host { convars, ..Default::default() };
-        Runtime { host: Arc::new(Mutex::new(host)), vms: Arc::new(Mutex::new(Vec::new())), start: Instant::now() }
+        Runtime {
+            host: Arc::new(Mutex::new(host)),
+            vms: Arc::new(Mutex::new(Vec::new())),
+            ox: Arc::new(Mutex::new(crate::oxmysql::Service::default())),
+            start: Instant::now(),
+        }
     }
 
     fn lua_of(vms: &Arc<Mutex<Vec<Vm>>>, res: &str) -> Option<Lua> {
@@ -534,6 +541,67 @@ impl Runtime {
         )?;
         t.set("joaat", lua.create_function(|_, s: String| Ok(joaat(&s) as i32 as i64))?)?;
         t.set("my_server_id", lua.create_function(|_, ()| Ok(0))?)?;
+        if res == "oxmysql" {
+            let ox = self.ox.clone();
+            let sql_host = host.clone();
+            let self_res = res.clone();
+            t.set(
+                "sql",
+                lua.create_function(
+                    move |lua,
+                          (method, query, parameters, cb, invoker): (
+                        String,
+                        mlua::Value,
+                        mlua::Value,
+                        mlua::Value,
+                        Option<String>,
+                    )| {
+                        let method = crate::oxmysql::parse_method(&method).map_err(lerr)?;
+                        let invoker = invoker.unwrap_or_else(|| self_res.clone());
+                        let (sql, params, transaction, prepare_id) = match method {
+                            crate::oxmysql::Method::Transaction => {
+                                let list = crate::oxmysql::transaction_from_lua(query).map_err(lerr)?;
+                                (String::new(), crate::oxmysql::SqlParams::None, list, None)
+                            }
+                            crate::oxmysql::Method::Prepare => {
+                                let sql = match query {
+                                    Value::String(s) => match s.to_str() {
+                                        Ok(x) => x.to_string(),
+                                        Err(_) => String::new(),
+                                    },
+                                    _ => return Err(lerr("prepare expects a SQL string")),
+                                };
+                                let id = ox.lock().unwrap().alloc_prepare_id(&invoker);
+                                ox.lock().unwrap().store_prepare(&invoker, id, sql.clone());
+                                (sql, crate::oxmysql::SqlParams::None, Vec::new(), Some(id))
+                            }
+                            _ => {
+                                let sql = match query {
+                                    Value::Integer(n) => {
+                                        let id = u32::try_from(n).map_err(|_| lerr("invalid prepare id"))?;
+                                        ox.lock()
+                                            .unwrap()
+                                            .take_prepare(&invoker, id)
+                                            .ok_or_else(|| lerr("invalid prepare id"))?
+                                    }
+                                    Value::String(s) => match s.to_str() {
+                                        Ok(x) => x.to_string(),
+                                        Err(_) => String::new(),
+                                    },
+                                    _ => return Err(lerr("query must be a string or prepare id")),
+                                };
+                                let params = crate::oxmysql::params_from_lua(parameters).map_err(lerr)?;
+                                (sql, params, Vec::new(), None)
+                            }
+                        };
+                        let call =
+                            crate::oxmysql::Call::new(method, sql, params, transaction, prepare_id, lua.clone(), cb);
+                        sql_host.lock().unwrap().sql.push(call);
+                        Ok(())
+                    },
+                )?,
+            )?;
+        }
         Ok(t)
     }
 
@@ -562,7 +630,21 @@ impl Runtime {
                 self.print(format!("[{}] {f}: JS scripts are not supported yet, skipped", r.name));
                 continue;
             }
-            let path = r.dir.join(&f);
+            let path = if let Some(rest) = f.strip_prefix('@') {
+                let Some((res, file)) = rest.split_once('/') else {
+                    self.print(format!("[{}] {f}: bad @ path", r.name));
+                    continue;
+                };
+                self.vms
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|v| v.name == res)
+                    .map(|v| v.dir.join(file))
+                    .unwrap_or_else(|| r.dir.join(&f))
+            } else {
+                r.dir.join(&f)
+            };
             let src = match std::fs::read(&path) {
                 Ok(s) => s,
                 Err(e) => {
@@ -741,6 +823,14 @@ impl Runtime {
         std::mem::take(&mut self.host.lock().unwrap().money)
     }
 
+    pub(crate) fn take_sql(&self) -> Vec<crate::oxmysql::Call> {
+        std::mem::take(&mut self.host.lock().unwrap().sql)
+    }
+
+    pub fn oxmysql(&self) -> Arc<Mutex<crate::oxmysql::Service>> {
+        self.ox.clone()
+    }
+
     pub(crate) fn allowed(&self, id: u16, object: &str) -> bool {
         let h = self.host.lock().unwrap();
         h.acl.check_any(&Self::principals(&h, id), object)
@@ -752,6 +842,11 @@ impl Runtime {
 
     pub fn resource_names(&self) -> Vec<String> {
         self.vms.lock().unwrap().iter().map(|v| v.name.clone()).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_lua(&self, res: &str) -> Option<Lua> {
+        Self::lua_of(&self.vms, res)
     }
 }
 
@@ -1235,6 +1330,89 @@ mod tests {
         assert_eq!(sent, vec!["shared", "direct"]);
         assert!(out.iter().any(|o| matches!(o, Out::Convar { name, .. } if name == "voice_x")));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn oxmysql_callbacks_await_and_errors() {
+        use crate::resources::Resource;
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/oxmysql");
+        let m = std::fs::read_to_string(dir.join("fxmanifest.lua")).unwrap();
+        let ox = Resource {
+            name: "oxmysql".into(),
+            dir: dir.clone(),
+            manifest: parse_manifest(&m),
+        };
+        let user = res(
+            &tmp("ox"),
+            "dbuser",
+            &[
+                ("fxmanifest.lua", "server_script 'server.lua'"),
+                (
+                    "server.lua",
+                    r#"
+                    local function p(msg) print(msg) end
+                    exports.oxmysql:query('CREATE TABLE IF NOT EXISTS notes(k TEXT PRIMARY KEY, v TEXT)', {}, function(_, err)
+                        p('schema|' .. tostring(err))
+                    end)
+                    exports.oxmysql:insert('INSERT INTO notes VALUES(@k, @v)', { k = 'a', v = '1' }, function(id, err)
+                        p('insert|' .. tostring(id) .. '|' .. tostring(err))
+                    end)
+                    assert(load(LoadResourceFile('oxmysql', 'lib/MySQL.lua'), '@oxmysql/lib/MySQL.lua'))()
+                    CreateThread(function()
+                        local row = MySQL.single.await('SELECT v FROM notes WHERE k=?', { 'a' })
+                        p('await|' .. tostring(row and row.v))
+                    end)
+                    "#,
+                ),
+            ],
+        );
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("");
+        let mut economy =
+            crate::economy::Economy::start(crate::db::Db::open(":memory:".into(), 16).unwrap(), &mut core).unwrap();
+        let mut rt = Runtime::new(std::collections::HashMap::new());
+        rt.start(&ox).unwrap();
+        rt.start(&user).unwrap();
+        let mut lines = Vec::new();
+        let start = Instant::now();
+        while lines.len() < 3 && start.elapsed().as_secs() < 3 {
+            economy.tick(&mut core, Some(&rt));
+            rt.tick();
+            lines.extend(prints(&mut rt));
+            std::thread::yield_now();
+        }
+        assert!(lines.iter().any(|l| l.contains("schema|nil")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("insert|1|nil")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("await|1")), "{lines:#?}");
+        economy.shutdown();
+    }
+
+    #[test]
+    fn oxmysql_without_database_fails_cleanly() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/oxmysql");
+        let m = std::fs::read_to_string(dir.join("fxmanifest.lua")).unwrap();
+        let ox = Resource {
+            name: "oxmysql".into(),
+            dir,
+            manifest: parse_manifest(&m),
+        };
+        let mut core = crate::Core::new(Default::default());
+        let mut rt = Runtime::new(std::collections::HashMap::new());
+        rt.start(&ox).unwrap();
+        let lua = rt.test_lua("oxmysql").unwrap();
+        lua.load(
+            r#"
+            exports.oxmysql:query('SELECT 1', {}, function(r, e) print('err|' .. tostring(e)) end)
+        "#,
+        )
+        .exec()
+        .unwrap();
+        rt.oxmysql()
+            .lock()
+            .unwrap()
+            .tick(None, &mut core, Some(&rt));
+        let lines = prints(&mut rt);
+        assert!(lines.iter().any(|l| l.contains(crate::oxmysql::DISABLED)), "{lines:#?}");
     }
 
     const PRELUDE_TEST_VEC: &str = "function vector3(x,y,z) return setmetatable({x,y,z}, {__vimp_vec=3}) end";
