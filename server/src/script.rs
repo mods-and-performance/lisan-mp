@@ -76,6 +76,7 @@ fn metadata(m: &Manifest, key: &str) -> Vec<String> {
 
 #[derive(Default)]
 struct Host {
+    inventory: crate::inventory::Queue,
     garage: crate::vehicles::Shared,
     outfits: std::collections::BTreeMap<u16, Vec<u8>>,
     /// name -> (value, replicated)
@@ -474,6 +475,7 @@ impl Runtime {
         let v = vms.clone();
         t.set("resources", lua.create_function(move |_, ()| Ok(v.lock().unwrap().iter().map(|x| x.name.clone()).collect::<Vec<_>>()))?)?;
         let h = host.clone();
+        crate::inventory::install(lua, &t, &res, host.lock().unwrap().inventory.clone())?;
         crate::vehicles::install(lua, &t, host.lock().unwrap().garage.clone())?;
         t.set("outfit", crate::outfits::binding(lua, {
             let h = host.clone();
@@ -619,6 +621,7 @@ impl Runtime {
             let host = self.host_table(&lua, &r.name)?;
             lua.globals().set("__host", host.clone())?;
             lua.load(include_str!("vehicles.lua")).set_name("@vimp/vehicles.lua").exec()?;
+            lua.load(include_str!("inventory.lua")).set_name("@vimp/inventory.lua").exec()?;
             lua.load(PRELUDE).set_name("@vimp/prelude.lua").exec()?;
             // The prelude takes `__host` away; the second layer gets it again, and takes it away too.
             lua.globals().set("__host", host)?;
@@ -823,6 +826,8 @@ impl Runtime {
     pub fn tick(&mut self) {
         Self::broadcast(&self.host, &self.vms, "__vimp_tick", |_| Ok(MultiValue::new()));
     }
+
+    pub(crate) fn inventory(&self) -> crate::inventory::Queue { self.host.lock().unwrap().inventory.clone() }
 
     pub(crate) fn take_money(&self) -> Vec<crate::economy::Call> {
         std::mem::take(&mut self.host.lock().unwrap().money)

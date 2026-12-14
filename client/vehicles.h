@@ -24,12 +24,19 @@ void reset() {
     }
 }
 
-void receive(const Bytes& b) {
+void receive(const Bytes& wire) {
+    Bytes b = wire;
+    bool locked = false;
+    if (b.size() == 119 || b.size() == 95) {
+        locked = b.back() != 0;
+        b.pop_back();
+    }
     if (b.size() != 2 && b.size() != 94 && b.size() != 118) return;
     uint16_t net = b[0] | (b[1] << 8);
     for (auto it = g_myVehicles.begin(); it != g_myVehicles.end(); ++it) {
         auto& mv = it->second;
         if (mv.net != net || mv.garage.props.empty()) continue;
+        mv.garage.locked = locked;
         if (b.size() == 2) {
             eraseCar(mv.veh);
             g_myVehicles.erase(it);
@@ -39,9 +46,12 @@ void receive(const Bytes& b) {
         }
         return;
     }
-    if (b.size() == 118) pending[net] = b;
+    if (b.size() == 118) { b.push_back(locked); pending[net] = b; }
     else if (b.size() == 2) pending.erase(net);
-    else if (pending.count(net)) std::copy(b.begin()+2, b.end(), pending[net].begin()+26);
+    else if (pending.count(net)) {
+        std::copy(b.begin()+2, b.end(), pending[net].begin()+26);
+        pending[net].back() = locked;
+    }
 }
 
 void spawnOne() {
@@ -68,7 +78,8 @@ void spawnOne() {
     mv.net = net;
     mv.model = model;
     mv.lastNear = nowMs();
-    mv.garage.props.assign(b.begin()+26,b.end());
+    mv.garage.props.assign(b.begin()+26,b.end()-1);
+    mv.garage.locked = b.back() != 0;
 }
 
 void publish(const MyVehicle& mv) {
@@ -164,6 +175,11 @@ void step(uint64_t now) {
     if (!pending.empty()) spawnOne();
     for (auto& [local,mv] : g_myVehicles) {
         if (mv.garage.props.empty() || !ENTITY::DOES_ENTITY_EXIST(mv.veh)) continue;
+        int lock = mv.garage.locked ? 2 : 1;
+        if (lock != mv.garage.appliedLock) {
+            VEHICLE::SET_VEHICLE_DOORS_LOCKED(mv.veh, lock);
+            mv.garage.appliedLock = lock;
+        }
         apply(mv.veh,mv.garage,now);
         sample(mv,now);
     }

@@ -13,6 +13,7 @@ pub mod db;
 pub mod economy;
 mod outfits;
 mod vehicles;
+pub mod inventory;
 pub mod oxmysql;
 pub mod heist;
 pub mod http;

@@ -21,10 +21,10 @@ CREATE INDEX vehicles_owner ON vehicles(owner);";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Car {
     id: u32,
-    owner: String,
+    pub(crate) owner: String,
     model: i64,
     at: [f32; 4],
-    state: String,
+    pub(crate) state: String,
     // plate[8], fuel, engine, preset, primary, secondary, eight (slot,item) pairs
     props: Vec<u8>,
 }
@@ -117,12 +117,14 @@ pub(crate) fn load(db: &mut Connection) -> rusqlite::Result<Outcome> {
 pub(crate) type Shared = Arc<Mutex<Garage>>;
 #[derive(Default)]
 pub(crate) struct Garage {
-    cars: BTreeMap<u32, Car>,
+    pub(crate) keys: BTreeSet<(u32, String)>,
+    pub(crate) locked: BTreeSet<u32>,
+    pub(crate) cars: BTreeMap<u32, Car>,
     players: BTreeMap<u16, String>,
     // Reserve synchronously in Lua, allocate the entity on the next network tick.
-    active: BTreeMap<u32, (u16, u16)>,
+    pub(crate) active: BTreeMap<u32, (u16, u16)>,
     dirty: BTreeSet<u32>,
-    changed: BTreeSet<u32>,
+    pub(crate) changed: BTreeSet<u32>,
     last_save: u64,
     awaiting_pose: BTreeMap<u16, u64>,
 }
@@ -322,18 +324,24 @@ impl Core {
                         body.extend(f.to_le_bytes());
                     }
                 }
-                body.extend(&c.props);
+                let mut props = c.props.clone();
+                // Only the server can append a lock byte. Keep unlocked cars compatible
+                // with clients that understand the original fixed-size garage packet.
+                if g.locked.contains(&id) {
+                    props.push(1);
+                }
+                body.extend(&props);
                 self.blob_to(p, KIND_GARAGE, &body);
                 let e = self.entities.get_mut(&net).unwrap();
                 let version = e.nodes.get(&PROPERTIES).map_or(1, |v| v.0.wrapping_add(1));
-                e.nodes.insert(PROPERTIES, (version, c.props.clone()));
+                e.nodes.insert(PROPERTIES, (version, props.clone()));
                 self.to_seers(
                     net,
                     Item::Node {
                         net,
                         node: PROPERTIES,
                         version,
-                        data: c.props.clone(),
+                        data: props,
                     },
                 );
             }

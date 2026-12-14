@@ -11,6 +11,7 @@ pub struct Request {
 
 #[derive(Debug)]
 pub enum Op {
+    Inventory(crate::inventory::Work),
     Vehicles,
     SaveVehicle(crate::vehicles::Car),
     Outfits,
@@ -50,6 +51,7 @@ pub struct Reply {
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
+    Inventory(crate::inventory::Value),
     Vehicles(Vec<crate::vehicles::Car>),
     Outfits(std::collections::BTreeMap<String, Vec<u8>>),
     Imported(std::collections::BTreeMap<String, u32>),
@@ -171,7 +173,7 @@ const MIGRATIONS: &[&str] = &["
     ) STRICT;
     CREATE INDEX ledger_player ON ledger(player,seq);
     CREATE TABLE kv(script TEXT, key TEXT, value BLOB NOT NULL, PRIMARY KEY(script,key)) STRICT;
-", crate::vehicles::SCHEMA];
+", crate::vehicles::SCHEMA, crate::inventory::SCHEMA];
 
 fn connect(path: PathBuf) -> Result<Connection, String> {
     let mut db = Connection::open(path).map_err(|e| e.to_string())?;
@@ -196,6 +198,7 @@ fn migrate(db: &mut Connection) -> Result<(), Box<dyn std::error::Error>> {
 
 fn execute(db: &mut Connection, id: &str, op: Op) -> rusqlite::Result<Outcome> {
     match op {
+        Op::Inventory(work) => crate::inventory::execute(db,id,work),
         Op::Vehicles => crate::vehicles::load(db),
         Op::SaveVehicle(car) => crate::vehicles::save(db, car),
         Op::Outfits => {

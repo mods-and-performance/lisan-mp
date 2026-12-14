@@ -249,6 +249,7 @@ impl Destination {
 /// retries of the same request each receive their own callback.
 #[derive(Default)]
 pub struct Economy {
+    inventory: crate::inventory::Service,
     db: Option<Db>,
     pending: VecDeque<Destination>,
     rewards: VecDeque<Request>,
@@ -292,6 +293,7 @@ impl Economy {
     }
 
     fn receive(&mut self, core: &mut Core, reply: Reply) {
+        if reply.id.starts_with("inventory:") { self.inventory.receive(core,reply); return; }
         if reply.id.starts_with("vehicle:") {
             if let Err(err) = reply.result { core.log.push(format!("vehicle save failed: {err}")); }
             return;
@@ -436,6 +438,7 @@ impl Economy {
             for (id, account, line) in std::mem::take(&mut core.economy_commands) {
                 self.command(core, rt, id, account, line)
             }
+            self.inventory.tick(core, self.db.as_mut(), rt.inventory());
             for call in rt.take_money() {
                 self.submit(core, call.request, Destination::Lua(call.cb))
             }

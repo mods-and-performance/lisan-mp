@@ -566,6 +566,8 @@ void closeSocket() {
 // ---- state --------------------------------------------------------------------------------------
 
 struct GarageLook {
+    bool locked = false;
+    int appliedLock = 0;
     std::vector<uint8_t> props;
     Entity appliedTo{};
     uint64_t sampleAt = 0;
@@ -985,8 +987,9 @@ void onItem(const Item& it, uint64_t now) {
         auto f = g_remotes.find(it.net);
         if (f == g_remotes.end()) break;
         Remote& rm = f->second;
-        if (it.node == 13 && it.data.size() == 92 && rm.kind == ENTITY_VEHICLE) {
-            rm.garage.props = it.data;
+        if (it.node == 13 && (it.data.size() == 92 || it.data.size() == 93) && rm.kind == ENTITY_VEHICLE) {
+            rm.garage.locked = it.data.size() == 93 && it.data.back();
+            rm.garage.props.assign(it.data.begin(), it.data.begin()+92);
             rm.garage.appliedTo = {};
         } else if (applyNode(rm, it.node, it.data)) {
         } else if (it.node == NODE_IDENTITY) {
@@ -2258,7 +2261,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             if (pr.kind == ENTITY_PLAYER && pr.spawned && pr.ped == drv) friendDrives = true;
         Ped meNow = PLAYER::PLAYER_PED_ID();
         bool weIn = vh::invoke<Entity>(0xE5D157829F6B52FEull, meNow, FALSE) == rm.ped && PED::IS_PED_IN_ANY_VEHICLE(meNow, FALSE, FALSE, FALSE);
-        int lock = g_cfg.noJack == 1 && friendDrives && !weIn ? 2 : 1;
+        int lock = rm.garage.locked || (g_cfg.noJack == 1 && friendDrives && !weIn) ? 2 : 1;
         // no_jack=2: the driver copy told the game not to be dragged out and to let a friend in beside it. GTA V's
         // numbers (citizenfx natives, SetPedConfigFlag.md): 26 DontDragMeOutCar, 255 AIDriverAllowFriendlyPassenger-
         // SeatEntry, 398 PlayersDontDragMeOutOfCar. Read back once each, to see they took.
