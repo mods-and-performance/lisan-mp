@@ -4039,7 +4039,40 @@ void noJackStep(Ped me, uint64_t now) {
             if (st == 200) logf("no jack: not getting in");
             else logf("no jack: getting in at seat %d%s", st >= 50 ? st - 100 : st, st >= 50 ? ", jacking" : "");
         }
-        stateLast = st;
+        // A get-in that ends without us in the car (Jordan, 2026-12-14: F/Triangle took several presses, or none
+        // worked): what the car was and what else happened just then, so the next run says what stops it.
+        {
+            static Vehicle tryCar{};
+            static uint64_t trySince = 0;
+            static int stopLogN = 0;
+            if (st != 200 && !inAny) {
+                Vehicle u = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING
+                if (u.valid()) tryCar = u;
+                if (!trySince) trySince = now;
+            } else if (st == 200 && trySince) {
+                if (!inAny && stopLogN < 60) {
+                    ++stopLogN;
+                    bool exists = tryCar.valid() && ENTITY::DOES_ENTITY_EXIST(tryCar);
+                    const char* what = "a street car";
+                    for (auto& [net, rm] : g_remotes)
+                        if (rm.kind == ENTITY_VEHICLE && rm.ped == tryCar) what = rm.crowd ? "a crowd copy" : "a player's car copy";
+                    for (auto& [l, mv] : g_myVehicles)
+                        if (mv.veh == tryCar) what = "our own car";
+                    Vector3 c = exists ? ENTITY::GET_ENTITY_COORDS(tryCar, FALSE) : Vector3{};
+                    Vector3 m = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+                    logf("car entry: stopped after %llu ms without getting in (%s): %s, exists %d, mission %d, lock %d, "
+                         "driver %d, %.1f m | ragdoll %d, health %d, menu %d, chat %d",
+                         (unsigned long long)(now - trySince), g_enterWasPad ? "pad" : "key", what, exists ? 1 : 0,
+                         exists ? (int)ENTITY::IS_ENTITY_A_MISSION_ENTITY(tryCar) : -1,
+                         exists ? VEHICLE::GET_VEHICLE_DOOR_LOCK_STATUS(tryCar) : -1,
+                         exists && pedInSeat(tryCar, -1).valid() ? 1 : 0,
+                         exists ? std::sqrt((c.x - m.x) * (c.x - m.x) + (c.y - m.y) * (c.y - m.y)) : -1.0f,
+                         (int)PED::IS_PED_RAGDOLL(me), ENTITY::GET_ENTITY_HEALTH(me), (int)ui::g_menuOpen, (int)ui::g_typing);
+                }
+                trySince = 0;
+                tryCar = Vehicle{};
+            }
+        }
 
         if (!inAny) {
             Vehicle car{};
@@ -5807,7 +5840,10 @@ using ReleaseTaskFn = BOOL (*)(uint32_t);
 // 31552 was another type by then) was right for that frame only, and a later give with it built a wrong-type task:
 // the 22:56 crash came on the third give, 90 s after the first two had worked.
 uint64_t giveTypeHash() {
-    static const uint64_t hash = strtoull(iniString("give_type", "").c_str(), nullptr, 16);
+    // This build's give task type (ViceTrace, 2026-12-10, commit 81372f8) unless vimp.ini says another; without it
+    // no copy ever held a gun (Jordan's vimp.ini had none: shots were heard, no gun seen, 2026-12-14).
+    static const uint64_t hash = strtoull(
+        iniString("give_type", getGameVersion() == 1794606036u ? "8DD851918FCDCCA4" : "").c_str(), nullptr, 16);
     return hash;
 }
 bool g_givesBroken = false;  // a give built a task of another type: no more gives this session

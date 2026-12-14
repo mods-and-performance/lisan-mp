@@ -26,6 +26,8 @@ use vimp_proto::{
 /// Lucia can't have a second copy).
 const DEFAULT_MODEL: u64 = 0x32ED_CFD0_1740_03E8;
 const SEND_HZ: u64 = 20;
+/// --hurtable: full health (a player's, as the clients send it).
+const HURTABLE_HP: i16 = 164;
 
 struct Cfg {
     server: SocketAddr,
@@ -76,6 +78,9 @@ struct Cfg {
     /// --lag ms [--loss percent]: what this bot sends goes that much later (give or take a third), some of it lost.
     lag: u64,
     loss: u32,
+    /// --hurtable: the bots take the players' hits (HELLO_COMBAT, then each KIND_HURT): their health goes down,
+    /// at 0 they are dead for 6 s, then back at full health. Not with --tour or --showcase (they set health themselves).
+    hurtable: bool,
 }
 
 /// The pistol (the one gun a give is known safe for) and a car seen in play (vimp-ingame.log).
@@ -86,7 +91,7 @@ fn usage() -> ! {
     eprintln!(
         "vimp-bot [--server 127.0.0.1:{DEFAULT_PORT}] [--count 3] [--prefix bot] [--radius 5] [--speed 1.4]\n\
          \x20        [--center x,y,z] [--model 0x32EDCFD0174003E8] [--wander] [--seconds N] [--names Ana,Mateo] [--showcase] [--crew]\n\
-         \x20        [--tour] [--heist helper|robber|cop|holdup] [--watch] [--crowd|--streets] [--say \"5:a line;9:another\"] [--lag ms [--loss percent]]\n\
+         \x20        [--tour] [--hurtable] [--heist helper|robber|cop|holdup] [--watch] [--crowd|--streets] [--say \"5:a line;9:another\"] [--lag ms [--loss percent]]\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
 \n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)"
     );
@@ -122,6 +127,7 @@ fn cfg() -> Cfg {
         say: Vec::new(),
         lag: 0,
         loss: 0,
+        hurtable: false,
     };
     let mut a = std::env::args().skip(1);
     while let Some(k) = a.next() {
@@ -149,6 +155,10 @@ fn cfg() -> Cfg {
         }
         if k == "--wander" {
             c.wander = true;
+            continue;
+        }
+        if k == "--hurtable" {
+            c.hurtable = true;
             continue;
         }
         if k == "--crew" {
@@ -261,6 +271,9 @@ struct Bot {
     lines: usize,
     /// --lag: datagrams waiting to go (when, what).
     queue: Vec<(u64, Vec<u8>)>,
+    /// --hurtable: health now, and until when it is dead (0: alive).
+    hp: i16,
+    dead_until: u64,
 }
 
 /// --tour: where a bot is in its round.
@@ -809,6 +822,8 @@ fn main() {
                 crowd_held: None,
                 lines: 0,
                 queue: Vec::new(),
+                hp: HURTABLE_HP,
+                dead_until: 0,
             }
         })
         .collect();
@@ -875,6 +890,12 @@ fn main() {
             if !b.model_set {
                 b.cl.set_node(id, NODE_APPEARANCE, appearance(c.model, 0));
                 b.model_set = true;
+                if c.hurtable && !c.tour && !c.showcase {
+                    b.cl.send_blob(blob::KIND_HELLO_COMBAT, &[]);
+                    b.hp = HURTABLE_HP;
+                    b.dead_until = 0;
+                    b.cl.set_node(id, NODE_HEALTH, health(b.hp, false));
+                }
                 if c.scripts {
                     b.cl.send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
                     for (name, args) in &c.events {
@@ -947,8 +968,28 @@ fn main() {
                             b.hs.on_goto(pos, now);
                         }
                     }
+                    blob::KIND_HELLO_COMBAT => println!("{}: combat on, pvp rule {:?}", b.cl.name, body.first()),
+                    blob::KIND_HURT if c.hurtable && !c.tour && !c.showcase => {
+                        if let Some((from, dmg, _)) = blob::read_hurt(&body) {
+                            if b.dead_until == 0 {
+                                b.hp = (b.hp - dmg.min(i16::MAX as u16) as i16).max(0);
+                                let dead = b.hp == 0;
+                                if dead {
+                                    b.dead_until = now + 6000;
+                                }
+                                b.cl.set_node(id, NODE_HEALTH, health(b.hp, dead));
+                                println!("{:7.1} {}: hurt {dmg} by player {from}: health {}{}", now as f32 / 1000.0, b.cl.name, b.hp, if dead { ", dead for 6 s" } else { "" });
+                            }
+                        }
+                    }
                     k => println!("{}: blob kind {k}, {} bytes", b.cl.name, body.len()),
                 }
+            }
+            if b.dead_until != 0 && now >= b.dead_until {
+                b.dead_until = 0;
+                b.hp = HURTABLE_HP;
+                b.cl.set_node(id, NODE_HEALTH, health(b.hp, false));
+                println!("{:7.1} {}: alive again, health {}", now as f32 / 1000.0, b.cl.name, b.hp);
             }
             while let Some((_, line)) = c.say.get(b.lines).filter(|(s, _)| now >= s * 1000) {
                 b.cl.send_blob(blob::KIND_CHAT, line.as_bytes());
