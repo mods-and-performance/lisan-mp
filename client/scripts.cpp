@@ -32,6 +32,7 @@ extern "C" {
 #include "prelude_compat_lua.h"  // kPreludeCompatLua: server/src/prelude_compat.lua
 
 namespace scripts {
+bool installTarget(lua_State* L, std::string& err);  // scripts_target.cpp
 namespace {
 
 // proto/src/blob.rs
@@ -1376,6 +1377,8 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         lua_close(L);
         return false;
     }
+    // Targeting under FiveM's names (scripts_target.cpp), over the natives of the same name.
+    if (std::string err; !installTarget(L, err)) reportError(name, "target: " + err);
     // Citizen.InvokeNative and its result markers.
     lua_getglobal(L, "Citizen");
     lua_pushcfunction(L, l_invoke);
@@ -1447,6 +1450,11 @@ bool gameFocused() {
 }
 
 }  // namespace
+
+// For scripts_target.cpp.
+int entityHandle(const Entity& e) { return handleOf(e); }
+Entity entityFromHandle(lua_Integer h) { return entityOf(h); }
+const Env& env() { return g_env; }
 
 void init(const Env& env, const std::string& dataDir) {
     g_env = env;

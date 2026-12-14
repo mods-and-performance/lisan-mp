@@ -40,6 +40,7 @@
 #include "ui_kit.h"
 #include "perfspan.h"
 #include "scripts.h"
+#include "target.h"
 #include "voice.h"
 #include "phone.h"
 #include "radio_gate.h"
@@ -3689,21 +3690,9 @@ namespace ui { extern int g_w, g_h; }  // the game window's size (ui.h, further 
 bool projectWith(const ProjCand& c, Vector3 w, Vector3 cam, Vector3 rot, float fov, float& sx, float& sy) {
     const float k = c.rad ? 1.0f : 0.01745329252f;
     float yaw = comp(rot, c.yawI) * k * c.yawSign, pitch = comp(rot, c.pitchI) * k;
-    float fwd[3] = {-std::sin(yaw) * std::cos(pitch), std::cos(yaw) * std::cos(pitch), std::sin(pitch)};
-    float right[3] = {std::cos(yaw), std::sin(yaw), 0.f};
-    float up[3] = {right[1] * fwd[2] - right[2] * fwd[1], right[2] * fwd[0] - right[0] * fwd[2],
-                   right[0] * fwd[1] - right[1] * fwd[0]};
-    float d[3] = {w.x - cam.x, w.y - cam.y, w.z - cam.z};
-    float zf = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
-    if (zf < 0.2f) return false;
-    float th = std::tan(fov * 0.5f * 0.01745329252f);
     // The window's own shape: tags and markers sat off to the side on 21:9 and 32:9 screens with a fixed 16:9.
     float aspect = ui::g_h > 0 ? static_cast<float>(ui::g_w) / static_cast<float>(ui::g_h) : 16.f / 9.f;
-    float nx = (d[0] * right[0] + d[1] * right[1] + d[2] * right[2]) / (zf * th * aspect);
-    float ny = (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / (zf * th);
-    sx = 0.5f + nx * 0.5f;
-    sy = 0.5f - ny * 0.5f;
-    return sx >= 0.f && sx <= 1.f && sy >= 0.f && sy <= 1.f;
+    return target::project({w.x, w.y, w.z}, {cam.x, cam.y, cam.z}, yaw, pitch, fov, aspect, sx, sy);  // target.h
 }
 
 void camNow(Vector3& cam, Vector3& rot, float& fov) {
@@ -3774,6 +3763,20 @@ bool worldToScreen(Vector3 w, float& sx, float& sy) {
     camNow(cam, rot, fov);
     static const ProjCand found{2, 0, true, 1.f};  // what calibration found in Larp 1: yaw rot.z, pitch rot.x, radians
     return projectWith(g_proj >= 0 ? g_cands[g_proj] : found, w, cam, rot, fov, sx, sy);
+}
+
+// The camera as the scripts see it (scripts::Env::camera): where it is, its yaw and pitch in radians read
+// the way the name tags read them, its field of view in degrees and the window's shape.
+void camForScripts(float pos[3], float& yaw, float& pitch, float& fov, float& aspect) {
+    Vector3 cam, rot;
+    camNow(cam, rot, fov);
+    static const ProjCand found{2, 0, true, 1.f};
+    const ProjCand& c = g_proj >= 0 ? g_cands[g_proj] : found;
+    const float k = c.rad ? 1.0f : 0.01745329252f;
+    yaw = comp(rot, c.yawI) * k * c.yawSign;
+    pitch = comp(rot, c.pitchI) * k;
+    pos[0] = cam.x, pos[1] = cam.y, pos[2] = cam.z;
+    aspect = ui::g_h > 0 ? static_cast<float>(ui::g_w) / static_cast<float>(ui::g_h) : 16.f / 9.f;
 }
 
 // ---- debug panel (debug_key, F11) --------------------------------------------------------------------------
@@ -6660,6 +6663,28 @@ void tickBody() {
     if (g_cfg.dev && g_cfg.pillarProbes) probes::step(me, now);
 }
 
+// What the scripts' rays may hit and what a hit is (scripts::Env::targets, scripts_target.cpp): boxes of a
+// ped's and a car's rough size around their coordinates.
+std::vector<scripts::Env::Target> scriptTargets() {
+    std::vector<scripts::Env::Target> v;
+    auto add = [&](Entity e, int type, int sid, int net) {
+        if (!e.valid() || !ENTITY::DOES_ENTITY_EXIST(e)) return;
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(e, FALSE);
+        scripts::Env::Target t{e, type, sid, net, {c.x, c.y, c.z}, ENTITY::GET_ENTITY_HEADING(e), {0.35f, 0.35f, 0.95f}};
+        if (type == 2) t.half[0] = 1.0f, t.half[1] = 2.4f, t.half[2] = 0.8f;
+        v.push_back(t);
+    };
+    add(PLAYER::PLAYER_PED_ID(), 1, g_myId, g_myId);
+    for (auto& [local, mv] : g_myVehicles) add(mv.veh, 2, g_myId, mv.net);
+    for (auto& [net, rm] : g_remotes) {
+        if (net == kMirrorId || net >= 0xFF00 || !rm.spawned || rm.left) continue;
+        bool car = rm.kind == ENTITY_VEHICLE;
+        int sid = rm.kind == ENTITY_PLAYER ? net : (rm.crowd || rm.owner >= 0xFFFE ? -1 : rm.owner);
+        add(rm.ped, car ? 2 : 1, sid, net);
+    }
+    return v;
+}
+
 void scriptMain() {
     loadSettings();
     {
@@ -6675,6 +6700,8 @@ void scriptMain() {
                     v.push_back({net, rm.name, rm.spawned ? rm.ped : Ped{}});
             return v;
         };
+        env.camera = camForScripts;
+        env.targets = scriptTargets;
         scripts::init(env, g_dir);
     }
     g_autojoin = iniString("autojoin", "1") != "0";

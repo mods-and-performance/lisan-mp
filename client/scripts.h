@@ -27,6 +27,23 @@ struct Env {
         Entity ped;
     };
     std::vector<Remote> (*remotes)() = nullptr;
+
+    // Targeting (scripts_target.cpp, docs/RESOURCES.md). The camera, read as the name tags read it:
+    // where it is, yaw and pitch in radians (target.h's convention), field of view in degrees and the
+    // window's width over height. None: scripts see no camera.
+    void (*camera)(float pos[3], float& yaw, float& pitch, float& fovDeg, float& aspect) = nullptr;
+    // What a ray may hit when the game's shape test says nothing, and what a hit entity is: players'
+    // copies, our own ped and cars, other players' cars and the crowd's copies.
+    struct Target {
+        Entity ent;
+        int type;      // FiveM's GetEntityType: 1 ped, 2 vehicle, 3 object
+        int serverId;  // the player it is or belongs to (-1: the crowd's, no player's)
+        int netId;     // its network id on the server (a player's: their server id)
+        float pos[3];
+        float heading;  // degrees
+        float half[3];  // half sizes of its box: across, along, up
+    };
+    std::vector<Target> (*targets)() = nullptr;
 };
 
 void init(const Env& env, const std::string& dataDir);

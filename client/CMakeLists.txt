@@ -90,7 +90,7 @@ add_library(phone STATIC phone.cpp)
 set_target_properties(phone PROPERTIES CXX_STANDARD 20)
 target_compile_options(phone PRIVATE /W4 /EHsc /utf-8)
 
-add_library(vimp SHARED vimp.cpp scripts.cpp voice.cpp ui_fonts.rc)
+add_library(vimp SHARED vimp.cpp scripts.cpp scripts_target.cpp voice.cpp ui_fonts.rc)
 target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm phone)
 target_compile_options(vimp PRIVATE /W4 /EHsc /utf-8)
@@ -141,7 +141,8 @@ target_compile_options(follow_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(ui_preview ui_preview.cpp ui_fonts.rc)
 target_compile_options(ui_preview PRIVATE /W4 /EHsc /utf-8)
 # scripts_test: the client scripts (scripts.cpp) against a real vimp-server, natives stubbed, no game.
-add_executable(scripts_test scripts_test.cpp scripts.cpp voice.cpp)
+# scripts_test --math: the targeting maths (target.h) alone, no server.
+add_executable(scripts_test scripts_test.cpp scripts.cpp scripts_target.cpp voice.cpp)
 target_compile_definitions(scripts_test PRIVATE VICEHOOK_BUILDING)
 target_include_directories(scripts_test PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(scripts_test PRIVATE ws2_32 lua54 opus winmm)

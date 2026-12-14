@@ -15,6 +15,7 @@
 
 #include "main.h"
 #include "scripts.h"
+#include "target.h"
 #include "voice.h"
 #include "wire.h"
 
@@ -132,7 +133,72 @@ void receive() {
 
 }  // namespace
 
+// ---- targeting maths (target.h): the name tags' projection and the fallback ray, no server ----
+namespace {
+int g_mathFails = 0;
+void check(bool ok, const char* what) {
+    printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) ++g_mathFails;
+}
+bool near(float a, float b, float eps = 1e-3f) { return std::fabs(a - b) <= eps; }
+
+int mathTests() {
+    using namespace target;
+    const float pi = 3.14159265f;
+    float sx, sy;
+    // Yaw 0 looks north (+y), the window 16:9, 60 degrees up and down.
+    V3 cam{0, 0, 0};
+    check(project({0, 10, 0}, cam, 0, 0, 60, 16.f / 9.f, sx, sy) && near(sx, 0.5f) && near(sy, 0.5f), "a point straight ahead is the middle");
+    check(!project({0, -10, 0}, cam, 0, 0, 60, 16.f / 9.f, sx, sy), "a point behind is not on screen");
+    check(!project({0, 0.1f, 0}, cam, 0, 0, 60, 16.f / 9.f, sx, sy), "nearer than 0.2 m is not on screen");
+    // At the top edge of the view: tan(30) * 10 up.
+    float top = std::tan(30.f * kDeg) * 10.f;
+    check(project({0, 10, top * 0.999f}, cam, 0, 0, 60, 16.f / 9.f, sx, sy) && near(sy, 0.0f, 2e-3f), "the top of the view is y 0");
+    check(project({top * 16.f / 9.f * 0.5f, 10, 0}, cam, 0, 0, 60, 16.f / 9.f, sx, sy) && near(sx, 0.75f), "right is +x when facing north, and the window's shape counts");
+    // Yaw 90 degrees (counter-clockwise) looks west (-x).
+    check(project({-10, 0, 0}, cam, pi / 2, 0, 60, 16.f / 9.f, sx, sy) && near(sx, 0.5f) && near(sy, 0.5f), "yaw 90 looks west");
+    // Pitch up 15 degrees: a point level ahead sits below the middle, at 0.5 + 0.5 tan 15 / tan 30.
+    check(project({0, 10, 0}, cam, 0, 15 * kDeg, 60, 16.f / 9.f, sx, sy) && near(sx, 0.5f) &&
+              near(sy, 0.5f + 0.5f * std::tan(15 * kDeg) / std::tan(30 * kDeg)),
+          "looking up puts a level point lower");
+    check(project({0, 10, std::tan(30 * kDeg) * 10}, cam, 0, 30 * kDeg, 60, 16.f / 9.f, sx, sy) && near(sx, 0.5f) && near(sy, 0.5f),
+          "pitch 30 looks along its own forward");
+    V3 f = forward(0, 0);
+    check(near(f.x, 0) && near(f.y, 1) && near(f.z, 0), "forward(0, 0) is north");
+
+    // The fallback ray: a car-sized box 10 m north, turned 0, then 90 degrees.
+    Box car{{0, 10, 0}, {1.0f, 2.4f, 0.8f}, 0};
+    float t;
+    V3 n;
+    check(rayBox({0, 0, 0}, {0, 1, 0}, 50, car, t, n) && near(t, 7.6f) && near(n.y, -1) && near(n.x, 0), "a ray north meets the car's back at 7.6 m");
+    check(!rayBox({0, 0, 0}, {0, 1, 0}, 5, car, t, n), "too short a ray does not reach it");
+    check(!rayBox({0, 0, 0}, {0, -1, 0}, 50, car, t, n), "a ray away from it does not hit");
+    check(!rayBox({1.5f, 0, 0}, {0, 1, 0}, 50, car, t, n), "a ray past its side misses");
+    car.headingDeg = 90;  // now 4.8 m wide across x, 2 m along y
+    check(rayBox({1.5f, 0, 0}, {0, 1, 0}, 50, car, t, n) && near(t, 9.0f) && near(n.y, -1, 1e-3f), "turned 90, the same ray meets its side at 9 m");
+    check(rayBox({10, 10, 0}, {-1, 0, 0}, 50, car, t, n) && near(t, 7.6f) && near(n.x, 1, 1e-3f), "from the east it meets the front, normal east");
+    Box ped{{0, 5, 0}, {0.35f, 0.35f, 0.95f}, 0};
+    check(rayBox({0, 0, 1.5f}, V3{0, 5, -1.5f} * (1.f / len({0, 5, -1.5f})), 50, ped, t, n), "a ray down at a ped's chest hits it");
+    check(!rayBox({0, 0, 3}, {0, 1, 0}, 50, ped, t, n), "a ray over its head misses");
+    check(!rayBox({0, 5, 0}, {0, 1, 0}, 50, ped, t, n), "a ray from inside (our own ped) does not hit");
+    // From the camera: project the hit point back, it is the middle of the screen.
+    V3 camPos{0, -3, 1.2f};
+    V3 dir = V3{0, 10, 0} - camPos;
+    dir = dir * (1.f / len(dir));
+    float yaw = std::atan2(-dir.x, dir.y), pitch = std::asin(dir.z);
+    Box car2{{0, 10, 0}, {1.0f, 2.4f, 0.8f}, 0};
+    V3 fw = forward(yaw, pitch);
+    check(rayBox(camPos, fw, 50, car2, t, n), "the camera's ray at a car hits it");
+    V3 hit = camPos + fw * t;
+    check(project(hit, camPos, yaw, pitch, 50, 16.f / 9.f, sx, sy) && near(sx, 0.5f) && near(sy, 0.5f), "its hit is the middle of the screen");
+    printf("targeting maths: %d failed\n", g_mathFails);
+    return g_mathFails;
+}
+}  // namespace
+
 int main(int argc, char** argv) {
+    if (mathTests() != 0) return 3;
+    if (argc > 1 && strcmp(argv[1], "--math") == 0) return 0;
     std::string addr = argc > 1 ? argv[1] : "127.0.0.1:7799";
     int seconds = argc > 2 ? atoi(argv[2]) : 12;
     WSADATA wsa;
