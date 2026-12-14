@@ -16,6 +16,7 @@ pub mod ident;
 pub mod luaval;
 pub mod pvp;
 pub mod resources;
+pub mod routing;
 pub mod script;
 pub mod streets;
 
@@ -168,6 +169,8 @@ struct Player {
     /// Its marker on the map (ACT_MARK), and the rate limit: the second it counts, how many in it.
     mark: Option<[f32; 3]>,
     mark_window: (u64, u32),
+    /// Its routing bucket (`routing`): it meets only what is in the same one.
+    bucket: u32,
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -206,6 +209,8 @@ struct Entity {
     pose: Option<(u32, Pose)>,
     seq: u32,
     nodes: BTreeMap<u8, (u16, Vec<u8>)>,
+    /// Its routing bucket: its owner's when it was made.
+    bucket: u32,
 }
 
 pub struct Core {
@@ -226,8 +231,10 @@ pub struct Core {
     /// Robberies and the police between players.
     pub heist: heist::Heist,
     economy_commands: Vec<(u16, String, String)>,
-    /// How busy the shared streets were last set to be (CROWD_CARS, CROWD_PEOPLE), percent.
-    crowd: [Option<u8>; 2],
+    /// How busy the shared streets were last set to be (CROWD_CARS, CROWD_PEOPLE), percent, per routing bucket.
+    crowd: HashMap<u32, [Option<u8>; 2]>,
+    /// The routing buckets' settings (population, entity lockdown).
+    pub buckets: routing::Buckets,
     /// PvP rules and passive mode per player (`pvp`).
     pub pvp: pvp::Pvp,
     /// Combat counters (hits delivered, dropped, capped).
@@ -256,7 +263,8 @@ impl Core {
             now: 0,
             heist: heist::Heist::default(),
             economy_commands: Vec::new(),
-            crowd: [None; 2],
+            crowd: HashMap::new(),
+            buckets: routing::Buckets::default(),
             pvp: pvp::Pvp::new(cfg_pvp),
             combat: combat::CombatStats::default(),
             poses_sent: 0,
@@ -471,9 +479,10 @@ impl Core {
         }
         let range = range.clamp(0.0, MAX_VOICE_RANGE);
         let here = self.player_pos(id);
+        let bucket = self.bucket_of(id);
         let mut to = Vec::new();
         for (&rid, r) in &self.players {
-            if rid == id {
+            if rid == id || r.bucket != bucket {
                 continue;
             }
             let by_channel = channels.iter().any(|&c| c != 0 && (r.voice_channel == c || r.voice_listens.contains(&c)));
@@ -518,7 +527,8 @@ impl Core {
                 d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= MUSIC_RANGE * MUSIC_RANGE
             })
         };
-        let to: Vec<SocketAddr> = self.players.iter().filter(|(&r, _)| r != id && near(r)).map(|(_, r)| r.addr).collect();
+        let bucket = self.bucket_of(id);
+        let to: Vec<SocketAddr> = self.players.iter().filter(|(&r, p)| r != id && p.bucket == bucket && near(r)).map(|(_, r)| r.addr).collect();
         let m = Msg::MusicFrom { from: id, seq, data }.encode();
         self.out.extend(to.into_iter().map(|a| (a, m.clone())));
     }
@@ -562,7 +572,7 @@ impl Core {
         let mut nodes = BTreeMap::new();
         // The name, as a node of the player's entity: whoever sees it gets it with the rest.
         nodes.insert(NODE_IDENTITY, (1, name.as_bytes().to_vec()));
-        self.entities.insert(id, Entity { owner: id, kind: ENTITY_PLAYER, pose: None, seq: 0, nodes });
+        self.entities.insert(id, Entity { owner: id, kind: ENTITY_PLAYER, pose: None, seq: 0, nodes, bucket: routing::DEFAULT_BUCKET });
         self.players.insert(
             id,
             Player {
@@ -594,6 +604,7 @@ impl Core {
                 streets_told: None,
                 mark: None,
                 mark_window: (0, 0),
+                bucket: routing::DEFAULT_BUCKET,
             },
         );
         let key = self.pvp_key(id);
@@ -648,11 +659,12 @@ impl Core {
             }
             Item::Claim { local, kind } => {
                 let claimed = self.entities.values().filter(|e| e.owner == id).count() - 1;
-                if kind == ENTITY_PLAYER || claimed >= MAX_CLAIMS {
+                let bucket = self.bucket_of(id);
+                if kind == ENTITY_PLAYER || claimed >= MAX_CLAIMS || self.buckets.lockdown(bucket) == routing::Lockdown::Strict {
                     return;
                 }
                 let net = self.free_id();
-                self.entities.insert(net, Entity { owner: id, kind, pose: None, seq: 0, nodes: BTreeMap::new() });
+                self.entities.insert(net, Entity { owner: id, kind, pose: None, seq: 0, nodes: BTreeMap::new(), bucket });
                 self.players.get_mut(&id).unwrap().tx.push(Item::Entity { net, owner: id, kind, local });
             }
             Item::Gone { net } => {
@@ -679,13 +691,8 @@ impl Core {
                         p.chat = true;
                         let hi = format!("Welcome to {}. T to chat.", self.cfg.name);
                         self.chat_to(id, 0, "", &hi);
-                        for (what, percent) in self.crowd.into_iter().enumerate().filter_map(|(i, c)| Some((i as u8, c?))) {
-                            self.blob_to(id, blob::KIND_HEIST, &[vimp_proto::heist::MSG_CROWD, what, percent]);
-                        }
-                        let marks: Vec<_> = self.players.iter().filter(|(&i, p)| i != id && p.mark.is_some()).map(|(&i, p)| (i, p.mark)).collect();
-                        for (by, at) in marks {
-                            self.blob_to(id, blob::KIND_HEIST, &vimp_proto::heist::mark_by(by, at));
-                        }
+                        self.tell_crowd(id);
+                        self.tell_marks(id, true);
                     }
                     blob::KIND_CHAT => self.on_chat(id, &body),
                     blob::KIND_HEIST if body.first() == Some(&vimp_proto::heist::ACT_HURT) => self.hurt(id, &body),
@@ -777,8 +784,9 @@ impl Core {
     /// The other player `id` means by `who`: the exact name first (any case), else the one name that starts so. None:
     /// `id` was told why not, with `usage` when no name was given.
     fn other(&mut self, id: u16, who: &str, usage: &str) -> Option<(u16, String)> {
+        let bucket = self.bucket_of(id);
         let others: Vec<(u16, String)> =
-            self.players.iter().filter(|(&i, _)| i != id).map(|(&i, p)| (i, p.name.clone())).collect();
+            self.players.iter().filter(|(&i, p)| i != id && p.bucket == bucket).map(|(&i, p)| (i, p.name.clone())).collect();
         if who.is_empty() {
             let list = others.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
             let line = if list.is_empty() { "No one else is here yet.".to_string() } else { format!("{usage}: {list}") };
@@ -806,7 +814,8 @@ impl Core {
 
     /// /bring [name]: the other way round, that player sent next to us. No name needed with only one other here.
     fn bring(&mut self, id: u16, name: &str, who: &str) {
-        let only = self.players.iter().filter(|(&i, _)| i != id).map(|(_, p)| p.name.clone()).collect::<Vec<_>>();
+        let bucket = self.bucket_of(id);
+        let only = self.players.iter().filter(|(&i, p)| i != id && p.bucket == bucket).map(|(_, p)| p.name.clone()).collect::<Vec<_>>();
         let who = if who.is_empty() && only.len() == 1 { only[0].clone() } else { who.to_string() };
         let Some((tid, tname)) = self.other(id, &who, "/bring <name>") else { return };
         if self.heist.busy(id) || self.heist.busy(tid) {
@@ -828,7 +837,8 @@ impl Core {
     fn hurt(&mut self, id: u16, body: &[u8]) {
         use vimp_proto::heist::{hurt_by, read_hurt};
         let Some(h) = read_hurt(body) else { return };
-        let Some(e) = self.entities.get(&h.net).filter(|e| e.kind == ENTITY_PED && e.owner != id) else { return };
+        let bucket = self.bucket_of(id);
+        let Some(e) = self.entities.get(&h.net).filter(|e| e.kind == ENTITY_PED && e.owner != id && e.bucket == bucket) else { return };
         let (Some(a), Some((_, b))) = (self.player_pos(id), e.pose) else { return };
         let d = [a[0] - b.pos[0], a[1] - b.pos[1], a[2] - b.pos[2]];
         if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > HURT_M * HURT_M {
@@ -854,8 +864,10 @@ impl Core {
         self.tell_mark(id, at);
     }
 
+    /// `by`'s marker, to the players of `by`'s bucket.
     fn tell_mark(&mut self, by: u16, at: Option<[f32; 3]>) {
-        let to: Vec<u16> = self.players.iter().filter(|(&i, p)| i != by && p.chat).map(|(&i, _)| i).collect();
+        let bucket = self.bucket_of(by);
+        let to: Vec<u16> = self.players.iter().filter(|(&i, p)| i != by && p.chat && p.bucket == bucket).map(|(&i, _)| i).collect();
         for i in to {
             self.blob_to(i, blob::KIND_HEIST, &vimp_proto::heist::mark_by(by, at));
         }
@@ -865,7 +877,8 @@ impl Core {
     fn take_car(&mut self, id: u16, body: &[u8]) {
         use vimp_proto::heist::{car_by, read_car};
         let Some((net, what)) = read_car(body) else { return };
-        let Some(e) = self.entities.get(&net).filter(|e| e.kind == ENTITY_VEHICLE && e.owner != id) else { return };
+        let bucket = self.bucket_of(id);
+        let Some(e) = self.entities.get(&net).filter(|e| e.kind == ENTITY_VEHICLE && e.owner != id && e.bucket == bucket) else { return };
         let (Some(a), Some((_, b))) = (self.player_pos(id), e.pose) else { return };
         if (a[0] - b.pos[0]).hypot(a[1] - b.pos[1]) > TAKE_M {
             return;
@@ -878,8 +891,9 @@ impl Core {
     /// the one who shares theirs does it. Kept for who joins later.
     fn set_crowd(&mut self, id: u16, what: u8, percent: u8, say: bool) {
         use vimp_proto::heist::{CROWD_CARS, MSG_CROWD};
-        self.crowd[what as usize] = Some(percent);
-        let to: Vec<u16> = self.players.iter().filter(|(_, p)| p.chat).map(|(&i, _)| i).collect();
+        let bucket = self.bucket_of(id);
+        self.crowd.entry(bucket).or_default()[what as usize] = Some(percent);
+        let to: Vec<u16> = self.players.iter().filter(|(_, p)| p.chat && p.bucket == bucket).map(|(&i, _)| i).collect();
         let name = self.players.get(&id).map(|p| p.name.clone()).unwrap_or_default();
         let what_is = if what == CROWD_CARS { "Traffic" } else { "People" };
         for i in to {
@@ -897,7 +911,8 @@ impl Core {
         match rest.trim().trim_end_matches('%').parse::<u8>() {
             Ok(n) if n <= 100 => self.set_crowd(id, CROWD_CARS, n, true),
             _ => {
-                let now = self.crowd[CROWD_CARS as usize].map_or(String::new(), |n| format!(" It is {n} now."));
+                let now = self.crowd.get(&self.bucket_of(id)).and_then(|c| c[CROWD_CARS as usize]);
+                let now = now.map_or(String::new(), |n| format!(" It is {n} now."));
                 self.chat_to(id, 0, "", &format!("/cars <0 to 100>: how many there are.{now}"));
             }
         }
@@ -929,6 +944,7 @@ impl Core {
             account: p.license.clone().unwrap_or_else(|| format!("name:{}", p.name)),
             pose: e.pose.map(|(_, p)| p),
             dead: e.nodes.get(&NODE_HEALTH).and_then(|(_, d)| read_health(d)).is_some_and(|(_, dead)| dead),
+            bucket: p.bucket,
         })
     }
 
@@ -1034,7 +1050,7 @@ impl Core {
             self.combat.hits_dropped += 1;
             return;
         };
-        if target == from || raw_damage == 0 || !self.players.get(&target).is_some_and(|p| p.combat) {
+        if target == from || raw_damage == 0 || !self.players.get(&target).is_some_and(|p| p.combat) || !self.same_bucket(from, target) {
             self.combat.hits_dropped += 1;
             return;
         }
@@ -1069,7 +1085,7 @@ impl Core {
     pub fn deliver_hit(&mut self, from: u16, target: u16, damage: u16, weapon: u64) {
         let now = self.now;
         // Either may have left while the scripts looked at it.
-        if !self.players.contains_key(&from) || !self.players.get(&target).is_some_and(|p| p.combat) {
+        if !self.players.contains_key(&from) || !self.players.get(&target).is_some_and(|p| p.combat) || !self.same_bucket(from, target) {
             self.combat.hits_dropped += 1;
             return;
         }
@@ -1114,37 +1130,172 @@ impl Core {
         }
     }
 
-    /// Whose game runs the people and traffic where (`streets`): who it changes for is told.
+    /// Whose game runs the people and traffic where (`streets`), bucket by bucket: who it changes for is told. In a
+    /// bucket without population (or with its entities locked down) nobody runs any.
     fn streets_step(&mut self) {
         let at = |id: u16| self.entities.get(&id).and_then(|e| e.pose).map(|(_, p)| p.pos);
-        let who: Vec<streets::Player> = self
-            .players
-            .iter()
-            .filter_map(|(&id, p)| Some(streets::Player { id, first: p.streets?, at: at(id), under: p.streets_under }))
-            .collect();
-        for (id, under) in streets::assign(&who) {
+        let mut by_bucket: BTreeMap<u32, Vec<streets::Player>> = BTreeMap::new();
+        for (&id, p) in &self.players {
+            if let Some(first) = p.streets {
+                by_bucket.entry(p.bucket).or_default().push(streets::Player { id, first, at: at(id), under: p.streets_under });
+            }
+        }
+        let mut assigned: Vec<(u16, Option<u16>, bool)> = Vec::new();
+        for (bucket, who) in by_bucket {
+            if self.buckets.crowd(bucket) {
+                assigned.extend(streets::assign(&who).into_iter().map(|(id, under)| (id, under, under.is_none())));
+            } else {
+                assigned.extend(who.iter().map(|w| (w.id, None, false)));
+            }
+        }
+        for (id, under, own) in assigned {
             let p = self.players.get_mut(&id).unwrap();
             p.streets_under = under;
-            let own = under.is_none();
             if p.streets_told == Some(own) {
                 continue;
             }
             p.streets_told = Some(own);
             let line = match under.and_then(|u| self.player_name(u)) {
                 Some(of) => format!("streets: {} (id {id}) is in {of}'s", self.player_name(id).unwrap_or_default()),
-                None => format!("streets: {} (id {id}) runs their own", self.player_name(id).unwrap_or_default()),
+                None if own => format!("streets: {} (id {id}) runs their own", self.player_name(id).unwrap_or_default()),
+                None => format!("streets: {} (id {id}) has none (bucket without population)", self.player_name(id).unwrap_or_default()),
             };
             self.log.push(line);
             self.blob_to(id, blob::KIND_HEIST, &[vimp_proto::heist::MSG_STREETS, own as u8]);
         }
     }
 
-    pub fn drop_player(&mut self, id: u16, why: &str) {
-        let key = self.pvp_key(id);
-        let Some(p) = self.players.remove(&id) else { return };
-        if p.mark.is_some() {
+    // ---- routing buckets -------------------------------------------------------------------------------------
+
+    /// A player's routing bucket (0 for one we do not know).
+    pub fn bucket_of(&self, id: u16) -> u32 {
+        self.players.get(&id).map_or(routing::DEFAULT_BUCKET, |p| p.bucket)
+    }
+
+    /// An entity's routing bucket, if it exists.
+    pub fn entity_bucket(&self, net: u16) -> Option<u32> {
+        self.entities.get(&net).map(|e| e.bucket)
+    }
+
+    /// The buckets that are not 0, of players and entities: (net id, bucket). For the scripts' getters.
+    pub fn routing_view(&self) -> Vec<(u16, u32)> {
+        self.entities.iter().filter(|(_, e)| e.bucket != routing::DEFAULT_BUCKET).map(|(&n, e)| (n, e.bucket)).collect()
+    }
+
+    fn same_bucket(&self, a: u16, b: u16) -> bool {
+        match (self.players.get(&a), self.players.get(&b)) {
+            (Some(a), Some(b)) => a.bucket == b.bucket,
+            _ => false,
+        }
+    }
+
+    /// What a script asked of the buckets.
+    pub fn routing(&mut self, r: routing::Routing) {
+        use routing::Routing;
+        match r {
+            Routing::Player { id, bucket } => self.set_player_bucket(id, bucket),
+            Routing::Entity { net, bucket } => self.set_entity_bucket(net, bucket),
+            Routing::Population { bucket, enabled } => {
+                self.buckets.set_population(bucket, enabled);
+                self.log.push(format!("bucket {bucket}: population {}", if enabled { "on" } else { "off" }));
+            }
+            Routing::Lockdown { bucket, mode } => {
+                self.buckets.set_lockdown(bucket, mode);
+                self.log.push(format!("bucket {bucket}: entity lockdown {}", mode.name()));
+            }
+        }
+    }
+
+    /// SetPlayerRoutingBucket: the player, and what it owns, go to `bucket`. Everything of the old one goes from its
+    /// game and it from theirs (GONE, markers taken away, out of a robbery, its streets its own again); the new one's
+    /// comes on the next tick.
+    pub fn set_player_bucket(&mut self, id: u16, bucket: u32) {
+        let Some(p) = self.players.get(&id) else { return };
+        let old = p.bucket;
+        if old == bucket {
+            return;
+        }
+        let (name, mark) = (p.name.clone(), p.mark);
+        // The old bucket: its markers off our map, ours off theirs.
+        self.tell_marks(id, false);
+        if mark.is_some() {
             self.tell_mark(id, None);
         }
+        let p = self.players.get_mut(&id).unwrap();
+        p.bucket = bucket;
+        p.streets_under = None;
+        p.streets_told = None;
+        p.last_hurt = None;
+        for e in self.entities.values_mut().filter(|e| e.owner == id) {
+            e.bucket = bucket;
+        }
+        self.heist.moved(id, &name);
+        self.drop_foreign();
+        // The new one: its markers, ours to them, how busy its streets are.
+        self.tell_marks(id, true);
+        if mark.is_some() {
+            self.tell_mark(id, mark);
+        }
+        self.tell_crowd(id);
+        self.log.push(format!("bucket: {name} (id {id}) {old} -> {bucket}"));
+    }
+
+    /// SetEntityRoutingBucket. A player's own entity is the player (`set_player_bucket`).
+    pub fn set_entity_bucket(&mut self, net: u16, bucket: u32) {
+        if self.players.contains_key(&net) {
+            return self.set_player_bucket(net, bucket);
+        }
+        let Some(e) = self.entities.get_mut(&net) else { return };
+        if e.bucket != bucket {
+            e.bucket = bucket;
+            self.drop_foreign();
+        }
+    }
+
+    /// Whoever sees something of another bucket is told it is gone.
+    fn drop_foreign(&mut self) {
+        for p in self.players.values_mut() {
+            let foreign: Vec<u16> =
+                p.sees.iter().copied().filter(|n| self.entities.get(n).is_none_or(|e| e.bucket != p.bucket)).collect();
+            for net in foreign {
+                p.sees.remove(&net);
+                p.sent.remove(&net);
+                p.tx.push(Item::Gone { net });
+            }
+        }
+    }
+
+    /// The markers of the others in `id`'s bucket, to `id`: as they are, or taken away (`show` false).
+    fn tell_marks(&mut self, id: u16, show: bool) {
+        if !self.players.get(&id).is_some_and(|p| p.chat) {
+            return;
+        }
+        let bucket = self.bucket_of(id);
+        let marks: Vec<_> =
+            self.players.iter().filter(|(&i, p)| i != id && p.bucket == bucket && p.mark.is_some()).map(|(&i, p)| (i, p.mark)).collect();
+        for (by, at) in marks {
+            self.blob_to(id, blob::KIND_HEIST, &vimp_proto::heist::mark_by(by, if show { at } else { None }));
+        }
+    }
+
+    /// How busy the streets of `id`'s bucket were set to be, to `id`.
+    fn tell_crowd(&mut self, id: u16) {
+        if !self.players.get(&id).is_some_and(|p| p.chat) {
+            return;
+        }
+        let crowd = self.crowd.get(&self.bucket_of(id)).copied().unwrap_or_default();
+        for (what, percent) in crowd.into_iter().enumerate().filter_map(|(i, c)| Some((i as u8, c?))) {
+            self.blob_to(id, blob::KIND_HEIST, &[vimp_proto::heist::MSG_CROWD, what, percent]);
+        }
+    }
+
+    pub fn drop_player(&mut self, id: u16, why: &str) {
+        let key = self.pvp_key(id);
+        // Its marker off the maps of its bucket, while it is still known which.
+        if self.players.get(&id).is_some_and(|p| p.mark.is_some()) {
+            self.tell_mark(id, None);
+        }
+        let Some(p) = self.players.remove(&id) else { return };
         self.pvp.leave(&key, self.now);
         self.by_addr.remove(&p.addr);
         self.heist.gone(id, &p.name);
@@ -1179,10 +1330,11 @@ impl Core {
             let mut sees = HashSet::new();
             for (&net, e) in &self.entities {
                 let Some((t, pose)) = e.pose else { continue };
-                if e.owner == id {
+                // Only what is in its own bucket, whether it has a pose yet or not.
+                if e.owner == id || e.bucket != p.bucket {
                     continue;
                 }
-                // A player with no pose yet sees everyone; then within range, with hysteresis.
+                // A player with no pose yet sees everyone (of its bucket); then within range, with hysteresis.
                 let keep = me.is_none_or(|me| me.dist2(&pose) <= if p.sees.contains(&net) { rout } else { rin });
                 if !keep {
                     continue;

@@ -232,6 +232,7 @@ fn handle_out(rt: &mut Runtime, core: &mut Core) {
             Out::Convar { name, value } => core.send_blob(-1, blob::KIND_CONVAR, &blob::convar(&name, &value)),
             Out::Drop { id, reason } => core.drop_player(id, &format!("dropped: {reason}")),
             Out::VoiceMuted { id, muted } => core.set_voice_muted(id, muted),
+            Out::Routing(r) => core.routing(r),
         }
     }
 }
@@ -426,6 +427,7 @@ fn main() {
                 for id in core.player_ids() {
                     r.set_player_pos(id, core.player_pos(id));
                 }
+                r.set_buckets(core.routing_view());
                 r.tick();
                 handle_out(r, &mut core);
             }

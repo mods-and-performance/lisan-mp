@@ -439,6 +439,14 @@ if IS_SERVER then
 		host.voice_mute(id, m and true or false)
 	end
 	function MumbleIsPlayerMuted(id) return muted[tonumber(id) or 0] == true end
+	-- Routing buckets: separate worlds. Who is in one sees, hears and meets only what is in the same one; 0 is
+	-- everyone's to start with. A player's entities go with them; a player's ped is the player.
+	function SetPlayerRoutingBucket(id, bucket) host.set_bucket(math.tointeger(tonumber(id) or 0) or 0, math.tointeger(tonumber(bucket) or 0) or 0, true) end
+	function GetPlayerRoutingBucket(id) return host.get_bucket(math.tointeger(tonumber(id) or 0) or 0) end
+	function SetEntityRoutingBucket(ent, bucket) host.set_bucket(math.tointeger(tonumber(ent) or 0) or 0, math.tointeger(tonumber(bucket) or 0) or 0, false) end
+	function GetEntityRoutingBucket(ent) return host.get_bucket(math.tointeger(tonumber(ent) or 0) or 0) end
+	function SetRoutingBucketPopulationEnabled(bucket, enabled) host.bucket_population(math.tointeger(tonumber(bucket) or 0) or 0, enabled and true or false) end
+	function SetRoutingBucketEntityLockdownMode(bucket, mode) host.bucket_lockdown(math.tointeger(tonumber(bucket) or 0) or 0, tostring(mode or 'inactive')) end
 end
 
 -- ---- players, voice, keys, NUI (client) ----------------------------------------------------------
