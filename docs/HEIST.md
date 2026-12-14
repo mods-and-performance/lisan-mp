@@ -99,6 +99,8 @@ the stage may take from its start (none: no limit); when it runs out, the heist 
 default 10) is where a stage is done. The server checks each from what it knows itself: positions, the car one sits in,
 its own clock.
 
+A ready example is in `testdata/heist/plans.txt`. Its payout adds a bonus on top of what was taken: with `bonus=2000`, a $17 take pays $2,017.
+
 - `prep_car model=<hash or any>`: one of the crew sits in a car of that model, at `at` if given.
 - `prep_item item=<name>`: one of the crew has the item in their inventory (`player:<account>`, the inventory's own
   name for the item), at `at` if given. The server asks the inventory every 2 s for those of the crew who are there. It
