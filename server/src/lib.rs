@@ -225,6 +225,7 @@ pub struct Core {
     now: u64,
     /// Robberies and the police between players.
     pub heist: heist::Heist,
+    economy_commands: Vec<(u16, String, String)>,
     /// How busy the shared streets were last set to be (CROWD_CARS, CROWD_PEOPLE), percent.
     crowd: [Option<u8>; 2],
     /// PvP rules and passive mode per player (`pvp`).
@@ -254,6 +255,7 @@ impl Core {
             script_in: Vec::new(),
             now: 0,
             heist: heist::Heist::default(),
+            economy_commands: Vec::new(),
             crowd: [None; 2],
             pvp: pvp::Pvp::new(cfg_pvp),
             combat: combat::CombatStats::default(),
@@ -935,7 +937,9 @@ impl Core {
         use vimp_proto::heist::{ACT_COP, ACT_HELP, ACT_QUIT, ROLE_COP};
         let Some(w) = self.who(id) else { return false };
         let now = self.now;
-        if command(line, &["/rob"]).is_some() {
+        if self.heist.legacy.is_some() && command(line, &["/balance", "/setbalance", "/store"]).is_some() {
+            self.economy_commands.push((id, w.account, line.into()));
+        } else if command(line, &["/rob"]).is_some() {
             self.chat_to(id, 0, "", "Rob a store by hand: go in, hold your gun on someone, and empty the registers.");
         } else if command(line, &["/join"]).is_some() {
             self.heist.act(&w, &[ACT_HELP], now);

@@ -1111,3 +1111,42 @@ fn a_pose_that_does_not_change_is_not_sent_every_tick_but_its_entity_stays() {
     });
     assert!(w.core.poses_sent - before >= 8, "a moving pose goes every tick again");
 }
+
+#[test]
+fn economy_chat_is_private_and_requires_ace() {
+    use vimp_proto::blob;
+    use vimp_server::{db::Db, economy::Economy, script::Runtime};
+    let mut w = World::new(Conditions::bad(0.0), 93);
+    let mut service = Economy::start(Db::open(":memory:".into(), 8).unwrap(), &mut w.core).unwrap();
+    let mut rt = Runtime::new(Default::default());
+    let a = w.add("Admin");
+    let b = w.add("Other");
+    let (admin, target) = (w.id(a), w.id(b));
+    for i in [a, b] {
+        w.cl[i].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    }
+    w.run(1000, |_| {});
+    let lines = |c: &Client| -> Vec<String> {
+        c.blobs.iter().filter(|(k, _)| *k == blob::KIND_CHAT)
+            .filter_map(|(_, body)| blob::read_chat(body).map(|v| v.2)).collect()
+    };
+    let set = format!("/setbalance {target} cash 57");
+    w.cl[a].send_blob(blob::KIND_CHAT, set.as_bytes());
+    w.run(1500, |w| service.tick(&mut w.core, Some(&rt)));
+    assert!(lines(&w.cl[a]).contains(&"Permission denied.".into()));
+    assert_eq!(w.core.heist.cash_of("name:Other"), 0);
+    for cmd in ["setbalance", "balance"] {
+        assert!(rt.command(&format!("add_ace player.{admin} command.{cmd} allow"), 0));
+    }
+    w.cl[a].send_blob(blob::KIND_CHAT, set.as_bytes());
+    w.cl[a].send_blob(blob::KIND_CHAT, format!("/balance {target} cash").as_bytes());
+    let label = format!("Player {target} cash: 57");
+    let start = std::time::Instant::now();
+    while start.elapsed().as_secs() < 3 && lines(&w.cl[a]).iter().filter(|s| **s == label).count() < 2 {
+        w.run(100, |w| service.tick(&mut w.core, Some(&rt)));
+        std::thread::yield_now();
+    }
+    assert_eq!(lines(&w.cl[a]).iter().filter(|s| **s == label).count(), 2);
+    assert!(!lines(&w.cl[b]).iter().any(|s| s.contains("57")));
+    service.shutdown();
+}

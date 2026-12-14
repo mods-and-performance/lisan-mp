@@ -8,6 +8,24 @@ __host = nil
 local RES = host.resource_name()
 local IS_SERVER = host.is_server()
 
+if IS_SERVER then
+    function GetMoney(player, wallet, cb)
+        host.money('get', player, wallet, 0, 0, '', cb)
+    end
+    function AddMoney(player, wallet, amount, request, cb)
+        host.money('add', player, wallet, amount, 0, request, cb)
+    end
+    function RemoveMoney(player, wallet, amount, request, cb)
+        host.money('remove', player, wallet, amount, 0, request, cb)
+    end
+    function TransferMoney(player, recipient, wallet, amount, request, cb)
+        host.money('transfer', player, wallet, amount, recipient, request, cb)
+    end
+    function LaunderMoney(player, amount, basisPoints, request, cb)
+        host.money('launder', player, 'dirty', amount, basisPoints, request, cb)
+    end
+end
+
 -- ---- vectors ---------------------------------------------------------------------------------
 local vec_mt = {}
 local names = { x = 1, y = 2, z = 3, w = 4 }

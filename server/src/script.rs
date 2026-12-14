@@ -79,6 +79,7 @@ struct Host {
     commands: HashMap<String, (String, bool)>,
     out: Vec<Out>,
     acl: Acl,
+    money: Vec<crate::economy::Call>,
     /// CancelEvent: one flag per event being dispatched, and the flag of the last one that ended.
     cancel: Vec<bool>,
     was_canceled: bool,
@@ -203,6 +204,17 @@ impl Runtime {
         let res = res.to_string();
 
         let r = res.clone();
+        let money_host = host.clone();
+        let resource = res.clone();
+        t.set("money", lua.create_function(move |_, (verb, id, wallet, amount, arg, request, cb):
+            (String, u16, String, i64, i64, String, Function)| {
+            let mut h = money_host.lock().unwrap();
+            let account = |id| h.players.get(&id).map(|p| p.license.clone().unwrap_or_else(|| format!("name:{}", p.name)));
+            let call = crate::economy::Call::new(&resource, &verb, account(id), &wallet, amount, arg,
+                u16::try_from(arg).ok().and_then(account), request, cb);
+            h.money.push(call);
+            Ok(())
+        })?)?;
         t.set("resource_name", lua.create_function(move |_, ()| Ok(r.clone()))?)?;
         t.set("is_server", lua.create_function(|_, ()| Ok(true))?)?;
         t.set("now", lua.create_function(move |_, ()| Ok(start.elapsed().as_millis() as i64))?)?;
@@ -627,6 +639,15 @@ impl Runtime {
         Self::broadcast(&self.host, &self.vms, "__vimp_tick", |_| Ok(MultiValue::new()));
     }
 
+    pub(crate) fn take_money(&self) -> Vec<crate::economy::Call> {
+        std::mem::take(&mut self.host.lock().unwrap().money)
+    }
+
+    pub(crate) fn allowed(&self, id: u16, object: &str) -> bool {
+        let h = self.host.lock().unwrap();
+        h.acl.check_any(&Self::principals(&h, id), object)
+    }
+
     pub fn take_out(&mut self) -> Vec<Out> {
         std::mem::take(&mut self.host.lock().unwrap().out)
     }
@@ -704,6 +725,50 @@ mod tests {
         let d = std::env::temp_dir().join(format!("vimp-script-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn money_callbacks_use_persistent_identity_and_fifo_retries() {
+        let root = tmp("money");
+        let script = res(&root, "wallet", &[
+            ("fxmanifest.lua", "server_script 'server.lua'"),
+            ("server.lua", r#"
+                local function done(n, err, retry)
+                    print(tostring(n) .. '/' .. tostring(err) .. '/' .. tostring(retry))
+                end
+                AddMoney(1,'cash',10,'bonus',done)
+                AddMoney(1,'cash',10,'bonus',done)
+                TransferMoney(1,2,'cash',5,'gift',done)
+                RemoveMoney(2,'cash',1,'fee',done)
+                GetMoney(2,'cash',done)
+                AddMoney(1,'dirty',100,'loot',done)
+                LaunderMoney(1,100,8000,'clean',done)
+            "#),
+        ]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.player_joined(1,"A","",Some("abc"));
+        rt.player_joined(2,"B","",None);
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("cash 7 abc\n");
+        let mut service = crate::economy::Economy::start(crate::db::Db::open(":memory:".into(),16).unwrap(), &mut core).unwrap();
+        rt.start(&script).unwrap();
+        assert!(prints(&mut rt).is_empty());
+        rt.player_dropped(1,"gone");
+        let mut output = Vec::new();
+        let start = Instant::now();
+        while output.len() < 7 && start.elapsed().as_secs() < 3 {
+            service.tick(&mut core,Some(&rt));
+            output.extend(prints(&mut rt));
+            std::thread::yield_now();
+        }
+        assert_eq!(output, ["17/nil/false","17/nil/true","12/nil/false","4/nil/false","4/nil/false","100/nil/false","0/nil/false"]
+            .map(|s|format!("[wallet] {s}")));
+        assert_eq!(core.heist.cash_of("abc"),92);
+        assert_eq!(core.heist.cash_of("name:B"),4);
+        assert!(core.heist.to_text().contains("cash 7 abc"));
+        assert!(!core.heist.to_text().contains("cash 92 abc"));
+        service.shutdown();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

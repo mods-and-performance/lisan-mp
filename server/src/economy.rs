@@ -1,3 +1,6 @@
+//! Wallet mutations run exclusively on the database worker. Cash uses the original
+//! account key (install digest or name:<name>), leaving bank: and dirty: reserved.
+//! Only committed cash snapshots are projected onto the legacy u32 HUD.
 use crate::db::Outcome;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::BTreeMap;
@@ -53,7 +56,10 @@ fn change(tx: &Transaction, id: &str, key: &str, delta: i64, reason: &str) -> ru
         .ok_or_else(|| {
             rusqlite::Error::InvalidParameterName("insufficient funds or overflow".into())
         })?;
-    tx.execute("INSERT INTO accounts VALUES (?,?) ON CONFLICT(player) DO UPDATE SET balance=excluded.balance",params![key,new])?;
+    tx.execute(
+        "INSERT INTO accounts VALUES (?,?) ON CONFLICT(player) DO UPDATE SET balance=excluded.balance",
+        params![key,new],
+    )?;
     tx.execute(
         "INSERT INTO ledger(request_id,player,amount,reason) VALUES (?,?,?,?)",
         params![id, key, delta, reason],
@@ -67,14 +73,16 @@ pub(crate) fn import(
 ) -> rusqlite::Result<Outcome> {
     let tx = db.transaction()?;
     let id = "economy:import:heist.txt";
-    if tx.execute("INSERT OR IGNORE INTO requests VALUES (?)", [id])? != 0 {
+    if !legacy.is_empty() && tx.execute("INSERT OR IGNORE INTO requests VALUES (?)", [id])? != 0 {
         for (player, n) in legacy {
             change(&tx, id, &player, n.into(), "heist import")?;
         }
     }
     let mut cash = BTreeMap::new();
     {
-        let mut s=tx.prepare("SELECT player,balance FROM accounts WHERE player NOT LIKE 'bank:%' AND player NOT LIKE 'dirty:%'")?;
+        let mut s = tx.prepare(
+            "SELECT player,balance FROM accounts WHERE player NOT LIKE 'bank:%' AND player NOT LIKE 'dirty:%'"
+        )?;
         for row in s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
             let (p, n) = row?;
             cash.insert(p, n.clamp(0, u32::MAX.into()) as u32);
@@ -143,6 +151,268 @@ pub(crate) fn execute(db: &mut Connection, id: &str, op: Operation) -> rusqlite:
     })
 }
 
+use crate::{
+    db::{Db, Op, Reply, Request},
+    script::Runtime,
+    Core,
+};
+use std::collections::VecDeque;
+
+fn wallet(name: &str) -> Result<Wallet, String> {
+    match name {
+        "cash" => Ok(Wallet::Cash),
+        "bank" => Ok(Wallet::Bank),
+        "dirty" => Ok(Wallet::Dirty),
+        _ => Err("expected cash, bank or dirty".into()),
+    }
+}
+
+pub(crate) struct Call {
+    request: Result<Request, String>,
+    cb: mlua::Function,
+}
+
+impl Call {
+    pub(crate) fn new(
+        resource: &str,
+        verb: &str,
+        player: Option<String>,
+        kind: &str,
+        n: i64,
+        arg: i64,
+        to: Option<String>,
+        id: String,
+        cb: mlua::Function,
+    ) -> Self {
+        let request = (|| {
+            if verb != "get" && (id.trim().is_empty() || id.len() > 160) {
+                return Err("invalid request id".into());
+            }
+            let action = match verb {
+                "get" => Action::Get,
+                "add" => Action::Add(n),
+                "remove" => Action::Remove(n),
+                "transfer" => Action::Transfer(to.ok_or("unknown recipient")?, n),
+                "launder" => Action::Launder(n, arg),
+                _ => return Err("invalid operation".into()),
+            };
+            Ok(Request {
+                id: format!("lua:{}:{resource}:{id}", resource.len()),
+                op: Op::Economy(Operation {
+                    player: player.ok_or("unknown player")?,
+                    wallet: wallet(kind)?,
+                    action,
+                }),
+            })
+        })();
+        Self { request, cb }
+    }
+}
+
+enum Destination {
+    Lua(mlua::Function),
+    Admin(u16, String, String),
+    Heist,
+}
+
+impl Destination {
+    fn deliver(self, core: &mut Core, result: Result<(i64, bool), String>) {
+        match self {
+            Self::Lua(cb) => {
+                let args = match result {
+                    Ok((n, retry)) => (Some(n), None, retry),
+                    Err(e) => (None, Some(e), false),
+                };
+                if let Err(e) = cb.call::<()>(args) {
+                    core.log.push(format!("money callback: {e}"))
+                }
+            }
+            Self::Admin(id, account, label) => {
+                if core.who(id).is_some_and(|w| w.account == account) {
+                    let line = match result {
+                        Ok((n, _)) => format!("{label}: {n}"),
+                        Err(e) => e,
+                    };
+                    core.chat_to(id, 0, "", &line);
+                }
+            }
+            Self::Heist => {
+                if let Err(e) = result {
+                    core.log.push(format!("heist payment failed: {e}"))
+                }
+            }
+        }
+    }
+}
+
+/// Single consumer of the worker's FIFO. Correlate by position so simultaneous
+/// retries of the same request each receive their own callback.
+#[derive(Default)]
+pub struct Economy {
+    db: Option<Db>,
+    pending: VecDeque<Destination>,
+    rewards: VecDeque<Request>,
+    session: u128,
+    seq: u64,
+}
+
+impl Economy {
+    pub fn start(mut db: Db, core: &mut Core) -> Result<Self, String> {
+        let old = core.heist.cash.clone();
+        let Outcome::Imported(cash) = db.startup(Request {
+            id: "startup".into(),
+            op: Op::Import(old),
+        })?
+        else {
+            unreachable!()
+        };
+        core.heist.legacy = Some(std::mem::replace(&mut core.heist.cash, cash));
+        Ok(Self {
+            db: Some(db),
+            session: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+            ..Self::default()
+        })
+    }
+
+    fn request(&mut self, op: Operation) -> Request {
+        self.seq += 1;
+        Request {
+            id: format!("server:{}:{}", self.session, self.seq),
+            op: Op::Economy(op),
+        }
+    }
+
+    fn receive(&mut self, core: &mut Core, reply: Reply) {
+        let result = reply
+            .result
+            .map(|out| {
+                let Outcome::Money {
+                    value,
+                    cash,
+                    duplicate,
+                } = out
+                else {
+                    unreachable!()
+                };
+                for (player, n) in cash {
+                    core.heist
+                        .cash
+                        .insert(player, n.clamp(0, u32::MAX.into()) as u32);
+                }
+                (value, duplicate)
+            })
+            .map_err(|e| format!("{}: {e}", reply.id));
+        self.pending.pop_front().unwrap().deliver(core, result);
+    }
+
+    fn submit(&mut self, core: &mut Core, req: Result<Request, String>, dest: Destination) {
+        let result = req.and_then(|r| {
+            self.db
+                .as_mut()
+                .ok_or("database disabled")?
+                .submit(r)
+                .map_err(|_| "database busy".into())
+        });
+        match result {
+            Ok(()) => self.pending.push_back(dest),
+            Err(e) => dest.deliver(core, Err(e)),
+        }
+    }
+
+    fn command(&mut self, core: &mut Core, rt: &Runtime, id: u16, account: String, line: String) {
+        let Some(w) = core.who(id).filter(|w| w.account == account) else {
+            return;
+        };
+        let (cmd, args) = line.split_once(' ').unwrap_or((&line, ""));
+        let cmd = cmd[1..].to_ascii_lowercase();
+        if !rt.allowed(id, &format!("command.{cmd}")) {
+            core.chat_to(id, 0, "", "Permission denied.");
+            return;
+        }
+        if cmd == "store" {
+            let message = core.heist.save_store(&w, args.trim());
+            core.chat_to(id, 0, "", &message);
+            return;
+        }
+        let words: Vec<_> = args.split_whitespace().collect();
+        let parsed = (|| {
+            let (target, kind, action) = match words.as_slice() {
+                [target, kind] if cmd == "balance" => (*target, *kind, Action::Get),
+                [target, kind, n] if cmd == "setbalance" => {
+                    (*target, *kind, Action::Set(n.parse().ok()?))
+                }
+                _ => return None,
+            };
+            let player = core.who(target.parse().ok()?)?.account;
+            Some(Operation {
+                player,
+                wallet: wallet(kind).ok()?,
+                action,
+            })
+        })();
+        let Some(op) = parsed else {
+            core.chat_to(
+                id,
+                0,
+                "",
+                "Use /balance <online id> <cash|bank|dirty> or /setbalance <id> <wallet> <amount>",
+            );
+            return;
+        };
+        let label = format!("Player {} {}", words[0], words[1]);
+        let request = self.request(op);
+        self.submit(core, Ok(request), Destination::Admin(id, account, label));
+    }
+
+    pub fn tick(&mut self, core: &mut Core, rt: Option<&Runtime>) {
+        while let Some(reply) = self.db.as_mut().and_then(|d| d.poll().ok()) {
+            self.receive(core, reply)
+        }
+        for reward in std::mem::take(&mut core.heist.rewards) {
+            let req = self.request(reward);
+            self.rewards.push_back(req);
+        }
+        if let Some(db) = &mut self.db {
+            while let Some(req) = self.rewards.pop_front() {
+                match db.submit(req) {
+                    Ok(()) => self.pending.push_back(Destination::Heist),
+                    Err(std::sync::mpsc::TrySendError::Full(req)) => {
+                        self.rewards.push_front(req);
+                        break;
+                    }
+                    Err(e) => core.log.push(format!("payment worker disconnected: {e}")),
+                }
+            }
+        }
+        if let Some(rt) = rt {
+            for (id, account, line) in std::mem::take(&mut core.economy_commands) {
+                self.command(core, rt, id, account, line)
+            }
+            for call in rt.take_money() {
+                self.submit(core, call.request, Destination::Lua(call.cb))
+            }
+        }
+    }
+
+    pub fn shutdown(mut self) {
+        if let Some(db) = self.db.take() {
+            // Drain any backlogged rewards before closing the worker.
+            while let Some(r) = self.rewards.pop_front() {
+                if let Err(e) = db.drain_submit(r) {
+                    eprintln!("heist payout: {e}")
+                }
+            }
+            for reply in db.shutdown().expect("database worker panicked") {
+                if let Err(e) = reply.result {
+                    eprintln!("database request {}: {e}", reply.id)
+                }
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

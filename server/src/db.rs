@@ -128,6 +128,15 @@ impl Db {
         result.result
     }
 
+    /// Shutdown only. The worker sends replies on an unbounded channel.
+    pub(crate) fn drain_submit(&self, request: Request) -> Result<(), String> {
+        self.sender
+            .as_ref()
+            .unwrap()
+            .send(request)
+            .map_err(|e| e.to_string())
+    }
+
     fn stop(&mut self) -> thread::Result<()> {
         drop(self.sender.take());
         self.worker.take().map_or(Ok(()), |worker| worker.join())

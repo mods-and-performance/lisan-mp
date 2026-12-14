@@ -155,7 +155,11 @@ pub struct Heist {
     jobs: Vec<Job>,
     pub stores: Vec<Store>,
     gone: Vec<(Spot, u64)>,
-    cash: BTreeMap<String, u32>,
+    pub(crate) cash: BTreeMap<String, u32>,
+    // Preserve the legacy file when the HUD cache is backed by SQLite.
+    pub(crate) legacy: Option<BTreeMap<String,u32>>,
+    pub(crate) rewards: Vec<crate::economy::Operation>,
+    tills: BTreeMap<[u32;3],(u64,u32)>,
     pub police_model: u64,
     last: u64,
     out: Vec<Mail>,
@@ -233,7 +237,15 @@ impl Heist {
         self.cash.get(account).copied().unwrap_or(0)
     }
 
-    fn pay(&mut self, account: &str, n: u32) {
+    fn pay(&mut self, account: &str, n: u32, wallet: crate::economy::Wallet) {
+        if self.legacy.is_some() {
+            if n > 0 {
+                self.rewards.push(crate::economy::Operation {
+                    player: account.into(), wallet, action: crate::economy::Action::Reward(n.into()),
+                });
+            }
+            return;
+        }
         let c = self.cash.entry(account.to_string()).or_insert(0);
         *c = c.saturating_add(n);
         self.dirty = true;
@@ -264,7 +276,19 @@ impl Heist {
         if !self.all.get(&w.id).is_some_and(|o| o.inside) && self.store_at(pose.pos).is_none() {
             return None;
         }
-        let here = self.jobs.iter().position(|j| flat(j.at, pose.pos) <= SAME_STORE_M);
+        if self.legacy.is_some() {
+            let store = self.store_at(pose.pos)?;
+            if self.job_of(w.id).is_some_and(|j| self.jobs[j].at != store.at || self.jobs[j].running) {
+                return None;
+            }
+        }
+        let here = self.jobs.iter().position(|j| {
+            if self.legacy.is_some() {
+                !j.running && self.store_at(pose.pos).is_some_and(|store| store.at == j.at)
+            } else {
+                flat(j.at, pose.pos) <= SAME_STORE_M
+            }
+        });
         let j = match (self.job_of(w.id), here) {
             (Some(j), _) => j,
             (None, Some(j)) => {
@@ -345,12 +369,24 @@ impl Heist {
             self.log.push(format!("heist: rejected take {} from id {} (ineligible)", money(dollars), w.id));
             return;
         };
+        // One till per saved location, shared by all crews and both report formats.
+        let mut dollars = dollars.min(MAX_TAKE);
+        if self.legacy.is_some() {
+            let key = self.jobs[j].at.map(f32::to_bits);
+            let till = self.tills.entry(key).or_default();
+            if now >= till.0 {
+                *till = (now.saturating_add(GONE_MS), MAX_TAKE);
+            }
+            dollars = dollars.min(till.1);
+            if dollars == 0 { return; }
+            till.1 -= dollars;
+        }
         if spots.is_empty() {
             self.jobs[j].last_empty_take = Some(now);
             self.jobs[j].empty_paid += dollars;
         }
         let hand = self.jobs[j].crew.get_mut(&w.id).unwrap();
-        hand.carry = hand.carry.saturating_add(dollars.min(MAX_TAKE));
+        hand.carry = hand.carry.saturating_add(dollars);
         self.log.push(format!("heist: {} (id {}) took {}, carries {}", w.name, w.id, money(dollars), money(hand.carry)));
     }
 
@@ -694,7 +730,7 @@ impl Heist {
         for &id in &part {
             self.leave(j, id);
             let w = by[&id];
-            self.pay(&w.account, share);
+            self.pay(&w.account, share, crate::economy::Wallet::Dirty);
             let split = if part.len() > 1 { format!(": {} split {} ways", money(pot), part.len()) } else { String::new() };
             self.note(id, TONE_GOOD, "You got away", &format!("with {}{split}.", money(share)));
             self.log.push(format!("heist: {} (id {id}) got away with {} of {}", w.name, money(share), money(pot)));
@@ -735,7 +771,9 @@ impl Heist {
             let cop = near.unwrap().0;
             let (who, officer) = (by[&id], by[&cop]);
             let pay = (had / 2).max(ARREST_PAY);
-            self.pay(&officer.account, pay);
+            // A minimum bounty must not mint money from an empty till.
+            let pay = if self.legacy.is_some() { pay.min(had) } else { pay };
+            self.pay(&officer.account, pay, crate::economy::Wallet::Cash);
             self.note(id, TONE_BAD, "Busted", &format!("{} arrested you. {} gone.", officer.name, money(had)));
             self.note(cop, TONE_GOOD, &format!("You arrested {}", who.name), &format!("and earned {}.", money(pay)));
             self.note_all(&[id, cop], TONE_POLICE, &officer.name, &format!("arrested {}.", who.name));
@@ -855,7 +893,7 @@ impl Heist {
         for st in &self.stores {
             s += &format!("store {:.2} {:.2} {:.2} {}\n", st.at[0], st.at[1], st.at[2], st.name);
         }
-        for (who, n) in &self.cash {
+        for (who, n) in self.legacy.as_ref().unwrap_or(&self.cash) {
             s += &format!("cash {n} {who}\n");
         }
         s
@@ -954,6 +992,37 @@ mod tests {
             let mine = self.got.iter().filter(|(id, _)| *id == i as u16 + 1);
             mine.filter_map(|(_, b)| read_note(b)).map(|(_, a, b)| format!("{a} {b}")).collect::<Vec<_>>().join(" | ")
         }
+    }
+
+    #[test]
+    fn database_till_is_shared_across_reports_and_jobs() {
+        let mut t = T::new(&["A","B"]);
+        t.h.legacy = Some(BTreeMap::new());
+        t.threaten(0);
+        t.take(0, 100, 0.0, 0.0);
+        assert!(t.h.jobs.is_empty());
+        t.h.save_store(&t.who[0], "Shop");
+        t.take(0, MAX_TAKE - 5, 0.0, 1.0);
+        t.threaten(1);
+        t.act(1, &take(100, &[]));
+        assert_eq!(t.h.jobs[0].crew[&2].carry, 5);
+        t.h.jobs.clear();
+        t.take(1, 100, 0.0, 3.0);
+        assert_eq!(t.h.jobs[0].crew[&2].carry, 0);
+    }
+
+    #[test]
+    fn settlement_queues_dirty_money_instead_of_editing_legacy_cash() {
+        let mut t = T::new(&["Ana"]);
+        t.h.legacy = Some(BTreeMap::new());
+        t.h.save_store(&t.who[0], "Shop");
+        t.take(0, 100, 1.0, 0.0);
+        t.out(0, 200.0);
+        t.run(100_000);
+        assert_eq!(t.h.cash_of("Ana"), 0);
+        assert!(matches!(t.h.rewards.as_slice(), [crate::economy::Operation {
+            player, wallet: crate::economy::Wallet::Dirty, action: crate::economy::Action::Reward(100),
+        }] if player == "Ana"));
     }
 
     #[test]
@@ -1350,7 +1419,7 @@ mod tests {
         let w = t.who[0].clone();
         t.h.save_store(&w, "Corner shop on 5th");
         t.h.set_police_model(0x1234_5678_9ABC_DEF0);
-        t.h.pay("bot of mine", 1234);
+        t.h.pay("bot of mine", 1234, crate::economy::Wallet::Cash);
         let text = t.h.to_text();
         let mut h = Heist::default();
         h.load_text(&text);

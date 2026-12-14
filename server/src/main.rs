@@ -286,12 +286,6 @@ fn log(s: &str) {
     println!("[{:02}:{:02}:{:02}] {s}", (t / 3600) % 24, (t / 60) % 60, t % 60);
 }
 
-fn report_db(reply: vimp_server::db::Reply) {
-    if let Err(error) = reply.result {
-        log(&format!("database request {}: {error}", reply.id));
-    }
-}
-
 fn main() {
     let (bind, cfg, opts) = config();
     let sock = UdpSocket::bind(&bind).unwrap_or_else(|e| {
@@ -310,7 +304,7 @@ fn main() {
     ));
     use std::sync::atomic::{AtomicBool, Ordering};
     static STOP: AtomicBool = AtomicBool::new(false);
-    let mut db = opts.cfg.as_ref().and_then(|cfg| cfg.var("vimp_db")).map(str::trim).filter(|s| !s.is_empty()).map(|file| {
+    let db = opts.cfg.as_ref().and_then(|cfg| cfg.var("vimp_db")).map(str::trim).filter(|s| !s.is_empty()).map(|file| {
         let path = std::path::Path::new(opts.cfg_path.as_ref().unwrap()).with_file_name(file);
         let worker = vimp_server::db::Db::open(path.clone(), 256).unwrap_or_else(|e| {
             eprintln!("cannot open database {}: {e}", path.display());
@@ -344,10 +338,21 @@ fn main() {
     }
     // Robberies: the stores, the police car and players' money, kept in a file beside where the server runs.
     let heist_file = std::path::PathBuf::from(&opts.heist);
-    if let Ok(text) = std::fs::read_to_string(&heist_file) {
-        core.heist.load_text(&text);
-        log(&format!("heist: {} store(s) from {}", core.heist.stores.len(), heist_file.display()));
+    match std::fs::read_to_string(&heist_file) {
+        Ok(text) => {
+            core.heist.load_text(&text);
+            log(&format!("heist: {} store(s) from {}", core.heist.stores.len(), heist_file.display()));
+        }
+        Err(e) if db.is_some() && e.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("cannot import {}: {e}", heist_file.display());
+            std::process::exit(1);
+        }
+        Err(_) => {}
     }
+    let mut economy = match db {
+        Some(worker) => vimp_server::economy::Economy::start(worker, &mut core).expect("economy startup"),
+        None => Default::default(),
+    };
     let max = cfg_max;
     let mut public: Vec<(String, String)> = Vec::new();
     let mut rt = load_resources(&opts, &mut core, &mut public);
@@ -417,11 +422,6 @@ fn main() {
         }
         let now = Instant::now();
         if now >= next_tick {
-            if let Some(worker) = &mut db {
-                while let Ok(reply) = worker.poll() {
-                    report_db(reply);
-                }
-            }
             if let Some(r) = rt.as_mut() {
                 for id in core.player_ids() {
                     r.set_player_pos(id, core.player_pos(id));
@@ -430,6 +430,7 @@ fn main() {
                 handle_out(r, &mut core);
             }
             core.step(ms());
+            economy.tick(&mut core, rt.as_ref());
             if std::mem::take(&mut core.heist.dirty) {
                 // Beside it first, then over it: a server stopped in the middle keeps the old one.
                 let tmp = heist_file.with_extension("tmp");
@@ -472,9 +473,5 @@ fn main() {
             next_stats = now + STATS_EVERY;
         }
     }
-    if let Some(worker) = db {
-        for reply in worker.shutdown().expect("database worker panicked") {
-            report_db(reply);
-        }
-    }
+    economy.shutdown();
 }
