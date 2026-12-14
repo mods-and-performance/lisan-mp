@@ -29,6 +29,7 @@ fn usage() -> ! {
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
          sv_password, endpoint_add_udp, and VI:MP's vimp_spawn and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
+         cfg vimp_db: optional SQLite file relative to server.cfg (disabled when empty or unset).
          --heist: where the stores that can be robbed, the police car and players' money are kept (docs/HEIST.md)."
     );
     std::process::exit(2)
@@ -285,6 +286,12 @@ fn log(s: &str) {
     println!("[{:02}:{:02}:{:02}] {s}", (t / 3600) % 24, (t / 60) % 60, t % 60);
 }
 
+fn report_db(reply: vimp_server::db::Reply) {
+    if let Err(error) = reply.result {
+        log(&format!("database request {}: {error}", reply.id));
+    }
+}
+
 fn main() {
     let (bind, cfg, opts) = config();
     let sock = UdpSocket::bind(&bind).unwrap_or_else(|e| {
@@ -301,6 +308,18 @@ fn main() {
         cfg.max,
         if cfg.password.is_some() { ", password" } else { "" }
     ));
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let mut db = opts.cfg.as_ref().and_then(|cfg| cfg.var("vimp_db")).map(str::trim).filter(|s| !s.is_empty()).map(|file| {
+        let path = std::path::Path::new(opts.cfg_path.as_ref().unwrap()).with_file_name(file);
+        let worker = vimp_server::db::Db::open(path.clone(), 256).unwrap_or_else(|e| {
+            eprintln!("cannot open database {}: {e}", path.display());
+            std::process::exit(1)
+        });
+        ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed)).expect("database shutdown handler");
+        log(&format!("database: {}", path.display()));
+        worker
+    });
     let start = Instant::now();
     let ms = || start.elapsed().as_millis() as u64;
     let cfg_max = cfg.max;
@@ -356,7 +375,7 @@ fn main() {
     let mut next_http = Instant::now();
     let (mut pkts_in, mut pkts_out, mut bytes_out) = (0u64, 0u64, 0u64);
     let mut buf = [0u8; 1500];
-    loop {
+    while !STOP.load(Ordering::Relaxed) {
         match sock.recv_from(&mut buf) {
             Ok((n, from)) => {
                 pkts_in += 1;
@@ -398,6 +417,11 @@ fn main() {
         }
         let now = Instant::now();
         if now >= next_tick {
+            if let Some(worker) = &mut db {
+                while let Ok(reply) = worker.poll() {
+                    report_db(reply);
+                }
+            }
             if let Some(r) = rt.as_mut() {
                 for id in core.player_ids() {
                     r.set_player_pos(id, core.player_pos(id));
@@ -446,6 +470,11 @@ fn main() {
             poses_at = (core.poses_sent, core.poses_held);
             (pkts_in, pkts_out, bytes_out) = (0, 0, 0);
             next_stats = now + STATS_EVERY;
+        }
+    }
+    if let Some(worker) = db {
+        for reply in worker.shutdown().expect("database worker panicked") {
+            report_db(reply);
         }
     }
 }

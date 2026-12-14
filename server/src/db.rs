@@ -226,3 +226,136 @@ fn execute(db: &mut Connection, id: &str, op: Op) -> rusqlite::Result<Outcome> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(amount: i64) -> Entry {
+        Entry {
+            player: "license:a".into(),
+            amount,
+            reason: "test".into(),
+        }
+    }
+
+    fn request(id: &str, op: Op) -> Request {
+        Request { id: id.into(), op }
+    }
+
+    #[test]
+    fn migrations_are_repeatable_and_reject_newer_files() {
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        migrate(&mut db).unwrap();
+        let version: u32 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version as usize, MIGRATIONS.len());
+        db.pragma_update(None, "user_version", version + 1).unwrap();
+        assert!(migrate(&mut db).is_err());
+    }
+
+    #[test]
+    fn full_queue_refuses_until_reply_collected() {
+        let mut db = Db::open(":memory:".into(), 1).unwrap();
+        db.submit(request("first", Op::Account("a".into())))
+            .unwrap();
+        let Err(mpsc::TrySendError::Full(second)) =
+            db.submit(request("second", Op::Account("b".into())))
+        else {
+            panic!("expected full")
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match db.poll() {
+                Ok(reply) => {
+                    assert_eq!(reply.id, "first");
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) if std::time::Instant::now() < deadline => {
+                    thread::yield_now()
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        db.submit(second).unwrap();
+        assert_eq!(db.shutdown().unwrap()[0].id, "second");
+    }
+
+    #[test]
+    fn shutdown_drains_and_retries_survive_reopen() {
+        let path = std::env::temp_dir().join(format!(
+            "vimp-db-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut db = Db::open(path.clone(), 32).unwrap();
+        for i in 0..32 {
+            db.submit(request(&i.to_string(), Op::Post(vec![entry(3)])))
+                .unwrap();
+        }
+        let replies = db.shutdown().unwrap();
+        assert_eq!(replies.len(), 32);
+        assert!(replies.iter().all(|r| r.result == Ok(Outcome::Applied)));
+        let mut db = Db::open(path.clone(), 3).unwrap();
+        db.submit(request("0", Op::Post(vec![entry(3)]))).unwrap();
+        db.submit(request("balance", Op::Account("license:a".into())))
+            .unwrap();
+        db.submit(request(
+            "history",
+            Op::Ledger {
+                player: "license:a".into(),
+                after: 31,
+            },
+        ))
+        .unwrap();
+        let replies = db.shutdown().unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(replies[0].result, Ok(Outcome::Duplicate));
+        assert_eq!(replies[1].result, Ok(Outcome::Balance(Some(96))));
+        assert_eq!(replies[2].result, Ok(Outcome::Ledger(vec![(32, entry(3))])));
+    }
+
+    #[test]
+    fn overflow_rolls_back_batch_and_request_id() {
+        let mut db = connect(":memory:".into()).unwrap();
+        assert!(execute(&mut db, "x", Op::Post(vec![entry(i64::MAX), entry(1)])).is_err());
+        assert_eq!(
+            execute(&mut db, "read", Op::Account("license:a".into())).unwrap(),
+            Outcome::Balance(None)
+        );
+        assert_eq!(
+            execute(&mut db, "x", Op::Post(vec![entry(-1)])).unwrap(),
+            Outcome::Applied
+        );
+    }
+
+    #[test]
+    fn stale_retry_cannot_overwrite_newer_script_value() {
+        let mut db = connect(":memory:".into()).unwrap();
+        let put = |v| Op::Put {
+            script: "s".into(),
+            key: "k".into(),
+            value: vec![v],
+        };
+        execute(&mut db, "one", put(1)).unwrap();
+        execute(&mut db, "two", put(2)).unwrap();
+        assert_eq!(execute(&mut db, "one", put(1)).unwrap(), Outcome::Duplicate);
+        assert_eq!(
+            execute(
+                &mut db,
+                "get",
+                Op::Get {
+                    script: "s".into(),
+                    key: "k".into()
+                }
+            )
+            .unwrap(),
+            Outcome::Value(Some(vec![2]))
+        );
+    }
+}
