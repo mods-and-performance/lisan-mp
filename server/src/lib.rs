@@ -8,6 +8,7 @@
 
 pub mod ace;
 pub mod combat;
+pub mod downed;
 pub mod db;
 pub mod economy;
 mod outfits;
@@ -216,6 +217,7 @@ struct Entity {
 
 pub struct Core {
     outfits: outfits::Outfits,
+    pub downed: downed::Downed,
     pub cfg: Config,
     players: BTreeMap<u16, Player>,
     by_addr: HashMap<SocketAddr, u16>,
@@ -270,6 +272,7 @@ impl Core {
             buckets: routing::Buckets::default(),
             pvp: pvp::Pvp::new(cfg_pvp),
             combat: combat::CombatStats::default(),
+            downed: Default::default(),
             poses_sent: 0,
             poses_held: 0,
             hit_hook: false,
@@ -428,6 +431,9 @@ impl Core {
             (Msg::Move { net, seq, t, pose }, Some(id)) => {
                 let Some(e) = self.entities.get_mut(&net) else { return };
                 if e.owner != id {
+                    return;
+                }
+                if self.downed.active(id) && (net == id && pose.flags & vimp_proto::F_VEHICLE != 0 || e.kind == ENTITY_VEHICLE) {
                     return;
                 }
                 // Late or repeated datagrams are older than what we hold.
@@ -641,6 +647,7 @@ impl Core {
                 let player_health = node == NODE_HEALTH && net == id && e.kind == ENTITY_PLAYER;
                 e.nodes.insert(node, (version, data.clone()));
                 if player_health && data.len() >= 3 {
+                    if self.down_health(id, &data) { return; }
                     self.on_health_node(id, data[2] != 0);
                 }
                 self.to_seers(net, Item::Node { net, node, version, data });
@@ -649,6 +656,7 @@ impl Core {
                 let Some(e) = self.entities.get(&net).filter(|e| e.owner == id) else { return };
                 // Shots: a usable target, near the shooter, no faster than SHOT_RATE (combat.rs).
                 if event == EVENT_SHOOT {
+                    if self.downed.active(id) { return; }
                     let shooter = e.pose.map(|(_, p)| p.pos);
                     let ok = read_shot(&data).is_some_and(|t| combat::shot_ok(t, shooter))
                         && self.players.get_mut(&id).is_some_and(|p| p.shots.take(self.now, combat::SHOT_RATE, combat::SHOT_BURST));
@@ -722,6 +730,7 @@ impl Core {
                         let rule = self.pvp.rule.byte();
                         self.blob_to(id, blob::KIND_HELLO_COMBAT, &[rule]);
                     }
+                    blob::KIND_DOWNED => self.down_request(id, &body),
                     blob::KIND_HIT if p.combat => self.on_hit(id, &body),
                     blob::KIND_STATE => {
                         if let Some((bag, key, value)) = blob::read_state(&body) {
@@ -1054,7 +1063,7 @@ impl Core {
             self.combat.hits_dropped += 1;
             return;
         };
-        if target == from || raw_damage == 0 || !self.players.get(&target).is_some_and(|p| p.combat) || !self.same_bucket(from, target) {
+        if self.downed.active(from) || target == from || raw_damage == 0 || !self.players.get(&target).is_some_and(|p| p.combat) || !self.same_bucket(from, target) {
             self.combat.hits_dropped += 1;
             return;
         }
@@ -1093,12 +1102,17 @@ impl Core {
             self.combat.hits_dropped += 1;
             return;
         }
+        if self.downed.active(from) || self.downed.active(target) {
+            self.down_followup(from, target);
+            return;
+        }
         let a = self.pvp_key(from);
         self.pvp.hurt_someone(&a, now);
         self.combat.hits_delivered += 1;
         if let Some(p) = self.players.get_mut(&target) {
             p.last_hurt = Some((from, now, weapon));
         }
+        if self.down_hit(target, damage) { return; }
         self.blob_to(target, blob::KIND_HURT, &blob::hurt(from, damage, weapon));
     }
 
@@ -1222,6 +1236,7 @@ impl Core {
         let (name, mark) = (p.name.clone(), p.mark);
         self.leave_outfits(id);
         // The old bucket: its markers off our map, ours off theirs.
+        self.down_visibility(id, false);
         self.tell_marks(id, false);
         if mark.is_some() {
             self.tell_mark(id, None);
@@ -1231,6 +1246,7 @@ impl Core {
         p.streets_under = None;
         p.streets_told = None;
         p.last_hurt = None;
+        self.down_visibility(id, true);
         for e in self.entities.values_mut().filter(|e| e.owner == id) {
             e.bucket = bucket;
         }
@@ -1303,6 +1319,7 @@ impl Core {
         if self.players.get(&id).is_some_and(|p| p.mark.is_some()) {
             self.tell_mark(id, None);
         }
+        self.down_leave(id);
         let Some(p) = self.players.remove(&id) else { return };
         self.pvp.leave(&key, self.now);
         self.by_addr.remove(&p.addr);
@@ -1319,6 +1336,7 @@ impl Core {
     /// One tick (`Config::tick_hz`, 20 a second by default): timeouts, who sees what, snapshots, reliable items due, acks.
     pub fn step(&mut self, now: u64) {
         self.now = now;
+        self.down_step();
         self.tick = self.tick.wrapping_add(1);
         let gone: Vec<u16> =
             self.players.iter().filter(|(_, p)| now.saturating_sub(p.last_seen) > TIMEOUT_MS).map(|(&id, _)| id).collect();
