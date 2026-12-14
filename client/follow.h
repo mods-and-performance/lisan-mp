@@ -35,6 +35,18 @@ struct Params {
     // forward). Gravity stays the game's: setting the place each frame instead kept a ped lifted 2 m up there (21:22).
     // 0: jumps.
     float farSlideRate = 0.0f;
+    // lead, with truePos (ahead_true_err): pushed along from this far off (from 2 m a sprinting copy only started
+    // catching up once already behind, and stayed 3-8 m back, 2026-12-14; far_slide_from).
+    float farSlideFromM = 2.0f;
+    // lead, with truePos: counted this many seconds of its speed further behind than it is, so the walk animation
+    // speeds up as a sprint starts, not once it has fallen back (behind_bias; 0 off).
+    float behindBiasS = 0.0f;
+    // lead: stands still once this close to where it should be (stop_m; was 0.6, still copies stood ~0.9 m off).
+    float stopM = 0.6f;
+    // lead: further off than this (truePos), slid part of the way each frame, its height the game's (far_glide; 0
+    // off): the walk order holds a sprinting copy to ~7 m/s even pushed at 13, so it never caught up.
+    float glideFromM = 0.0f;
+    float glideRate = 1.5f;
     uint32_t taskEveryMs = 200;
     // lead: a new walk order only when it changes something (each one restarts the ped's stride):
     // the gait changed, the way turned more than this, the ped is near the last goal, or this long passed. 0: always.
@@ -108,8 +120,8 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
         place(t.haveTrue ? t.truePos : t.pos);
         return o;
     }
-    if (speed > 0.5f) o.behind = (tdx * t.vel[0] + tdy * t.vel[1]) / speed;
-    if (mode == LEAD && therr > 2.0f && k.farSlideRate > 0) {  // far: pushed along each frame (from 2 m: from 3 m a
+    if (speed > 0.5f) o.behind = (tdx * t.vel[0] + tdy * t.vel[1]) / speed + (t.haveTrue ? k.behindBiasS * speed : 0.0f);
+    if (mode == LEAD && therr > (t.haveTrue ? k.farSlideFromM : 2.0f) && k.farSlideRate > 0) {  // far: pushed along each frame (from 2 m: from 3 m a
         // long sprint still left the crew 8 m back and placed on the player every few seconds, 21:26)
         float fix = std::fmin((therr - 1.0f) * k.farSlideRate, 8.0f);
         o.setVel = true;
@@ -123,7 +135,7 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
             o.heading = false;
         }
     }
-    bool moving = speed > 0.3f || herr > (mode == BLEND || mode == LEAD ? 0.6f : 1.5f);
+    bool moving = speed > 0.3f || herr > (mode == LEAD ? k.stopM : mode == BLEND ? 0.6f : 1.5f);
     if (moving) {
         if (now - s.lastTask >= k.taskEveryMs) {
             float ahead = mode == LEAD ? k.leadAheadS : k.aheadS;
@@ -174,6 +186,14 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
         o.placePos[0] = cur[0] + dx * part;
         o.placePos[1] = cur[1] + dy * part;
         o.placePos[2] = cur[2];
+    }
+    if (mode == LEAD && k.glideFromM > 0 && therr > k.glideFromM && !o.place && s.lastStep && now > s.lastStep) {
+        float dt = std::fmin(static_cast<float>(now - s.lastStep) / 1000.0f, 0.1f);
+        float part = 1.0f - std::exp(-k.glideRate * dt);
+        o.place = true;
+        o.placePos[0] = cur[0] + tdx * part;
+        o.placePos[1] = cur[1] + tdy * part;
+        o.placePos[2] = cur[2];  // never lifted: the height stays the game's
     }
     s.lastStep = now;
     if (mode == LEAD) {

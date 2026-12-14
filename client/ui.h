@@ -226,9 +226,25 @@ void tag(uint16_t id, const Remote& rm, Vector3 mePos, const Cam& cam, uint64_t 
     head = headAt(id, head);  // every frame, so the track has no holes when the tag comes back
     if (dist > s.tagRange) return;
     float sx, sy;
-    if (!projectWith(reading(), head, cam.pos, cam.rot, cam.fov, sx, sy) || sx < -0.1f || sx > 1.1f || sy < -0.1f ||
-        sy > 1.1f)
-        return;
+    bool drawn = projectWith(reading(), head, cam.pos, cam.rot, cam.fov, sx, sy) && sx >= -0.1f && sx <= 1.1f &&
+                 sy >= -0.1f && sy <= 1.1f;
+    {
+        // tags: check (every 5 s): of the players the game shows on screen, how many have a tag; and tags for players
+        // it does not show. A wrong camera reading (2026-12-14) drew 22 of 135.
+        static uint32_t onN = 0, onTagN = 0, offTagN = 0;
+        static uint64_t at = 0;
+        bool on = ENTITY::IS_ENTITY_ON_SCREEN(rm.ped) != 0;
+        onN += on;
+        onTagN += on && drawn;
+        offTagN += !on && drawn;
+        if (!at) at = now;
+        if (now - at >= 5000) {
+            if (onN || offTagN) logf("tags: check: %u of %u on screen have a tag, %u tags for players off screen", onTagN, onN, offTagN);
+            onN = onTagN = offTagN = 0;
+            at = now;
+        }
+    }
+    if (!drawn) return;
 
     kit::TagView v;
     v.name = rm.name.empty() ? "#" + std::to_string(id) : rm.name;

@@ -190,6 +190,30 @@ int main(int argc, char** argv) {
                     now.place ? "placed" : now.setVel ? "pushed" : "left alone, still ordered ahead");
         ok = ok && fixed;
     }
+    {
+        // 2026-12-14 settings: a sprinter really 4 m behind (truePos) is slid along with its height kept, pushed from
+        // 1.2 m, and its walk animation sped up at once; standing 0.4 m off, it walks there (stop_m 0.3).
+        follow::Params k;
+        k.farSlideRate = 2.5f, k.farSlideFromM = 1.2f, k.behindBiasS = 0.25f, k.stopM = 0.3f, k.glideFromM = 3.0f;
+        follow::Target t{};
+        t.vel[0] = 7.0f, t.gait = 3, t.haveTrue = true;
+        t.pos[0] = 7.5f, t.truePos[0] = 4.0f;
+        float cur[3] = {0, 0, 1.25f}, curV[3] = {7, 0, 0};
+        follow::State s;
+        follow::step(follow::LEAD, k, s, t, cur, curV, 1000);
+        follow::Step g = follow::step(follow::LEAD, k, s, t, cur, curV, 1033);
+        bool glide = g.place && g.placePos[0] > 0.0f && g.placePos[0] < 4.0f && g.placePos[2] == 1.25f && g.moveRate >= 1.4f;
+        t.truePos[0] = 1.5f, t.pos[0] = 5.0f;
+        follow::State s2;
+        follow::Step push = follow::step(follow::LEAD, k, s2, t, cur, curV, 1000);
+        follow::Target st{};
+        st.pos[0] = 0.4f;
+        follow::State s3;
+        follow::Step walk = follow::step(follow::LEAD, k, s3, st, cur, curV, 1000);
+        std::printf("  4 m behind: %s; 1.5 m behind: %s; standing 0.4 m off: %s\n", glide ? "slid along, height kept, faster stride" : "NOT slid",
+                    push.setVel ? "pushed" : "NOT pushed", walk.task ? "walks there" : "NOT moved");
+        ok = ok && glide && push.setVel && walk.task;
+    }
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");
     return ok ? 0 : 1;
 }

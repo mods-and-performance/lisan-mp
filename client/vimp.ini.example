@@ -147,3 +147,16 @@ dev=0
 ;ahead_true_err=1
 ; keep_for_taker=0: a street car someone else takes goes and is made again for you, as before.
 ;keep_for_taker=1
+
+; Fixes from the 2026-12-14 bot test (vimp.log "fixes 2:" says which are on); each can be turned off here.
+; far_slide_from: a copy really behind is pushed along from this far (m; was 2). behind_bias: seconds of its speed
+; counted as behind, so its stride speeds up as a sprint starts (0 off). stop_m: a still copy walks to its spot
+; once further off than this (m; was 0.6). far_glide: further behind than this (m), slid along, height kept (0 off).
+; ahead_live=0: the old look-ahead (a live sender's path faded after 250 ms). tag_calibrate=1: work out the
+; camera's reading again on 1.0.2.1 (it once came out wrong on the loading screen and tags slid off the players).
+;far_slide_from=1.2
+;behind_bias=0.25
+;stop_m=0.3
+;far_glide=3
+;ahead_live=1
+;tag_calibrate=0
