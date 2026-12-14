@@ -1208,14 +1208,26 @@ uint32_t renderTime(const Remote& rm, uint64_t now) {
 
 // The pose at timeline time `t`: between the samples around it, or the last one carried
 // forward by its velocity (at most 250 ms). Same as proto/src/timeline.rs.
+//
+// Past the last one its speed fades to nothing between 250 and 750 ms: a sender whose game stands still (its pause
+// menu: the ping thread keeps it on the server, the poses stop) is still. Carried at full speed, a car copy was told
+// to drive on from a place that did not move: it ran ahead and was put back every second with its passenger inside.
+constexpr int32_t kExtrapolateMs = 250, kStillAfterMs = 750;
+float staleSpeed(int32_t pastMs) {
+    if (pastMs <= kExtrapolateMs) return 1.0f;
+    if (pastMs >= kStillAfterMs) return 0.0f;
+    return 1.0f - static_cast<float>(pastMs - kExtrapolateMs) / static_cast<float>(kStillAfterMs - kExtrapolateMs);
+}
 bool poseAt(const Remote& rm, uint32_t t, Pose& out) {
     if (rm.samples.empty()) return false;
     const auto& last = rm.samples.back();
     if (tdiff(t, last.first) >= 0) {
         int32_t ms = tdiff(t, last.first);
-        float dt = static_cast<float>(ms > 250 ? 250 : ms) / 1000.0f;
+        float dt = static_cast<float>(ms > kExtrapolateMs ? kExtrapolateMs : ms) / 1000.0f;
         out = last.second;
         for (int k = 0; k < 3; ++k) out.pos[k] += last.second.vel[k] * dt;
+        float keep = staleSpeed(ms);
+        for (int k = 0; k < 3; ++k) out.vel[k] *= keep;
         return true;
     }
     if (tdiff(t, rm.samples.front().first) <= 0) {
@@ -2001,7 +2013,9 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         // The pedals are its real driver's, not the stand-in's: he brakes against the speed we give the car, and the
         // engine idled at full speed (12-12: 16 of 17 readings with his foot on the brake).
         if (g_cfg.carPedals) {
-            bool told = rm.pedalsAt && now - rm.pedalsAt < pedals::kFreshMs;
+            // Its driver's game stands still (no poses for a while): their last pedals are not what the car does.
+            bool stalled = !rm.samples.empty() && tdiff(renderTime(rm, now), rm.samples.back().first) >= kStillAfterMs;
+            bool told = rm.pedalsAt && now - rm.pedalsAt < pedals::kFreshMs && !stalled;
             pedals::Pedals its = told ? rm.pedals : pedals::guess(rm.carSmoothFwd, rm.carAccel);
             pedals::Pedals ask = rm.park.on ? pedals::hold(true) : pedals::forCopy(its, rm.carSmoothFwd);
             static bool off = false;

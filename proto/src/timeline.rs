@@ -7,7 +7,10 @@ use crate::{tdiff, Pose};
 
 /// The poses of one entity by the shared-clock time they were taken. A receiver plays them a
 /// fixed delay behind the clock: between two samples it interpolates; past the last one it
-/// carries it forward by its velocity, for at most `max_extrapolate_ms`.
+/// carries it forward by its velocity, for at most `max_extrapolate_ms`, and its velocity fades to
+/// nothing by `STILL_AFTER_MS`: a sender whose game is paused stops sending, and is standing still.
+pub const STILL_AFTER_MS: u32 = 750;
+
 #[derive(Debug, Clone)]
 pub struct Timeline {
     samples: VecDeque<(u32, Pose)>,
@@ -55,10 +58,19 @@ impl Timeline {
         let (first_t, first) = *self.samples.front()?;
         let (last_t, last) = *self.samples.back()?;
         if tdiff(t, last_t) >= 0 {
-            let dt = (tdiff(t, last_t) as u32).min(self.max_extrapolate_ms) as f32 / 1000.0;
+            let past = tdiff(t, last_t) as u32;
+            let dt = past.min(self.max_extrapolate_ms) as f32 / 1000.0;
+            let keep = if past <= self.max_extrapolate_ms {
+                1.0
+            } else if past >= STILL_AFTER_MS {
+                0.0
+            } else {
+                1.0 - (past - self.max_extrapolate_ms) as f32 / (STILL_AFTER_MS - self.max_extrapolate_ms) as f32
+            };
             let mut out = last;
             for k in 0..3 {
                 out.pos[k] += last.vel[k] * dt;
+                out.vel[k] = last.vel[k] * keep;
             }
             return Some(out);
         }
@@ -110,6 +122,21 @@ mod tests {
         tl.push(1000, at_x(0.0, 2.0));
         assert!((tl.at(1100).unwrap().pos[0] - 0.2).abs() < 1e-5);
         assert!((tl.at(5000).unwrap().pos[0] - 0.5).abs() < 1e-5); // capped at 250 ms
+    }
+
+    #[test]
+    fn a_sender_that_stops_sending_comes_to_rest() {
+        // A driver at 25 m/s opens the pause menu: the last pose is all there is.
+        let mut tl = Timeline::default();
+        tl.push(1000, at_x(0.0, 25.0));
+        assert_eq!(tl.at(1200).unwrap().vel[0], 25.0); // a late packet: still driving
+        assert!((tl.at(1500).unwrap().vel[0] - 12.5).abs() < 1e-4); // half way down
+        assert_eq!(tl.at(1000 + STILL_AFTER_MS).unwrap().vel[0], 0.0);
+        assert_eq!(tl.at(60_000).unwrap().vel[0], 0.0); // paused a minute: still at rest
+        assert!((tl.at(60_000).unwrap().pos[0] - 6.25).abs() < 1e-4); // where it stopped, 250 ms on
+        // Back from the pause: its poses play again at their speed.
+        tl.push(61_000, at_x(6.25, 25.0));
+        assert_eq!(tl.at(61_000).unwrap().vel[0], 25.0);
     }
 
     #[test]
