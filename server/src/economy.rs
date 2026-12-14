@@ -391,11 +391,17 @@ impl Economy {
 
     pub fn tick(&mut self, core: &mut Core, rt: Option<&Runtime>) {
         while let Some(reply) = self.db.as_mut().and_then(|d| d.poll().ok()) {
-            if matches!(&reply.result, Ok(crate::db::Outcome::Sql(_))) {
+            if reply.id.starts_with("oxmysql:") {
                 if let Some(rt) = rt {
                     rt.oxmysql().lock().unwrap().receive(core, reply);
-                    continue;
                 }
+                continue;
+            }
+            if matches!(
+                &reply.result,
+                Ok(crate::db::Outcome::Applied | crate::db::Outcome::Duplicate)
+            ) {
+                continue;
             }
             self.receive(core, reply);
         }

@@ -142,6 +142,16 @@ impl Job {
     }
 }
 
+/// A new store robbery the scripting layer may react to (dispatch feed, alerts).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RobberyStarted {
+    pub store: String,
+    pub at: [f32; 3],
+    pub suspect_id: u16,
+    pub suspect_name: String,
+    pub bucket: u32,
+}
+
 pub struct EmptyLimits {
     pub report: u32,
     pub cooldown_ms: u64,
@@ -173,6 +183,7 @@ pub struct Heist {
     /// The saved part changed (stores, money, the police car): the caller writes `to_text`.
     pub dirty: bool,
     pub log: Vec<String>,
+    pub script_events: Vec<RobberyStarted>,
 }
 
 fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -338,6 +349,13 @@ impl Heist {
             dropped: Vec::new(),
         });
         self.note_all(&[w.id], w.bucket, TONE_POLICE, &w.name, &format!("is robbing {name}!"));
+        self.script_events.push(RobberyStarted {
+            store: name,
+            at,
+            suspect_id: w.id,
+            suspect_name: w.name.clone(),
+            bucket: w.bucket,
+        });
         self.jobs.len() - 1
     }
 
@@ -1170,6 +1188,18 @@ mod tests {
         t.run(100);
         let got: Vec<_> = t.got.iter().filter_map(|(to, b)| read_held(b).map(|(by, h)| (*to, by, h.state))).collect();
         assert_eq!(got, [(2, 1, HELD_HELD), (2, 1, HELD_FREE)], "not to the holder, nor to who is in the street");
+    }
+
+    #[test]
+    fn beginning_a_robbery_queues_a_script_event() {
+        let mut t = T::new(&["Ana"]);
+        t.put(0, 1.0, 1.0, 0);
+        t.act(0, &[ACT_INSIDE, 1]);
+        t.act(0, &[ACT_THREATEN]);
+        assert_eq!(t.h.script_events.len(), 1);
+        assert_eq!(t.h.script_events[0].suspect_name, "Ana");
+        t.act(0, &[ACT_THREATEN]);
+        assert_eq!(t.h.script_events.len(), 1, "joining an existing robbery does not re-fire");
     }
 
     #[test]

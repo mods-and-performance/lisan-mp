@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MDT</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <div id="mdt" class="mdt hidden" aria-hidden="true">
+    <div class="frame">
+      <header class="top">
+        <h1>Mobile Data Terminal</h1>
+        <p class="sub">Leonida PD — on duty only</p>
+        <button type="button" id="btn-close" class="ghost" data-action="close">Esc · Close</button>
+      </header>
+      <p id="toast" class="toast hidden" role="status"></p>
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab active" data-tab="people" role="tab">People</button>
+        <button type="button" class="tab" data-tab="bolo" role="tab">BOLO</button>
+        <button type="button" class="tab" data-tab="dispatch" role="tab">Dispatch</button>
+      </nav>
+      <main id="screen" class="screen">
+        <section id="panel-people" class="panel active">
+          <form id="search-form" class="row">
+            <input id="search-q" name="q" placeholder="Search name…" autocomplete="off" />
+            <button type="submit" class="primary">Search</button>
+          </form>
+          <div class="split">
+            <ul id="people-list" class="list focusable" tabindex="0"></ul>
+            <div id="person-detail" class="detail card hidden">
+              <h2 id="person-name"></h2>
+              <p id="person-job" class="muted"></p>
+              <h3>Notes</h3>
+              <ul id="person-notes" class="mini"></ul>
+              <form id="note-form" class="stack">
+                <textarea id="note-body" rows="2" maxlength="512" placeholder="Add note…"></textarea>
+                <button type="submit" class="primary">Save note</button>
+              </form>
+              <h3>Warrants</h3>
+              <ul id="person-warrants" class="mini"></ul>
+              <form id="warrant-form" class="stack">
+                <input id="warrant-reason" maxlength="256" placeholder="New warrant reason…" />
+                <button type="submit" class="warn">Issue warrant</button>
+              </form>
+            </div>
+          </div>
+        </section>
+        <section id="panel-bolo" class="panel">
+          <form id="bolo-form" class="card stack">
+            <h2>New BOLO</h2>
+            <input id="bolo-title" maxlength="80" placeholder="Title" />
+            <textarea id="bolo-body" rows="3" maxlength="400" placeholder="Description…"></textarea>
+            <button type="submit" class="primary">Broadcast BOLO</button>
+          </form>
+          <ul id="bolo-list" class="list focusable" tabindex="0"></ul>
+        </section>
+        <section id="panel-dispatch" class="panel">
+          <ul id="dispatch-list" class="list focusable" tabindex="0"></ul>
+        </section>
+      </main>
+      <footer class="hint">↑↓ navigate · Enter select · Tab switch panel</footer>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1030,6 +1030,11 @@ impl Core {
         self.log.append(&mut self.heist.log);
     }
 
+    /// Robbery-start notifications for Lua (`lisan:heist:robberyStarted`), queued since the last take.
+    pub fn take_heist_script_events(&mut self) -> Vec<heist::RobberyStarted> {
+        std::mem::take(&mut self.heist.script_events)
+    }
+
     /// A line from the server itself (joins, leaves, the console) to every player that shows chat.
     pub fn say(&mut self, line: &str) {
         let Some(line) = blob::clean_chat(line.as_bytes()) else { return };
