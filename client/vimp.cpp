@@ -695,6 +695,7 @@ struct Remote {
     uint64_t carDriveAt = 0, carAccelAt = 0;
     // Its clothes or paint, as its owner sent them (clothes.h), and how far its copy is with them.
     look::Inbox clothesIn;
+    bool hasOutfit = false;
     look::Clothes clothes, clothesPut;
     look::Dressing dressing;
     uint64_t hiddenForLook = 0;
@@ -807,6 +808,8 @@ bool onNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d);
 void forget(Remote& rm);
 void beginLook(Remote& rm, uint64_t now);
 void newSession();
+void receiveOutfit(const std::vector<uint8_t>& body);
+void restoreCopy(uint16_t id, Remote& rm);
 bool painted(Vehicle v, look::Paint& out);
 }  // namespace clothes
 
@@ -949,6 +952,7 @@ void onItem(const Item& it, uint64_t now) {
         Remote& rm = g_remotes[it.net];
         rm.owner = it.owner;
         rm.kind = it.entityKind;
+        if (rm.kind == ENTITY_PLAYER) clothes::restoreCopy(it.net, rm);
         if (it.entityKind == ENTITY_PED) rm.crowd = true;
         rm.left = false;
         if (!rm.firstSeen) rm.firstSeen = now;
@@ -999,6 +1003,7 @@ void onItem(const Item& it, uint64_t now) {
             body.swap(g_blob);
             g_blobKind = 0;
             if (it.blobKind == 8) ui::onChat(body);  // KIND_CHAT
+            else if (it.blobKind == look::kOutfit) clothes::receiveOutfit(body);
             else if (it.blobKind == 10) goTo(body);  // KIND_GOTO: the answer to our /tp
             else if (it.blobKind == 11) heist::onBlob(body);  // KIND_HEIST
             else if (csync::onBlob(it.blobKind, body, now)) {}
@@ -1178,6 +1183,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             }
             g_sentModel = 0;  // tell this server our model
             clothes::newSession();
+            sendBlob(look::kOutfit, {});
             g_sentVeh = -1;
             g_sentWeapon = ~0ull;
             g_sentHealth = INT32_MIN;
@@ -6399,6 +6405,7 @@ void goOffline(Ped me) {
     police::ignore(me, false, "we left");
     crowd::newSession();
     population::restore();
+    clothes::newSession();
     g_online = false;
     g_myId = -1;
     g_refused.clear();
@@ -6664,6 +6671,7 @@ void scriptMain() {
     loadSettings();
     {
         scripts::Env env;
+        env.outfit = clothes::scriptOutfit;
         env.sendBlob = [](uint8_t kind, const std::vector<uint8_t>& body) { sendBlob(kind, body); };
         env.log = [](const char* line) { logf("%s", line); };
         env.myServerId = []() { return g_myId; };

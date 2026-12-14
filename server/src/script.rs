@@ -38,6 +38,7 @@ pub enum Out {
     VoiceMuted { id: u16, muted: bool },
     /// Routing buckets: SetPlayerRoutingBucket and the rest (`Core::routing`).
     Routing(Routing),
+    Outfit(u16, Vec<u8>),
 }
 
 #[derive(Default, Clone)]
@@ -73,6 +74,7 @@ fn metadata(m: &Manifest, key: &str) -> Vec<String> {
 
 #[derive(Default)]
 struct Host {
+    outfits: std::collections::BTreeMap<u16, Vec<u8>>,
     /// name -> (value, replicated)
     convars: HashMap<String, (String, bool)>,
     players: BTreeMap<u16, PlayerInfo>,
@@ -458,6 +460,18 @@ impl Runtime {
         let v = vms.clone();
         t.set("resources", lua.create_function(move |_, ()| Ok(v.lock().unwrap().iter().map(|x| x.name.clone()).collect::<Vec<_>>()))?)?;
         let h = host.clone();
+        t.set("outfit", crate::outfits::binding(lua, {
+            let h = host.clone();
+            move |id, data| {
+                let mut h = h.lock().unwrap();
+                if !h.players.contains_key(&id) { return None; }
+                if let Some(bytes) = data {
+                    h.outfits.insert(id, bytes.clone());
+                    h.out.push(Out::Outfit(id, bytes));
+                }
+                h.outfits.get(&id).cloned()
+            }
+        })?)?;
         t.set(
             "set_bucket",
             lua.create_function(move |_, (net, bucket, player): (i64, i64, bool)| {
@@ -649,6 +663,10 @@ impl Runtime {
     /// GetEntityRoutingBucket.
     pub fn set_buckets(&mut self, view: Vec<(u16, u32)>) {
         self.host.lock().unwrap().buckets = view.into_iter().collect();
+    }
+
+    pub fn set_outfits(&self, core: &crate::Core) {
+        self.host.lock().unwrap().outfits = core.outfit_view();
     }
 
     pub fn set_player_pos(&mut self, id: u16, pos: Option<[f32; 3]>) {
@@ -952,6 +970,33 @@ mod tests {
         assert!(rt.weapon_damage(3, 9, 180, 0x1234_5678_9abc_def0), "180 damage: cancelled");
         let p = prints(&mut rt);
         assert!(p.iter().any(|s| s.contains(&format!("[guard] wde 3 3 9 9 {} 40", 0x9abc_def0u32))), "{p:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn outfit_natives() {
+        let root = tmp("outfits");
+        let a = res(&root, "wardrobe", &[
+            ("fxmanifest.lua", "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts { 'server.lua' }\n"),
+            ("server.lua", r#"
+                RegisterCommand('dress', function()
+                    assert(exports.vimp:SetPlayerOutfit(7, {{item=0xffffffff, variant=4}}))
+                    assert(GetPedDrawableVariation(7, 0) == 0xffffffff)
+                    assert(GetPedTextureVariation(7, 0) == 4)
+                    assert(SetPedPropIndex(7, 1, 9, 2, true))
+                    assert(GetPedPropIndex(7, 1) == 9)
+                    assert(ClearPedProp(7, 1))
+                    assert(#exports.vimp:GetPlayerOutfit(7) == 1)
+                    assert(SetPedComponentVariation(7, 0, 42, 0, 0))
+                end, false)
+            "#),
+        ]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&a).unwrap();
+        rt.player_joined(7, "Ana", "", None);
+        rt.command("dress", 0);
+        let out = rt.take_out();
+        assert!(out.contains(&Out::Outfit(7, 42u64.to_le_bytes().to_vec())), "{out:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

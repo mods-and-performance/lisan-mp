@@ -42,6 +42,42 @@ struct Piece {
 };
 using Clothes = std::vector<Piece>;
 
+constexpr uint8_t kOutfit = 19;
+inline std::vector<uint8_t> encode(const Clothes& pieces) {
+    std::vector<uint8_t> bytes;
+    for (auto p : pieces) put32(bytes, p.item), put32(bytes, p.variant);
+    return bytes;
+}
+inline Clothes decode(const std::vector<uint8_t>& bytes) {
+    Clothes pieces;
+    if (bytes.size() % 8 || bytes.size() > kMost * 8) return {};
+    for (size_t i = 0; i < bytes.size(); i += 8) {
+        auto item = get32(bytes.data() + i);
+        if (!item) return {};
+        pieces.push_back({item, get32(bytes.data() + i + 4)});
+    }
+    return pieces;
+}
+
+// Do not echo a restored outfit: the game can omit incompatible pieces.
+struct OutfitChanges {
+    Clothes previous, published;
+    bool baseline = false;
+    bool changed(const Clothes& current) {
+        if (baseline) {
+            published = current;
+            baseline = false;
+        }
+        if (previous != current) {
+            previous = current;
+            return false;
+        }
+        if (published == current) return false;
+        published = current;
+        return true;
+    }
+};
+
 // Never 0. The same pieces in another order are other clothes: the game's order is kept.
 inline uint32_t sum(const Clothes& c) {
     uint32_t h = 0x9E3779B9u ^ static_cast<uint32_t>(c.size());

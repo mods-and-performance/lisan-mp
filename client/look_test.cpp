@@ -11,6 +11,17 @@ void check(bool ok, const char* what) {
 
 int main() {
     using namespace look;
+    Clothes sample{{0x89abcdef, 0xffffffff}, {3, 0}};
+    check(decode(encode(sample)) == sample && encode(sample)[0] == 0xef, "outfit blob round trip");
+    check(decode({1}).empty() && decode(std::vector<uint8_t>(8)).empty() &&
+          decode(std::vector<uint8_t>(584, 1)).empty(), "invalid outfits rejected");
+    OutfitChanges changes;
+    Clothes partial{{3, 0}};
+    check(!changes.changed(sample) && !changes.changed(partial) && changes.changed(partial) &&
+          !changes.changed(partial), "publish stable edits once");
+    changes.baseline = true;
+    check(!changes.changed(sample) && !changes.changed(sample) &&
+          !changes.changed(partial) && changes.changed(partial), "restore does not echo, subsequent edits do");
     Paint p{0x12345678u, 0xFEDCBA98u, 7}, q;
     check(read(pack(p), q) && p == q && !read({1, 2, 3}, q), "paint there and back");
 

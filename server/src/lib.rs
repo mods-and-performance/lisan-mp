@@ -10,6 +10,7 @@ pub mod ace;
 pub mod combat;
 pub mod db;
 pub mod economy;
+mod outfits;
 pub mod heist;
 pub mod http;
 pub mod ident;
@@ -214,6 +215,7 @@ struct Entity {
 }
 
 pub struct Core {
+    outfits: outfits::Outfits,
     pub cfg: Config,
     players: BTreeMap<u16, Player>,
     by_addr: HashMap<SocketAddr, u16>,
@@ -254,6 +256,7 @@ impl Core {
             players: BTreeMap::new(),
             by_addr: HashMap::new(),
             entities: BTreeMap::new(),
+            outfits: Default::default(),
             next_id: 0,
             tick: 0,
             out: Vec::new(),
@@ -694,6 +697,7 @@ impl Core {
                         self.tell_crowd(id);
                         self.tell_marks(id, true);
                     }
+                    blob::KIND_OUTFIT => self.outfit_message(id, body),
                     blob::KIND_CHAT => self.on_chat(id, &body),
                     blob::KIND_HEIST if body.first() == Some(&vimp_proto::heist::ACT_HURT) => self.hurt(id, &body),
                     blob::KIND_HEIST if body.first() == Some(&vimp_proto::heist::ACT_CAR) => self.take_car(id, &body),
@@ -1216,6 +1220,7 @@ impl Core {
             return;
         }
         let (name, mark) = (p.name.clone(), p.mark);
+        self.leave_outfits(id);
         // The old bucket: its markers off our map, ours off theirs.
         self.tell_marks(id, false);
         if mark.is_some() {
@@ -1237,6 +1242,7 @@ impl Core {
             self.tell_mark(id, mark);
         }
         self.tell_crowd(id);
+        self.sync_outfits(id, false);
         self.log.push(format!("bucket: {name} (id {id}) {old} -> {bucket}"));
     }
 
@@ -1290,6 +1296,8 @@ impl Core {
     }
 
     pub fn drop_player(&mut self, id: u16, why: &str) {
+        self.leave_outfits(id);
+        self.outfits.ready.remove(&id);
         let key = self.pvp_key(id);
         // Its marker off the maps of its bucket, while it is still known which.
         if self.players.get(&id).is_some_and(|p| p.mark.is_some()) {

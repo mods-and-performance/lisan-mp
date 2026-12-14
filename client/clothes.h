@@ -244,7 +244,7 @@ bool onNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
         return true;
     }
     if (node < look::NODE_CLOTHES || node >= look::NODE_CLOTHES + look::kNodes) return false;
-    if (rm.clothesIn.take(node, d, rm.clothes)) rm.dressing.wants(look::sum(rm.clothes));
+    if (!rm.hasOutfit && rm.clothesIn.take(node, d, rm.clothes)) rm.dressing.wants(look::sum(rm.clothes));
     return true;
 }
 
@@ -363,17 +363,24 @@ void paint(uint16_t id, Remote& rm, uint64_t now) {
 // ---- every frame ----------------------------------------------------------------------------------------------------
 Clothes g_mine;
 uint32_t g_mineSum = 0, g_sentSum = 0;
-void newSession() { g_sentSum = 0; }
+#include "outfits.h"
 
 void step(Ped me, uint64_t now) {
     start();
     if (!me.valid()) return;
-    // Ours, every 2 s: another outfit shows soon after it is put on.
+    int loading = 0;
+    for (auto& [id, rm] : g_remotes) loading += rm.dressing.loading();
+    if (g_people) stepSelf(me, now, loading);
+    // Read every two seconds, confirming a change after half a second.
     static uint64_t next = 0;
-    if (g_people && now >= next) {
+    if (g_people && !restoring() && now >= next) {
         next = now + 2000;
         Clothes c;
-        if (worn(me, c) && look::sum(c) != g_mineSum) {
+        if (worn(me, c)) {
+            publish(c);
+            if (changes.previous != changes.published) next = now + 500;
+        } else c.clear();
+        if (!c.empty() && look::sum(c) != g_mineSum) {
             g_mine = c, g_mineSum = look::sum(c);
             logf("look: we wear %zu pieces", c.size());
         }
@@ -385,8 +392,6 @@ void step(Ped me, uint64_t now) {
         auto m = g_remotes.find(kMirrorId);
         if (m != g_remotes.end() && g_mineSum) m->second.clothes = g_mine, m->second.dressing.wants(g_mineSum);
     }
-    int loading = 0;
-    for (auto& [id, rm] : g_remotes) loading += rm.dressing.loading();
     for (auto& [id, rm] : g_remotes) {
         if (!rm.spawned || rm.left) continue;
         if (rm.kind == ENTITY_VEHICLE) {

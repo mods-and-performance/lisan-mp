@@ -232,6 +232,7 @@ fn handle_out(rt: &mut Runtime, core: &mut Core) {
             Out::Convar { name, value } => core.send_blob(-1, blob::KIND_CONVAR, &blob::convar(&name, &value)),
             Out::Drop { id, reason } => core.drop_player(id, &format!("dropped: {reason}")),
             Out::VoiceMuted { id, muted } => core.set_voice_muted(id, muted),
+            Out::Outfit(id, bytes) => core.set_player_outfit(id, bytes),
             Out::Routing(r) => core.routing(r),
         }
     }
@@ -250,6 +251,7 @@ fn handle_in(rt: Option<&mut Runtime>, core: &mut Core) {
         }
         return;
     };
+    if !ins.is_empty() { rt.set_outfits(core); }
     for i in ins {
         match i {
             ScriptIn::Joined { id, name } => {
@@ -428,6 +430,7 @@ fn main() {
                     r.set_player_pos(id, core.player_pos(id));
                 }
                 r.set_buckets(core.routing_view());
+                r.set_outfits(&core);
                 r.tick();
                 handle_out(r, &mut core);
             }
@@ -475,5 +478,6 @@ fn main() {
             next_stats = now + STATS_EVERY;
         }
     }
+    economy.tick(&mut core, None);
     economy.shutdown();
 }

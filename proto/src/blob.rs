@@ -39,6 +39,9 @@ pub const KIND_HELLO_COMBAT: u8 = 16;
 pub const KIND_HIT: u8 = 17;
 /// Server to client: another player's shot or blow took health from us (see `hurt`).
 pub const KIND_HURT: u8 = 18;
+/// Empty client hello or 1..72 little-endian (u32 item, u32 variant) pairs.
+/// Server prefixes player id (u16 LE). Id alone clears cache or acknowledges no save.
+pub const KIND_OUTFIT: u8 = 19;
 
 /// The PvP rule in the KIND_HELLO_COMBAT answer.
 pub const PVP_OFF: u8 = 0;

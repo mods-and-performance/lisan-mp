@@ -1125,6 +1125,22 @@ int h_player_name(lua_State* L) {
     return 1;
 }
 
+int h_outfit(lua_State* L) {
+    if (!g_env.outfit) return 0;
+    std::vector<uint8_t> bytes;
+    bool set = !lua_isnoneornil(L, 2);
+    if (set) {
+        size_t n;
+        auto p = luaL_checklstring(L, 2, &n);
+        if (n > 576) return 0;
+        bytes.assign(p, p + n);
+    }
+    auto result = g_env.outfit(entityOf(luaL_checkinteger(L, 1)), set ? &bytes : nullptr);
+    if (result.empty()) return 0;
+    lua_pushlstring(L, reinterpret_cast<const char*>(result.data()), result.size());
+    return 1;
+}
+
 int h_player_ped(lua_State* L) {
     lua_Integer id = luaL_checkinteger(L, 1);
     if (g_env.remotes)
@@ -1347,7 +1363,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"call_export", h_call_export}, {"call_ref", h_call_ref}, {"register_command", h_register_command},
         {"execute", h_execute}, {"get_convar", h_get_convar}, {"set_convar", h_set_convar},
         {"state_get", h_state_get}, {"state_set", h_state_set}, {"players", h_players},
-        {"player_name", h_player_name}, {"player_ped", h_player_ped}, {"native", h_native},
+        {"outfit", h_outfit}, {"player_name", h_player_name}, {"player_ped", h_player_ped}, {"native", h_native},
         {"load_file", h_load_file}, {"resource_state", h_resource_state}, {"resource_path", h_resource_path},
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking},
