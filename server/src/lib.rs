@@ -24,7 +24,7 @@ use vimp_proto::blob;
 use vimp_proto::{
     newer16, read_appearance, read_health, read_info_request, read_vehicle, Item, Moved, Msg, Pose, RelRecv, RelSend, ServerInfo, DEFAULT_RANGE, DEFAULT_TICK_HZ,
     ENTITY_PED, ENTITY_VEHICLE, ENTITY_PLAYER, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY,
-    NODE_VEHICLE, RANGE_HYSTERESIS, VA_MUTED, VERSION, VF_PROXIMITY,
+    NODE_VEHICLE, RANGE_HYSTERESIS, VA_MUTED, VERSION, VF_PROXIMITY, EVENT_SHOOT, read_shot,
 };
 
 pub const TICK_HZ: u16 = DEFAULT_TICK_HZ;
@@ -70,7 +70,14 @@ pub struct Config {
     pub pvp: pvp::Rule,
     /// vimp_death_messages: a chat line to everyone when a player dies (who killed them or that they died).
     pub death_messages: bool,
+    /// vimp_resend_ms: a pose a player was already sent goes again only after this long (0: every tick, as before).
+    /// A car parked for a minute was sent 20 times a second to everyone near it; its owner sends it once a second.
+    /// Well under the clients' 5 s, after which what they hear nothing of goes.
+    pub resend_ms: u64,
 }
+
+/// vimp_resend_ms by default.
+pub const DEFAULT_RESEND_MS: u64 = 1000;
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
 pub const KILL_CREDIT_MS: u64 = 10_000;
@@ -87,6 +94,7 @@ impl Default for Config {
             password: None,
             pvp: pvp::Rule::default(),
             death_messages: true,
+            resend_ms: DEFAULT_RESEND_MS,
         }
     }
 }
@@ -119,6 +127,8 @@ struct Player {
     rx: RelRecv,
     /// The entities this player has been told about and still sees.
     sees: HashSet<u16>,
+    /// Of those, the pose last sent (its time) and when (`Config::resend_ms`).
+    sent: HashMap<u16, (u32, u64)>,
     /// Pieces of the blob this player is sending.
     asm: blob::Asm,
     /// It said it runs scripts (HELLO_SCRIPTS): it may be sent blobs.
@@ -143,6 +153,8 @@ struct Player {
     combat: bool,
     /// Its HITs, rate limited (`combat`).
     hits: combat::Bucket,
+    /// Its SHOOT events, rate limited (`combat`).
+    shots: combat::Bucket,
     /// Dead, as its HEALTH node last said (`death_messages`).
     dead: bool,
     /// The last player whose hit reached it: who, when, with what (0: their car).
@@ -170,6 +182,9 @@ pub enum ScriptIn {
     Event { from: u16, name: String, args: Vec<u8> },
     /// A player set a state bag key (LocalPlayer.state:set(k, v, true)).
     State { from: u16, bag: String, key: String, value: Vec<u8> },
+    /// A hit that passed the checks, for the scripts' weaponDamageEvent (`Core::hit_hook`): deliver it with
+    /// `Core::deliver_hit` unless a handler cancelled it.
+    Hit { from: u16, target: u16, damage: u16, weapon: u64 },
 }
 
 /// One file each client gets: (resource, path, bytes).
@@ -214,6 +229,11 @@ pub struct Core {
     pub pvp: pvp::Pvp,
     /// Combat counters (hits delivered, dropped, capped).
     pub combat: combat::CombatStats,
+    /// Poses put in snapshots, and repeats held back (`Config::resend_ms`), since the start.
+    pub poses_sent: u64,
+    pub poses_held: u64,
+    /// Scripts are running: hits go to their weaponDamageEvent first (`ScriptIn::Hit`), not straight to the target.
+    pub hit_hook: bool,
 }
 
 impl Core {
@@ -235,6 +255,9 @@ impl Core {
             crowd: [None; 2],
             pvp: pvp::Pvp::new(cfg_pvp),
             combat: combat::CombatStats::default(),
+            poses_sent: 0,
+            poses_held: 0,
+            hit_hook: false,
         }
     }
 
@@ -373,8 +396,17 @@ impl Core {
                 }
                 self.join(from, name, key, now)
             }
-            // Our welcome was lost: say it again.
+            // A HELLO from a player we have: our welcome was lost, or its game gave up on us (8 s of silence; we wait
+            // 20) and starts over from the same socket. Either way it holds no session: both reliable lanes start at 1
+            // again, and what it sees is told again (its copies are gone). Kept as it was, the lanes never met again.
             (Msg::Hello { .. }, Some(id)) => {
+                if let Some(p) = self.players.get_mut(&id) {
+                    p.tx = RelSend::default();
+                    p.rx = RelRecv::default();
+                    p.sees.clear();
+                    p.sent.clear();
+                    p.asm = blob::Asm::default();
+                }
                 self.send(from, &Msg::Welcome { id, tick_hz: self.cfg.tick_hz, server_ms: now })
             }
             (Msg::Ping { t }, _) => self.send(from, &Msg::Pong { t, server_ms: now }),
@@ -536,6 +568,7 @@ impl Core {
                 tx: RelSend::default(),
                 rx: RelRecv::default(),
                 sees: HashSet::new(),
+                sent: HashMap::new(),
                 asm: blob::Asm::default(),
                 scripts: false,
                 chat: false,
@@ -549,6 +582,7 @@ impl Core {
                 license: key.map(|k| ident::license(&k)),
                 combat: false,
                 hits: combat::Bucket::new(combat::HIT_BURST),
+                shots: combat::Bucket::new(combat::SHOT_BURST),
                 dead: false,
                 last_hurt: None,
                 streets: None,
@@ -594,9 +628,19 @@ impl Core {
                 self.to_seers(net, Item::Node { net, node, version, data });
             }
             Item::Event { net, t, event, data } => {
-                if self.entities.get(&net).is_some_and(|e| e.owner == id) {
-                    self.to_seers(net, Item::Event { net, t, event, data });
+                let Some(e) = self.entities.get(&net).filter(|e| e.owner == id) else { return };
+                // Shots: a usable target, near the shooter, no faster than SHOT_RATE (combat.rs).
+                if event == EVENT_SHOOT {
+                    let shooter = e.pose.map(|(_, p)| p.pos);
+                    let ok = read_shot(&data).is_some_and(|t| combat::shot_ok(t, shooter))
+                        && self.players.get_mut(&id).is_some_and(|p| p.shots.take(self.now, combat::SHOT_RATE, combat::SHOT_BURST));
+                    if !ok {
+                        self.combat.shots_dropped += 1;
+                        return;
+                    }
+                    self.combat.shots_relayed += 1;
                 }
+                self.to_seers(net, Item::Event { net, t, event, data });
             }
             Item::Claim { local, kind } => {
                 let claimed = self.entities.values().filter(|e| e.owner == id).count() - 1;
@@ -1008,12 +1052,33 @@ impl Core {
         } else {
             raw_damage
         };
+        if self.hit_hook {
+            self.script_in.push(ScriptIn::Hit { from, target, damage, weapon });
+        } else {
+            self.deliver_hit(from, target, damage, weapon);
+        }
+    }
+
+    /// Hands a checked hit to its target as a HURT (after the scripts' weaponDamageEvent, when there are scripts).
+    pub fn deliver_hit(&mut self, from: u16, target: u16, damage: u16, weapon: u64) {
+        let now = self.now;
+        // Either may have left while the scripts looked at it.
+        if !self.players.contains_key(&from) || !self.players.get(&target).is_some_and(|p| p.combat) {
+            self.combat.hits_dropped += 1;
+            return;
+        }
+        let a = self.pvp_key(from);
         self.pvp.hurt_someone(&a, now);
         self.combat.hits_delivered += 1;
         if let Some(p) = self.players.get_mut(&target) {
             p.last_hurt = Some((from, now, weapon));
         }
         self.blob_to(target, blob::KIND_HURT, &blob::hurt(from, damage, weapon));
+    }
+
+    /// A weaponDamageEvent handler cancelled a hit (CancelEvent): it never reaches its target.
+    pub fn hit_canceled(&mut self) {
+        self.combat.hits_canceled += 1;
     }
 
     /// A player's HEALTH node: when it says they died, announce in chat (`death_messages`) and log.
@@ -1099,6 +1164,7 @@ impl Core {
         self.streets_step();
 
         let (rin, rout) = (self.cfg.range_in * self.cfg.range_in, self.cfg.range_out * self.cfg.range_out);
+        let resend = self.cfg.resend_ms;
         let ids: Vec<u16> = self.players.keys().copied().collect();
         for id in ids {
             let me = self.entities.get(&id).and_then(|e| e.pose).map(|p| p.1);
@@ -1116,8 +1182,19 @@ impl Core {
                     continue;
                 }
                 sees.insert(net);
-                moved.push(Moved { net, t, pose });
-                if !p.sees.contains(&net) {
+                // A pose only once, then again now and then: new ones go at once, a repeat after resend_ms.
+                let new = !p.sees.contains(&net);
+                let due = resend == 0
+                    || new
+                    || p.sent.get(&net).is_none_or(|&(st, at)| st != t || now.saturating_sub(at) >= resend);
+                if due {
+                    moved.push(Moved { net, t, pose });
+                    p.sent.insert(net, (t, now));
+                    self.poses_sent += 1;
+                } else {
+                    self.poses_held += 1;
+                }
+                if new {
                     // Coming into range: the entity and everything known of it, in that order.
                     p.tx.push(Item::Entity { net, owner: e.owner, kind: e.kind, local: 0 });
                     for (&node, (version, data)) in &e.nodes {
@@ -1128,6 +1205,7 @@ impl Core {
             for &net in p.sees.difference(&sees) {
                 p.tx.push(Item::Gone { net });
             }
+            p.sent.retain(|n, _| sees.contains(n));
             p.sees = sees;
             let addr = p.addr;
             let mut out: Vec<Msg> = Vec::new();

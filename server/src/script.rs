@@ -590,6 +590,13 @@ impl Runtime {
         Self::dispatch(&self.host, &self.vms, name, args, Some(from), true, None);
     }
 
+    /// FiveM's weaponDamageEvent: `source` the shooter, `(sender, data)` with data.hitGlobalId(s) the target,
+    /// weaponType and weaponDamage. True when a handler called CancelEvent: the hit is not delivered.
+    pub fn weapon_damage(&mut self, from: u16, target: u16, damage: u16, weapon: u64) -> bool {
+        Self::dispatch(&self.host, &self.vms, "weaponDamageEvent", &weapon_damage_args(from, target, damage, weapon), Some(from), false, None);
+        self.host.lock().unwrap().was_canceled
+    }
+
     /// A player set a key of its own state bag (LocalPlayer.state:set(k, v, true)). Only its own bag.
     pub fn client_state(&mut self, from: u16, bag: &str, key: &str, value: Vec<u8>) {
         if bag == format!("player:{from}") {
@@ -630,6 +637,33 @@ impl Runtime {
 }
 
 /// One string argument, packed as an argument list.
+/// weaponDamageEvent's arguments, msgpack: [sender, {hitGlobalId, hitGlobalIds = {target}, weaponType, weaponDamage}].
+fn weapon_damage_args(from: u16, target: u16, damage: u16, weapon: u64) -> Vec<u8> {
+    let key = |v: &mut Vec<u8>, k: &str| {
+        v.push(0xa0 | k.len() as u8);
+        v.extend_from_slice(k.as_bytes());
+    };
+    let u16v = |v: &mut Vec<u8>, n: u16| {
+        v.push(0xcd);
+        v.extend_from_slice(&n.to_be_bytes());
+    };
+    let mut v = vec![0x92];
+    u16v(&mut v, from);
+    v.push(0x84);
+    key(&mut v, "hitGlobalId");
+    u16v(&mut v, target);
+    key(&mut v, "hitGlobalIds");
+    v.push(0x91);
+    u16v(&mut v, target);
+    // A FiveM weapon hash is 32 bits; VI:MP's 64-bit hash goes as its low half.
+    key(&mut v, "weaponType");
+    v.push(0xce);
+    v.extend_from_slice(&(weapon as u32).to_be_bytes());
+    key(&mut v, "weaponDamage");
+    u16v(&mut v, damage);
+    v
+}
+
 fn luaval_args(s: &str) -> Vec<u8> {
     let mut v = vec![0x91];
     let b = s.as_bytes();
@@ -765,6 +799,34 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(120));
         rt.tick();
         assert!(prints(&mut rt).iter().any(|s| s.contains("[a] after wait, convar yes 42")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn weapon_damage_event_sees_the_hit_and_may_cancel_it() {
+        let root = tmp("wde");
+        let a = res(
+            &root,
+            "guard",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts { 'server.lua' }\n"),
+                (
+                    "server.lua",
+                    r#"
+                    AddEventHandler('weaponDamageEvent', function(sender, data)
+                        print('wde', source, sender, data.hitGlobalId, data.hitGlobalIds[1], data.weaponType, data.weaponDamage)
+                        if data.weaponDamage > 100 then CancelEvent() end
+                    end)
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&a).unwrap();
+        assert!(!rt.weapon_damage(3, 9, 40, 0x1234_5678_9abc_def0), "40 damage: let through");
+        assert!(rt.weapon_damage(3, 9, 180, 0x1234_5678_9abc_def0), "180 damage: cancelled");
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|s| s.contains(&format!("[guard] wde 3 3 9 9 {} 40", 0x9abc_def0u32))), "{p:#?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

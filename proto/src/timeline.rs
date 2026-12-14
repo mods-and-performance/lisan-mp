@@ -86,8 +86,10 @@ impl Timeline {
             out.pos[k] = a.pos[k] + (b.pos[k] - a.pos[k]) * f;
             out.vel[k] = a.vel[k] + (b.vel[k] - a.vel[k]) * f;
         }
-        let d = (b.heading - a.heading + 540.0).rem_euclid(360.0) - 180.0;
-        out.heading = (a.heading + d * f).rem_euclid(360.0);
+        // Radians, 0..2π, as the game gives them (and client/vimp.cpp's angleLerpRad): the short way round.
+        use std::f32::consts::{PI, TAU};
+        let d = (b.heading - a.heading + PI).rem_euclid(TAU) - PI;
+        out.heading = (a.heading + d * f).rem_euclid(TAU);
         for k in 0..2 {
             out.rot[k] = a.rot[k] + (b.rot[k] - a.rot[k]) * f;
         }
@@ -141,11 +143,15 @@ mod tests {
 
     #[test]
     fn heading_takes_the_short_way_round() {
+        use std::f32::consts::TAU;
+        // Radians: just left of north to just right of it goes through north, not round through south.
         let mut tl = Timeline::default();
-        tl.push(0, Pose { heading: 350.0, ..Pose::default() });
-        tl.push(100, Pose { heading: 10.0, ..Pose::default() });
+        tl.push(0, Pose { heading: TAU - 0.1, ..Pose::default() });
+        tl.push(100, Pose { heading: 0.1, ..Pose::default() });
         let h = tl.at(50).unwrap().heading;
-        assert!(h < 0.01 || h > 359.99, "{h}");
+        assert!(h < 0.001 || h > TAU - 0.001, "{h}");
+        let q = tl.at(25).unwrap().heading;
+        assert!((q - (TAU - 0.05)).abs() < 1e-4, "{q}");
     }
 
     #[test]

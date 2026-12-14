@@ -1007,3 +1007,107 @@ fn music_is_heard_in_and_near_the_car() {
         assert_eq!(got, if heard { vec![(addr(b + 1), want)] } else { vec![] });
     }
 }
+
+/// The client gives up on a silent server after 8 s and joins again from the same address with its reliable
+/// lane back at 1, while the server (20 s timeout) still holds the old session. Both lanes must start over,
+/// and what the player sees must be told again: before, every reliable item was dropped for good.
+#[test]
+fn a_client_that_starts_over_from_the_same_address_gets_a_fresh_session() {
+    let mut w = World::new(Conditions::bad(0.10), 11);
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    let walk_both = |w: &mut World| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    };
+    w.run(3000, walk_both);
+    let (ida, idb) = (w.id(a), w.id(b));
+    // Many reliable items each way, so both lanes are far past 1.
+    for i in 0..40u8 {
+        let l = w.local(a);
+        w.cl[a].event(ida, EVENT_JUMP, vec![i], l);
+        let l = w.local(b);
+        w.cl[b].event(idb, EVENT_JUMP, vec![i], l);
+        w.run(100, walk_both);
+    }
+    w.run(3000, walk_both);
+    assert!(w.cl[a].remotes.contains_key(&idb));
+
+    // Ana's game forgets everything and says HELLO again, from the same socket.
+    w.cl[a] = Client::new("Ana");
+    w.run(6000, walk_both);
+    assert_eq!(w.cl[a].id, Some(ida), "the same player");
+    assert!(w.cl[a].remotes.contains_key(&idb), "Ana is told about Beto again");
+    assert_eq!(w.cl[a].remotes[&idb].nodes[&NODE_IDENTITY].1, b"Beto".to_vec());
+
+    // And the reliable lane works both ways again.
+    w.cl[a].events.clear();
+    w.cl[b].events.clear();
+    let l = w.local(a);
+    w.cl[a].event(ida, EVENT_JUMP, vec![201], l);
+    let l = w.local(b);
+    w.cl[b].event(idb, EVENT_JUMP, vec![202], l);
+    w.run(4000, walk_both);
+    assert!(w.cl[b].events.iter().any(|e| e.0 == ida && e.3 == vec![201]), "Beto hears Ana");
+    assert!(w.cl[a].events.iter().any(|e| e.0 == idb && e.3 == vec![202]), "Ana hears Beto");
+}
+
+/// Shots go through combat.rs's checks: a flood past the rate, a target that is not a number and one beyond a
+/// sniper's reach are dropped; the rest are relayed.
+#[test]
+fn shots_are_rate_limited_and_checked() {
+    let mut w = World::new(Conditions::bad(0.0), 3);
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    w.run(2000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    let ida = w.id(a);
+    // 100 shots at once: the burst gets through, the rest are dropped.
+    for i in 0..100 {
+        let l = w.local(a);
+        w.cl[a].event(ida, EVENT_SHOOT, shot([i as f32, 20.0, 1.0]), l);
+    }
+    for bad in [[f32::NAN, 0.0, 0.0], [0.0, f32::INFINITY, 0.0], [5000.0, 0.0, 0.0]] {
+        w.run(2000, |w| w.walk(a, at(0.0)));
+        let l = w.local(a);
+        w.cl[a].event(ida, EVENT_SHOOT, shot(bad), l);
+    }
+    w.run(3000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    let got = w.cl[b].events.iter().filter(|e| e.0 == ida && e.2 == EVENT_SHOOT).count() as u64;
+    let s = w.core.combat;
+    assert_eq!(got, s.shots_relayed);
+    assert_eq!(s.shots_relayed + s.shots_dropped, 103);
+    assert!((30..=32).contains(&s.shots_relayed), "the burst of 30, about: {s:?}");
+    assert!(w.cl[b].events.iter().filter(|e| e.2 == EVENT_SHOOT).filter_map(|e| read_shot(&e.3)).all(|t| t.iter().all(|v| v.is_finite()) && t[0] < 1000.0));
+}
+
+#[test]
+fn a_pose_that_does_not_change_is_not_sent_every_tick_but_its_entity_stays() {
+    // Ana walks for a second, then stands without sending (her game paused, a parked car): her last pose is not sent
+    // 20 times a second to Beto, only now and then, and Beto keeps her.
+    let mut w = World::new(Conditions::bad(0.0), 21);
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    w.run(1000, |w| {
+        w.walk(a, at(10.0));
+        w.walk(b, at(0.0));
+    });
+    let ida = w.id(a);
+    assert!(w.cl[b].remotes.contains_key(&ida), "Beto sees Ana");
+    let (sent0, held0) = (w.core.poses_sent, w.core.poses_held);
+    w.run(6000, |_| {});  // both stand still, sending no poses
+    let (sent, held) = (w.core.poses_sent - sent0, w.core.poses_held - held0);
+    // 6 s at 20 ticks: 120 chances each to send Ana's pose to Beto and his to her; once a second is 6 or 7 each.
+    assert!(sent <= 16, "their still poses went {sent} times in 6 s");
+    assert!(held >= 200, "{held} repeats held back");
+    assert!(w.cl[b].remotes.contains_key(&ida), "Beto still has Ana after 6 s of her standing still");
+    // Moving again: at once.
+    let before = w.core.poses_sent;
+    w.run(500, |w| {
+        w.walk(a, at(12.0));
+        w.walk(b, at(0.0));
+    });
+    assert!(w.core.poses_sent - before >= 8, "a moving pose goes every tick again");
+}

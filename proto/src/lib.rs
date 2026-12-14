@@ -125,6 +125,7 @@ pub const F_CLIMB: u8 = 1 << 7;
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Pose {
     pub pos: [f32; 3],
+    /// Radians, 0..2π, as GET_ENTITY_HEADING gives them in this game.
     pub heading: f32,
     pub vel: [f32; 3],
     pub flags: u8,

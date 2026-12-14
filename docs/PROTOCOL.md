@@ -19,7 +19,7 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
   estimates it from PING/PONG. Of the last 8 answers it keeps the one with the quickest round trip,
   and assumes the way there took half of it. Every pose and event carries the moment it happened on
   this clock. A receiver plays them all on one timeline, `delay_ms` (120) behind.
-- **Pose**: 37 bytes. Position x, y, z (f32, game metres); heading (f32, degrees); velocity x, y, z
+- **Pose**: 37 bytes. Position x, y, z (f32, game metres); heading (f32, radians 0..2π, as the game's GET_ENTITY_HEADING gives it); velocity x, y, z
   (f32, m/s); flags (u8); pitch and roll (f32, degrees: a vehicle on a slope, 0 for a ped). Flags bits 0-1 are the gait: 0 still, 1 walk, 2 run, 3 sprint. The other
   bits: 2 jumping, 3 falling or ragdoll, 4 ducking, 5 in a vehicle, 6 swimming, 7 climbing.
 - **Reliable lane**: REL carries one *item* with a sequence number (from 1, one counter per direction

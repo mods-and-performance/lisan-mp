@@ -424,16 +424,17 @@ pub fn json_encode(lua: &Lua, v: &Value, out: &mut String, depth: u32) -> Result
                     if matches!(x, Value::Function(_)) {
                         continue;
                     }
-                    if !first {
-                        out.push(',');
-                    }
-                    first = false;
+                    // Keys JSON cannot hold (booleans, tables...) are left out before any comma is written.
                     let key = match &k {
                         Value::String(s) => s.to_string_lossy().to_string(),
                         Value::Integer(i) => i.to_string(),
                         Value::Number(n) => n.to_string(),
                         _ => continue,
                     };
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
                     json_str(out, &key);
                     out.push(':');
                     json_encode(lua, &x, out, depth + 1)?;
@@ -607,4 +608,22 @@ pub fn install(lua: &Lua) -> Result<()> {
     js.set("decode", lua.create_function(|lua, s: String| Ok(json_decode(lua, &s).unwrap_or(Value::Nil)))?)?;
     lua.globals().set("json", js)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Keys JSON cannot hold are left out, and never leave a stray comma behind.
+    #[test]
+    fn json_skips_keys_it_cannot_write_without_a_stray_comma() {
+        let lua = Lua::new();
+        for src in ["return { [true] = 1, a = 2 }", "return { a = 2, [{}] = 3 }", "return { [false] = 1, [{}] = 2 }"] {
+            let v: Value = lua.load(src).eval().unwrap();
+            let mut out = String::new();
+            json_encode(&lua, &v, &mut out, 0).unwrap();
+            assert!(out == r#"{"a":2}"# || out == "{}", "{src}: {out}");
+            assert!(!out.contains("{,") && !out.contains(",}"), "{src}: {out}");
+        }
+    }
 }

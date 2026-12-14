@@ -543,32 +543,17 @@ fn profile_name(ctx: &Ctx) -> String {
 
 // ---- messages from the page ---------------------------------------------------------------------
 
-/// One field of a flat JSON object from the page: a string (unescaped), or a bare value (true, 12...).
+/// One field of the page's JSON message: a string (unescaped), or a bare value as text (true, 12...). Read with a
+/// real parser: a key's name inside another field's text (a server called "port", a password with "start" in it)
+/// is only text.
 fn field(json: &str, key: &str) -> Option<String> {
-    let k = format!("\"{key}\"");
-    let at = json.find(&k)? + k.len();
-    let rest = json[at..].trim_start().strip_prefix(':')?.trim_start();
-    if let Some(s) = rest.strip_prefix('"') {
-        let mut out = String::new();
-        let mut chars = s.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '"' => return Some(out),
-                '\\' => match chars.next()? {
-                    'n' => out.push('\n'),
-                    't' => out.push('\t'),
-                    'u' => {
-                        let hex: String = chars.by_ref().take(4).collect();
-                        out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?).unwrap_or('?'));
-                    }
-                    c => out.push(c),
-                },
-                c => out.push(c),
-            }
-        }
-        None
-    } else {
-        Some(rest.split(|c| c == ',' || c == '}').next()?.trim().to_string())
+    use crate::update::Json;
+    match Json::parse(json)?.get(key)? {
+        Json::Str(s) => Some(s.clone()),
+        Json::Bool(b) => Some(b.to_string()),
+        Json::Num(n) => Some(n.to_string()),
+        Json::Null => Some("null".into()),
+        Json::Arr(_) | Json::Obj(_) => None,
     }
 }
 
@@ -1540,6 +1525,18 @@ mod tests {
         assert_eq!(field(m, "on").as_deref(), Some("true"));
         assert_eq!(field(m, "name").as_deref(), Some("Lu\"cia's á"));
         assert_eq!(field(m, "addr"), None);
+    }
+
+    /// A key's name inside another field's text is only text (before, "port" in a server's name hid its port).
+    #[test]
+    fn a_key_named_inside_a_value_is_not_the_key() {
+        let m = r#"{"cmd":"host_save","name":"best \"port\": ever","password":"start\"x","port":7790,"start":false,"tickHz":20.5}"#;
+        assert_eq!(field(m, "name").as_deref(), Some("best \"port\": ever"));
+        assert_eq!(field(m, "port").as_deref(), Some("7790"));
+        assert_eq!(field(m, "start").as_deref(), Some("false"));
+        assert_eq!(field(m, "password").as_deref(), Some("start\"x"));
+        assert_eq!(field(m, "tickHz").as_deref(), Some("20.5"));
+        assert_eq!(field("not json", "cmd"), None);
     }
 
     #[test]

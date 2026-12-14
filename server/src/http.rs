@@ -2,11 +2,19 @@
 //! `/players.json` and `/dynamic.json`, on the TCP port of the same number as the game's UDP port.
 //! Server lists, launchers and bots written for FiveM read these.
 //!
-//! Std only and polled from the server's one thread: a request is answered and closed at once.
+//! Std only, on threads of its own: the game loop only hands it a fresh `Info` now and then (`Http::set`), so a
+//! slow or hostile connection can never hold the 20 Hz tick. A request is answered and closed at once.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
+
+/// Connections answered at once; more are closed unanswered.
+pub const MAX_CONNECTIONS: usize = 16;
+/// How long one connection may take to send its request or read the answer.
+pub const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What the answers are made of, taken from the server when a request comes.
 #[derive(Debug, Default, Clone)]
@@ -88,43 +96,66 @@ impl Info {
     }
 }
 
+/// The HTTP side: listens on its own thread and answers from the last `Info` it was given.
 pub struct Http {
-    listener: TcpListener,
+    info: Arc<RwLock<Info>>,
+    addr: SocketAddr,
 }
 
 impl Http {
+    /// Listens on `addr` and starts answering (from an empty `Info` until `set`).
     pub fn bind(addr: &str) -> std::io::Result<Http> {
         let listener = TcpListener::bind(addr)?;
-        listener.set_nonblocking(true)?;
-        Ok(Http { listener })
+        let addr = listener.local_addr()?;
+        let info = Arc::new(RwLock::new(Info::default()));
+        let shared = info.clone();
+        std::thread::spawn(move || {
+            let open = Arc::new(AtomicUsize::new(0));
+            for s in listener.incoming().flatten() {
+                if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    open.fetch_sub(1, Ordering::SeqCst);
+                    continue;
+                }
+                let (info, open) = (shared.clone(), open.clone());
+                std::thread::spawn(move || {
+                    answer(s, &info);
+                    open.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        Ok(Http { info, addr })
     }
 
-    /// Answers the requests that are waiting (a few at most, so a flood cannot hold the game's tick).
-    pub fn poll(&self, info: impl Fn() -> Info) {
-        for _ in 0..4 {
-            let Ok((mut s, _)) = self.listener.accept() else { return };
-            let _ = s.set_nonblocking(false);
-            let _ = s.set_read_timeout(Some(Duration::from_millis(30)));
-            let _ = s.set_write_timeout(Some(Duration::from_millis(30)));
-            let mut buf = [0u8; 1024];
-            let n = s.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let mut first = req.lines().next().unwrap_or("").split_whitespace();
-            let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
-            let body = if method == "GET" { info().respond(path) } else { None };
-            let (status, body) = match body {
-                Some(b) => ("200 OK", b),
-                None => ("404 Not Found", "{\"error\":\"not found\"}".to_string()),
-            };
-            let _ = s.write_all(
-                format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            );
-        }
+    /// What the next requests are answered from.
+    pub fn set(&self, info: Info) {
+        *self.info.write().unwrap() = info;
     }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+}
+
+fn answer(mut s: TcpStream, info: &RwLock<Info>) {
+    let _ = s.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = s.set_write_timeout(Some(IO_TIMEOUT));
+    let mut buf = [0u8; 1024];
+    let n = s.read(&mut buf).unwrap_or(0);
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let mut first = req.lines().next().unwrap_or("").split_whitespace();
+    let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
+    let body = if method == "GET" { info.read().unwrap().respond(path) } else { None };
+    let (status, body) = match body {
+        Some(b) => ("200 OK", b),
+        None => ("404 Not Found", "{\"error\":\"not found\"}".to_string()),
+    };
+    let _ = s.write_all(
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
 }
 
 #[cfg(test)]
@@ -155,28 +186,35 @@ mod tests {
         assert!(i.respond("/server.cfg").is_none());
     }
 
+    fn get(addr: SocketAddr, path: &str) -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    }
+
     #[test]
     fn over_a_socket() {
         let h = Http::bind("127.0.0.1:0").unwrap();
-        let addr = h.listener.local_addr().unwrap();
-        let t = std::thread::spawn(move || {
-            let mut s = std::net::TcpStream::connect(addr).unwrap();
-            s.write_all(b"GET /dynamic.json HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
-            let mut out = String::new();
-            s.read_to_string(&mut out).unwrap();
-            out
-        });
-        let mut out = None;
-        for _ in 0..200 {
-            h.poll(|| Info { max: 8, ..Default::default() });
-            if t.is_finished() {
-                out = Some(t.join().unwrap());
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let out = out.expect("no answer");
+        h.set(Info { max: 8, ..Default::default() });
+        let out = get(h.local_addr(), "/dynamic.json");
         assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
         assert!(out.ends_with(r#""sv_maxclients":"8"}"#), "{out}");
+    }
+
+    /// Connections that open and say nothing do not stop others being answered (before, four of them held
+    /// the game's tick for 30 ms each).
+    #[test]
+    fn silent_connections_do_not_hold_anyone() {
+        let h = Http::bind("127.0.0.1:0").unwrap();
+        h.set(Info { max: 5, ..Default::default() });
+        let idle: Vec<TcpStream> = (0..8).map(|_| TcpStream::connect(h.local_addr()).unwrap()).collect();
+        let t = std::time::Instant::now();
+        let out = get(h.local_addr(), "/dynamic.json");
+        assert!(out.ends_with(r#""sv_maxclients":"5"}"#), "{out}");
+        assert!(t.elapsed() < Duration::from_millis(500), "answered in {:?}", t.elapsed());
+        drop(idle);
     }
 }

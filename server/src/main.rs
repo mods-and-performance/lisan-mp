@@ -12,7 +12,7 @@ use vimp_proto::{DEFAULT_PORT, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, V
 use vimp_server::resources::{self, ServerCfg};
 use vimp_proto::blob;
 use vimp_server::script::{Out, Runtime};
-use vimp_server::{ClientResource, Config, Core, ScriptIn};
+use vimp_server::{ClientResource, Config, Core, ScriptIn, DEFAULT_RESEND_MS};
 
 const STATS_EVERY: Duration = Duration::from_secs(10);
 
@@ -22,6 +22,7 @@ fn usage() -> ! {
                      [--password P] [--cfg server.cfg] [--resources dir] [--heist heist.txt]
          --range: metres within which players see each other ({MIN_RANGE} to {MAX_RANGE}; cfg: vimp_range).
          --hz: snapshots a second ({MIN_TICK_HZ} to {MAX_TICK_HZ}; cfg: vimp_tick_hz). Clients send 20 a second.
+         cfg vimp_resend_ms: a pose a player already has goes again after this long (default {DEFAULT_RESEND_MS}; 0: every tick).
          --bind 0.0.0.0:{DEFAULT_PORT} accepts players from other PCs (open the UDP port in the firewall).
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
@@ -97,6 +98,12 @@ fn config() -> (String, Config, Opts) {
                     match vimp_server::pvp::Rule::parse(r) {
                         Some(rule) => c.pvp = rule,
                         None => log(&format!("server.cfg: vimp_pvp {r} is not off, opt-in, on or teams: keeping {}", c.pvp.name())),
+                    }
+                }
+                if let Some(r) = cfg.var("vimp_resend_ms").filter(|s| !s.trim().is_empty()) {
+                    match r.trim().parse::<u64>() {
+                        Ok(ms) if ms <= 4000 => c.resend_ms = ms,
+                        _ => log(&format!("server.cfg: vimp_resend_ms {r} is not 0 to 4000 ms: keeping {}", c.resend_ms)),
                     }
                 }
                 if let Some(d) = cfg.var("vimp_death_messages").filter(|s| !s.trim().is_empty()) {
@@ -233,8 +240,10 @@ fn handle_in(rt: Option<&mut Runtime>, core: &mut Core) {
     let ins = core.take_script_in();
     let Some(rt) = rt else {
         for i in ins {
-            if let ScriptIn::ScriptsReady { id } = i {
-                core.send_resources(id);
+            match i {
+                ScriptIn::ScriptsReady { id } => core.send_resources(id),
+                ScriptIn::Hit { from, target, damage, weapon } => core.deliver_hit(from, target, damage, weapon),
+                _ => {}
             }
         }
         return;
@@ -259,6 +268,13 @@ fn handle_in(rt: Option<&mut Runtime>, core: &mut Core) {
             }
             ScriptIn::Event { from, name, args } => rt.net_event(from, &name, &args),
             ScriptIn::State { from, bag, key, value } => rt.client_state(from, &bag, &key, value),
+            ScriptIn::Hit { from, target, damage, weapon } => {
+                if rt.weapon_damage(from, target, damage, weapon) {
+                    core.hit_canceled();
+                } else {
+                    core.deliver_hit(from, target, damage, weapon);
+                }
+            }
         }
         handle_out(rt, core);
     }
@@ -299,6 +315,7 @@ fn main() {
     let max = cfg_max;
     let mut public: Vec<(String, String)> = Vec::new();
     let mut rt = load_resources(&opts, &mut core, &mut public);
+    core.hit_hook = rt.is_some();
     // FXServer's info.json, players.json and dynamic.json, on the TCP port of the same number.
     let http = match vimp_server::http::Http::bind(&bind) {
         Ok(h) => Some(h),
@@ -318,6 +335,8 @@ fn main() {
     let period = Duration::from_micros(1_000_000 / tick_hz.max(1) as u64);
     let mut next_tick = Instant::now() + period;
     let mut next_stats = Instant::now() + STATS_EVERY;
+    let mut poses_at = (0u64, 0u64);
+    let mut next_http = Instant::now();
     let (mut pkts_in, mut pkts_out, mut bytes_out) = (0u64, 0u64, 0u64);
     let mut buf = [0u8; 1500];
     loop {
@@ -331,14 +350,18 @@ fn main() {
             Err(_) => {}
         }
         handle_in(rt.as_mut(), &mut core);
+        // info.json and the rest are answered on threads of their own, from this, renewed once a second.
         if let Some(h) = &http {
-            h.poll(|| vimp_server::http::Info {
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                max,
-                players: core.player_ids().into_iter().map(|id| (id, core.player_name(id).unwrap_or("").to_string())).collect(),
-                resources: rt.as_ref().map(|r| r.resource_names()).unwrap_or_default(),
-                vars: public.clone(),
-            });
+            if Instant::now() >= next_http {
+                next_http = Instant::now() + Duration::from_secs(1);
+                h.set(vimp_server::http::Info {
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    max,
+                    players: core.player_ids().into_iter().map(|id| (id, core.player_name(id).unwrap_or("").to_string())).collect(),
+                    resources: rt.as_ref().map(|r| r.resource_names()).unwrap_or_default(),
+                    vars: public.clone(),
+                });
+            }
         }
         while let Ok(line) = con_rx.try_recv() {
             let line = line.trim();
@@ -391,15 +414,19 @@ fn main() {
         if now >= next_stats {
             let secs = STATS_EVERY.as_secs_f64();
             let names = core.player_names();
+            let (sent, held) = (core.poses_sent - poses_at.0, core.poses_held - poses_at.1);
             log(&format!(
-                "{} player(s) [{}], {} entities | in {:.0} pkt/s | out {:.0} pkt/s, {:.1} KB/s",
+                "{} player(s) [{}], {} entities | in {:.0} pkt/s | out {:.0} pkt/s, {:.1} KB/s | poses {:.0}/s sent, {:.0}/s repeats held back",
                 names.len(),
                 names.join(", "),
                 core.entity_count(),
                 pkts_in as f64 / secs,
                 pkts_out as f64 / secs,
-                bytes_out as f64 / secs / 1024.0
+                bytes_out as f64 / secs / 1024.0,
+                sent as f64 / secs,
+                held as f64 / secs
             ));
+            poses_at = (core.poses_sent, core.poses_held);
             (pkts_in, pkts_out, bytes_out) = (0, 0, 0);
             next_stats = now + STATS_EVERY;
         }
