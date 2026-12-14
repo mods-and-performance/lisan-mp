@@ -1415,6 +1415,68 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains(crate::oxmysql::DISABLED)), "{lines:#?}");
     }
 
+    #[test]
+    fn phone_transfer_validation_rejects_bad_targets_and_amounts() {
+        use crate::resources::{parse_manifest, Resource};
+        let ox_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/oxmysql");
+        let ox_m = std::fs::read_to_string(ox_dir.join("fxmanifest.lua")).unwrap();
+        let ox = Resource {
+            name: "oxmysql".into(),
+            dir: ox_dir,
+            manifest: parse_manifest(&ox_m),
+        };
+        let phone_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-phone");
+        let phone_m = std::fs::read_to_string(phone_dir.join("fxmanifest.lua")).unwrap();
+        let phone = Resource {
+            name: "lisan-phone".into(),
+            dir: phone_dir,
+            manifest: parse_manifest(&phone_m),
+        };
+        let mut rt = Runtime::new(std::collections::HashMap::new());
+        rt.player_joined(1, "A", "", Some("abc"));
+        rt.player_joined(2, "B", "", None);
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("");
+        let mut economy =
+            crate::economy::Economy::start(crate::db::Db::open(":memory:".into(), 16).unwrap(), &mut core).unwrap();
+        rt.start(&ox).unwrap();
+        rt.start(&phone).unwrap();
+        let lua = rt.test_lua("lisan-phone").unwrap();
+        lua.load(
+            r#"
+            local function check(label, ...)
+                local parts = table.pack(...)
+                local msg = label
+                for i = 1, parts.n do msg = msg .. '|' .. tostring(parts[i]) end
+                print(msg)
+            end
+            local ok, err, amount, target = ValidatePhoneTransfer(1, 2, 500)
+            check('valid', ok, err, amount, target)
+            ok, err = ValidatePhoneTransfer(1, 1, 10)
+            check('self', ok, err)
+            ok, err = ValidatePhoneTransfer(1, 99, 10)
+            check('offline', ok, err)
+            ok, err = ValidatePhoneTransfer(1, 'B', 0)
+            check('zero', ok, err)
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let mut lines = Vec::new();
+        let start = Instant::now();
+        while lines.len() < 4 && start.elapsed().as_secs() < 3 {
+            economy.tick(&mut core, Some(&rt));
+            rt.tick();
+            lines.extend(prints(&mut rt));
+            std::thread::yield_now();
+        }
+        assert!(lines.iter().any(|l| l.contains("valid|true|nil|500|2")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("self|false|cannot transfer to yourself")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("offline|false|recipient not online")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("zero|false|amount must be at least 1")), "{lines:#?}");
+        economy.shutdown();
+    }
+
     const PRELUDE_TEST_VEC: &str = "function vector3(x,y,z) return setmetatable({x,y,z}, {__vimp_vec=3}) end";
 
     #[test]

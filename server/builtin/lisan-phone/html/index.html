@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Phone</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <div id="phone" class="phone hidden" aria-hidden="true">
+    <div class="shell">
+      <div class="status">
+        <span id="clock">12:00</span>
+        <span class="status-dot" title="Signal"></span>
+      </div>
+      <p id="toast" class="toast hidden" role="status"></p>
+      <div id="screen" class="screen">
+        <section id="view-home" class="view active">
+          <h1>Phone</h1>
+          <div class="app-grid">
+            <button type="button" class="app" data-app="bank">
+              <span class="app-icon bank">$</span>
+              <span>Bank</span>
+            </button>
+            <button type="button" class="app" data-app="messages">
+              <span class="app-icon msg">✉</span>
+              <span>Messages</span>
+            </button>
+            <button type="button" class="app" data-app="contacts">
+              <span class="app-icon contacts">☎</span>
+              <span>Contacts</span>
+            </button>
+          </div>
+        </section>
+        <section id="view-bank" class="view">
+          <header class="bar">
+            <button type="button" class="back" data-back>‹</button>
+            <h2>Bank</h2>
+          </header>
+          <div class="balances" id="balances"></div>
+          <form id="transfer-form" class="card">
+            <h3>Transfer (bank)</h3>
+            <label>Player ID or name
+              <input name="to" autocomplete="off" placeholder="e.g. 2 or Ana" />
+            </label>
+            <label>Amount
+              <input name="amount" type="number" min="1" step="1" placeholder="100" />
+            </label>
+            <button type="submit" class="primary">Send</button>
+            <p id="transfer-msg" class="hint"></p>
+          </form>
+          <div class="card">
+            <h3>Recent activity</h3>
+            <ul id="ledger" class="list"></ul>
+          </div>
+        </section>
+        <section id="view-messages" class="view">
+          <header class="bar">
+            <button type="button" class="back" data-back>‹</button>
+            <h2>Messages</h2>
+          </header>
+          <ul id="threads" class="list threads"></ul>
+          <div id="thread-panel" class="thread-panel hidden">
+            <header class="bar small">
+              <button type="button" id="thread-back" class="back">‹</button>
+              <h2 id="thread-title">Chat</h2>
+            </header>
+            <ul id="messages" class="messages"></ul>
+            <form id="send-form" class="compose">
+              <input id="send-body" maxlength="512" placeholder="Message…" autocomplete="off" />
+              <button type="submit" class="primary">Send</button>
+            </form>
+          </div>
+        </section>
+        <section id="view-contacts" class="view">
+          <header class="bar">
+            <button type="button" class="back" data-back>‹</button>
+            <h2>Contacts</h2>
+          </header>
+          <form id="contact-form" class="card">
+            <label>Label
+              <input name="label" placeholder="Work" autocomplete="off" />
+            </label>
+            <label>Player ID or name
+              <input name="to" placeholder="online player" autocomplete="off" />
+            </label>
+            <button type="submit" class="primary">Save</button>
+            <p id="contact-msg" class="hint"></p>
+          </form>
+          <ul id="contacts" class="list"></ul>
+        </section>
+      </div>
+      <p class="foot">Esc or F1 to close</p>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

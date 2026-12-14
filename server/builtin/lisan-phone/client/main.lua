@@ -1,0 +1,49 @@
+local open = false
+local pending = {}
+
+local function setOpen(on)
+    open = on and true or false
+    SetNuiFocus(open, open)
+    SendNUIMessage({ action = 'visibility', open = open })
+end
+
+local function toggle()
+    setOpen(not open)
+end
+
+RegisterCommand('phone', toggle, false)
+RegisterKeyMapping('+phone', 'Open phone', 'keyboard', 'F1')
+RegisterCommand('+phone', toggle, false)
+RegisterCommand('-phone', function() end, false)
+
+RegisterNUICallback('close', function(_, cb)
+    setOpen(false)
+    cb({ ok = true })
+end)
+
+RegisterNUICallback('rpc', function(data, cb)
+    local id = data.id
+    if type(id) ~= 'string' or id == '' then
+        cb({ ok = false, error = 'bad request id' })
+        return
+    end
+    pending[id] = cb
+    TriggerServerEvent('lisan-phone:rpc', id, data.method, data.args or {})
+end)
+
+RegisterNetEvent('lisan-phone:rpc:reply', function(id, payload)
+    local cb = pending[id]
+    pending[id] = nil
+    if cb then
+        cb(payload or { ok = false, error = 'empty reply' })
+    end
+end)
+
+RegisterNetEvent('lisan-phone:notify', function(note)
+    SendNUIMessage({ action = 'notify', note = note or {} })
+end)
+
+AddEventHandler('onResourceStop', function(res)
+    if res ~= GetCurrentResourceName() then return end
+    if open then SetNuiFocus(false, false) end
+end)

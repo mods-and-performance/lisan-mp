@@ -472,13 +472,16 @@ impl ServerCfg {
 
 /// Finds a resource folder by name under `root`: FiveM allows `[category]` folders to group them.
 pub fn builtin_resource(name: &str) -> Option<PathBuf> {
-    if name == "oxmysql" {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/oxmysql");
-        if dir.join("fxmanifest.lua").is_file() {
-            return Some(dir);
-        }
+    let dir = match name {
+        "oxmysql" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/oxmysql"),
+        "lisan-phone" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-phone"),
+        _ => return None,
+    };
+    if dir.join("fxmanifest.lua").is_file() {
+        Some(dir)
+    } else {
+        None
     }
-    None
 }
 
 pub fn find_resource(root: &Path, name: &str) -> Option<PathBuf> {
