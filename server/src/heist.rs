@@ -67,6 +67,8 @@ pub struct Who {
     pub account: String,
     pub pose: Option<Pose>,
     pub dead: bool,
+    /// Their routing bucket: robberies, police and what was taken are of one bucket only.
+    pub bucket: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +98,8 @@ struct One {
     /// Where police last saw them, and when.
     seen: [f32; 3],
     seen_at: u64,
+    /// Their routing bucket, as last said.
+    bucket: u32,
 }
 
 /// One of the crew.
@@ -117,6 +121,8 @@ struct Hand {
 }
 
 struct Job {
+    /// The routing bucket it happens in: only its players join, chase or hear of it.
+    bucket: u32,
     at: [f32; 3],
     name: String,
     crew: BTreeMap<u16, Hand>,
@@ -154,8 +160,13 @@ pub struct Heist {
     all: BTreeMap<u16, One>,
     jobs: Vec<Job>,
     pub stores: Vec<Store>,
-    gone: Vec<(Spot, u64)>,
-    cash: BTreeMap<String, u32>,
+    /// What was taken: until when, in which bucket.
+    gone: Vec<(Spot, u64, u32)>,
+    pub(crate) cash: BTreeMap<String, u32>,
+    // Preserve the legacy file when the HUD cache is backed by SQLite.
+    pub(crate) legacy: Option<BTreeMap<String,u32>>,
+    pub(crate) rewards: Vec<crate::economy::Operation>,
+    tills: BTreeMap<[u32;3],(u64,u32)>,
     pub police_model: u64,
     last: u64,
     out: Vec<Mail>,
@@ -170,6 +181,11 @@ fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// The bucket of player `id` among `who`, if there.
+fn by_bucket(who: &[Who], id: u16) -> Option<u32> {
+    who.iter().find(|w| w.id == id).map(|w| w.bucket)
 }
 
 fn in_store(p: [f32; 3], store: [f32; 3]) -> bool {
@@ -199,11 +215,16 @@ impl Heist {
         }
     }
 
-    fn note_all(&mut self, but: &[u16], tone: u8, strong: &str, rest: &str) {
-        let ids: Vec<u16> = self.all.keys().filter(|id| !but.contains(id)).copied().collect();
+    /// To everyone of `bucket` but `but`.
+    fn note_all(&mut self, but: &[u16], bucket: u32, tone: u8, strong: &str, rest: &str) {
+        let ids: Vec<u16> = self.all.iter().filter(|(id, o)| !but.contains(id) && o.bucket == bucket).map(|(&id, _)| id).collect();
         for id in ids {
             self.note(id, tone, strong, rest);
         }
+    }
+
+    fn bucket(&self, id: u16) -> u32 {
+        self.all.get(&id).map_or(0, |o| o.bucket)
     }
 
     fn job_of(&self, id: u16) -> Option<usize> {
@@ -224,7 +245,7 @@ impl Heist {
     pub fn busy(&self, id: u16) -> bool {
         match self.role(id) {
             ROLE_ROBBER => true,
-            ROLE_COP => !self.jobs.is_empty(),
+            ROLE_COP => self.jobs.iter().any(|j| j.bucket == self.bucket(id)),
             _ => self.all.get(&id).is_some_and(|o| o.cuffed_until > self.last),
         }
     }
@@ -233,7 +254,15 @@ impl Heist {
         self.cash.get(account).copied().unwrap_or(0)
     }
 
-    fn pay(&mut self, account: &str, n: u32) {
+    fn pay(&mut self, account: &str, n: u32, wallet: crate::economy::Wallet) {
+        if self.legacy.is_some() {
+            if n > 0 {
+                self.rewards.push(crate::economy::Operation {
+                    player: account.into(), wallet, action: crate::economy::Action::Reward(n.into()),
+                });
+            }
+            return;
+        }
         let c = self.cash.entry(account.to_string()).or_insert(0);
         *c = c.saturating_add(n);
         self.dirty = true;
@@ -264,7 +293,19 @@ impl Heist {
         if !self.all.get(&w.id).is_some_and(|o| o.inside) && self.store_at(pose.pos).is_none() {
             return None;
         }
-        let here = self.jobs.iter().position(|j| flat(j.at, pose.pos) <= SAME_STORE_M);
+        if self.legacy.is_some() {
+            let store = self.store_at(pose.pos)?;
+            if self.job_of(w.id).is_some_and(|j| self.jobs[j].at != store.at || self.jobs[j].running) {
+                return None;
+            }
+        }
+        let here = self.jobs.iter().position(|j| {
+            j.bucket == w.bucket && if self.legacy.is_some() {
+                !j.running && self.store_at(pose.pos).is_some_and(|store| store.at == j.at)
+            } else {
+                flat(j.at, pose.pos) <= SAME_STORE_M
+            }
+        });
         let j = match (self.job_of(w.id), here) {
             (Some(j), _) => j,
             (None, Some(j)) => {
@@ -285,6 +326,7 @@ impl Heist {
         let (at, name) = self.store_at(p).map_or((p, "a store".to_string()), |s| (s.at, s.name.clone()));
         self.log.push(format!("heist: {} (id {}) robs {name} at {:.1} {:.1} {:.1}", w.name, w.id, at[0], at[1], at[2]));
         self.jobs.push(Job {
+            bucket: w.bucket,
             at,
             name: name.clone(),
             crew: BTreeMap::from([(w.id, Hand::default())]),
@@ -295,7 +337,7 @@ impl Heist {
             empty_since: None,
             dropped: Vec::new(),
         });
-        self.note_all(&[w.id], TONE_POLICE, &w.name, &format!("is robbing {name}!"));
+        self.note_all(&[w.id], w.bucket, TONE_POLICE, &w.name, &format!("is robbing {name}!"));
         self.jobs.len() - 1
     }
 
@@ -320,14 +362,14 @@ impl Heist {
 
     /// `w` took something: it goes from everyone's game, and what it was worth into their pocket.
     fn took(&mut self, w: &Who, dollars: u32, spots: &[Spot], now: u64) {
-        let known = |s: &Spot| self.gone.iter().any(|(o, _)| o.model == s.model && dist(o.at, s.at) < SPOT_M);
+        let known = |s: &Spot| self.gone.iter().any(|(o, _, b)| *b == w.bucket && o.model == s.model && dist(o.at, s.at) < SPOT_M);
         let near = |s: &Spot| w.pose.is_some_and(|p| dist(p.pos, s.at) < 10.0);
         let new: Vec<Spot> = spots.iter().filter(|s| near(s) && !known(s)).copied().collect();
         // All of it taken before by someone else: their game had it still, but it pays only once.
         let again = !spots.is_empty() && new.is_empty();
         if !new.is_empty() {
-            self.gone.extend(new.iter().map(|&s| (s, now + GONE_MS)));
-            let to: Vec<u16> = self.all.iter().filter(|(id, o)| o.shows && **id != w.id).map(|(&id, _)| id).collect();
+            self.gone.extend(new.iter().map(|&s| (s, now + GONE_MS, w.bucket)));
+            let to: Vec<u16> = self.all.iter().filter(|(id, o)| o.shows && **id != w.id && o.bucket == w.bucket).map(|(&id, _)| id).collect();
             for id in to {
                 self.out.push((id, gone(&new)));
             }
@@ -345,31 +387,44 @@ impl Heist {
             self.log.push(format!("heist: rejected take {} from id {} (ineligible)", money(dollars), w.id));
             return;
         };
+        // One till per saved location, shared by all crews and both report formats.
+        let mut dollars = dollars.min(MAX_TAKE);
+        if self.legacy.is_some() {
+            let key = self.jobs[j].at.map(f32::to_bits);
+            let till = self.tills.entry(key).or_default();
+            if now >= till.0 {
+                *till = (now.saturating_add(GONE_MS), MAX_TAKE);
+            }
+            dollars = dollars.min(till.1);
+            if dollars == 0 { return; }
+            till.1 -= dollars;
+        }
         if spots.is_empty() {
             self.jobs[j].last_empty_take = Some(now);
             self.jobs[j].empty_paid += dollars;
         }
         let hand = self.jobs[j].crew.get_mut(&w.id).unwrap();
-        hand.carry = hand.carry.saturating_add(dollars.min(MAX_TAKE));
+        hand.carry = hand.carry.saturating_add(dollars);
         self.log.push(format!("heist: {} (id {}) took {}, carries {}", w.name, w.id, money(dollars), money(hand.carry)));
     }
 
     /// The robbery one would join: the nearest whose crew is still in the store.
-    fn offer(&self, at: Option<[f32; 3]>) -> Option<usize> {
+    fn offer(&self, at: Option<[f32; 3]>, bucket: u32) -> Option<usize> {
         let far = |&i: &usize| at.map_or(0.0, |p| flat(p, self.jobs[i].at));
-        (0..self.jobs.len()).filter(|&i| !self.jobs[i].running).min_by(|a, b| far(a).total_cmp(&far(b)))
+        (0..self.jobs.len()).filter(|&i| !self.jobs[i].running && self.jobs[i].bucket == bucket).min_by(|a, b| far(a).total_cmp(&far(b)))
     }
 
     /// What a player asked for (the body of its blob).
     pub fn act(&mut self, w: &Who, body: &[u8], now: u64) {
         let Some(&action) = body.first() else { return };
         let one = self.all.entry(w.id).or_default();
+        one.bucket = w.bucket;
         match action {
             ACT_HELLO => {
                 one.shows = true;
                 one.sent = None;
                 // What is gone already.
-                let all: Vec<Spot> = self.gone.iter().map(|(s, _)| *s).collect();
+                let all: Vec<Spot> = self.gone.iter().filter(|g| g.2 == w.bucket).map(|(s, ..)| *s).collect();
                 for some in all.chunks(MAX_SPOTS) {
                     self.out.push((w.id, gone(some)));
                 }
@@ -403,7 +458,7 @@ impl Heist {
                 // To who is in a building: it is up to their game whether that is the same one.
                 let near = |h: &Held| w.pose.is_some_and(|p| dist(p.pos, h.at) < HOLD_M);
                 let Some(h) = read_hold(body).filter(|h| h.state == HELD_FREE || near(h)) else { return };
-                let to = self.all.iter().filter(|(id, o)| **id != w.id && o.shows && o.inside).map(|(&id, _)| id);
+                let to = self.all.iter().filter(|(id, o)| **id != w.id && o.shows && o.inside && o.bucket == w.bucket).map(|(&id, _)| id);
                 self.out.extend(to.map(|id| (id, held(w.id, &h))));
             }
             ACT_HELP => self.help(w, now),
@@ -424,7 +479,7 @@ impl Heist {
         if self.role(w.id) == ROLE_ROBBER || w.dead {
             return;
         }
-        let Some(j) = self.offer(w.pose.map(|p| p.pos)) else {
+        let Some(j) = self.offer(w.pose.map(|p| p.pos), w.bucket) else {
             self.note(w.id, TONE_BAD, "", "There is no robbery to help with.");
             return;
         };
@@ -456,10 +511,10 @@ impl Heist {
         self.log.push(format!("heist: {} (id {}) is {} duty", w.name, w.id, if on { "on" } else { "off" }));
         if on {
             self.note(w.id, TONE_POLICE, "On duty", "Get close to a suspect on foot and stay there to arrest them.");
-            self.note_all(&[w.id], TONE_POLICE, &w.name, "is police now.");
+            self.note_all(&[w.id], w.bucket, TONE_POLICE, &w.name, "is police now.");
         } else {
             self.note(w.id, TONE_INFO, "", "Off duty.");
-            self.note_all(&[w.id], TONE_INFO, &w.name, "is off duty.");
+            self.note_all(&[w.id], w.bucket, TONE_INFO, &w.name, "is off duty.");
         }
     }
 
@@ -485,6 +540,24 @@ impl Heist {
         self.all.remove(&id);
     }
 
+    /// A player went to another routing bucket: out of their robbery (what they carried is lost, as when they leave),
+    /// and their view is sent again. Police stay police, of the new bucket.
+    pub fn moved(&mut self, id: u16, name: &str) {
+        if let Some(j) = self.job_of(id) {
+            self.leave(j, id);
+            let crew: Vec<u16> = self.jobs[j].crew.keys().copied().collect();
+            for c in crew {
+                self.note(c, TONE_BAD, name, "is out of the robbery.");
+            }
+            self.note(id, TONE_INFO, "", "You are out of the robbery.");
+        }
+        if let Some(o) = self.all.get_mut(&id) {
+            o.sent = None;
+            o.arrest = 0.0;
+            o.seen_at = 0;
+        }
+    }
+
     /// A store saved where `w` stands (the chat's /store <name>); what to answer.
     pub fn save_store(&mut self, w: &Who, name: &str) -> String {
         let Some(p) = w.pose else { return "The server does not know where you are yet.".into() };
@@ -508,20 +581,34 @@ impl Heist {
         // A server that stood still does not let anyone go or make an arrest in one go.
         let dt = now.saturating_sub(self.last).min(250) as f32;
         self.last = now;
+        for w in who {
+            if let Some(o) = self.all.get_mut(&w.id) {
+                o.bucket = w.bucket;
+            }
+        }
+        // Who is in another bucket than their robbery is out of it (set_player_bucket says so at once; this is in case).
+        for j in 0..self.jobs.len() {
+            let away: Vec<u16> = self.jobs[j].crew.keys().copied().filter(|id| by_bucket(who, *id).is_some_and(|b| b != self.jobs[j].bucket)).collect();
+            for id in away {
+                self.leave(j, id);
+            }
+        }
         let by: HashMap<u16, &Who> = who.iter().map(|w| (w.id, w)).collect();
-        self.gone.retain(|(_, t)| *t > now);
-        let cops: Vec<(u16, Pose)> = who
+        self.gone.retain(|(_, t, _)| *t > now);
+        let cops: Vec<(u16, Pose, u32)> = who
             .iter()
             .filter(|w| !w.dead && self.role(w.id) == ROLE_COP)
-            .filter_map(|w| Some((w.id, w.pose?)))
+            .filter_map(|w| Some((w.id, w.pose?, w.bucket)))
             .collect();
+        let cops_of = |bucket: u32| -> Vec<(u16, Pose)> { cops.iter().filter(|c| c.2 == bucket).map(|c| (c.0, c.1)).collect() };
         for j in (0..self.jobs.len()).rev() {
+            let jc = cops_of(self.jobs[j].bucket);
             self.fallen(j, &by, now);
             self.pick_up(j, &by, now);
             self.in_or_out(j, &by, now);
             self.share_stars(j, &by);
-            self.run_away(j, &by, &cops, dt);
-            self.arrests(j, &by, &cops, dt, now);
+            self.run_away(j, &by, &jc, dt);
+            self.arrests(j, &by, &jc, dt, now);
             self.settle(j, &by);
             if self.jobs[j].crew.is_empty() {
                 let job = self.jobs.remove(j);
@@ -529,7 +616,7 @@ impl Heist {
             }
         }
         for w in who {
-            self.show(w, &by, &cops, now);
+            self.show(w, &by, &cops_of(w.bucket), now);
         }
         std::mem::take(&mut self.out)
     }
@@ -601,7 +688,8 @@ impl Heist {
         for &id in &crew {
             self.note(id, TONE_GOOD, &money(total), "taken. Lose the police, then it is shared.");
         }
-        self.note_all(&crew, TONE_POLICE, &name, &format!("was robbed of {}.", money(total)));
+        let bucket = self.jobs[j].bucket;
+        self.note_all(&crew, bucket, TONE_POLICE, &name, &format!("was robbed of {}.", money(total)));
         self.log.push(format!("heist: {name}: {} taken, {} on the run", money(total), crew.len()));
     }
 
@@ -694,14 +782,15 @@ impl Heist {
         for &id in &part {
             self.leave(j, id);
             let w = by[&id];
-            self.pay(&w.account, share);
+            self.pay(&w.account, share, crate::economy::Wallet::Dirty);
             let split = if part.len() > 1 { format!(": {} split {} ways", money(pot), part.len()) } else { String::new() };
             self.note(id, TONE_GOOD, "You got away", &format!("with {}{split}.", money(share)));
             self.log.push(format!("heist: {} (id {id}) got away with {} of {}", w.name, money(share), money(pot)));
         }
         if pot > 0 {
             let but = [part, none].concat();
-            self.note_all(&but, TONE_INFO, &name, &format!("the robbers got away with {}.", money(pot)));
+            let bucket = self.jobs[j].bucket;
+            self.note_all(&but, bucket, TONE_INFO, &name, &format!("the robbers got away with {}.", money(pot)));
         }
     }
 
@@ -735,10 +824,13 @@ impl Heist {
             let cop = near.unwrap().0;
             let (who, officer) = (by[&id], by[&cop]);
             let pay = (had / 2).max(ARREST_PAY);
-            self.pay(&officer.account, pay);
+            // A minimum bounty must not mint money from an empty till.
+            let pay = if self.legacy.is_some() { pay.min(had) } else { pay };
+            self.pay(&officer.account, pay, crate::economy::Wallet::Cash);
             self.note(id, TONE_BAD, "Busted", &format!("{} arrested you. {} gone.", officer.name, money(had)));
             self.note(cop, TONE_GOOD, &format!("You arrested {}", who.name), &format!("and earned {}.", money(pay)));
-            self.note_all(&[id, cop], TONE_POLICE, &officer.name, &format!("arrested {}.", who.name));
+            let bucket = self.jobs[j].bucket;
+            self.note_all(&[id, cop], bucket, TONE_POLICE, &officer.name, &format!("arrested {}.", who.name));
             self.log.push(format!("heist: {} arrested {} ({} lost, {} earned)", officer.name, who.name, money(had), money(pay)));
         }
     }
@@ -794,7 +886,7 @@ impl Heist {
             ROLE_COP => {
                 // The nearest suspect, as police know of them.
                 let mut best: Option<(f32, u16, usize)> = None;
-                for (j, job) in self.jobs.iter().enumerate() {
+                for (j, job) in self.jobs.iter().enumerate().filter(|(_, job)| job.bucket == w.bucket) {
                     for (&id, _) in job.crew.iter().filter(|(_, h)| !h.safe) {
                         let Some(p) = by.get(&id).and_then(|s| s.pose) else { continue };
                         let d = pos.map_or(f32::MAX, |c| dist(c, p.pos));
@@ -826,7 +918,7 @@ impl Heist {
                 }
             }
             _ => {
-                if let Some(j) = self.offer(pos) {
+                if let Some(j) = self.offer(pos, w.bucket) {
                     let job = &self.jobs[j];
                     v.phase = PHASE_ROBBING;
                     v.flags |= VF_OFFER | VF_PLACE;
@@ -855,7 +947,7 @@ impl Heist {
         for st in &self.stores {
             s += &format!("store {:.2} {:.2} {:.2} {}\n", st.at[0], st.at[1], st.at[2], st.name);
         }
-        for (who, n) in &self.cash {
+        for (who, n) in self.legacy.as_ref().unwrap_or(&self.cash) {
             s += &format!("cash {n} {who}\n");
         }
         s
@@ -913,6 +1005,7 @@ mod tests {
                 account: n.to_string(),
                 pose: Some(Pose::default()),
                 dead: false,
+                bucket: 0,
             };
             let mut t = T { h: Heist::default(), who: names.iter().enumerate().map(one).collect(), now: 1000, got: Vec::new() };
             for i in 0..names.len() {
@@ -954,6 +1047,37 @@ mod tests {
             let mine = self.got.iter().filter(|(id, _)| *id == i as u16 + 1);
             mine.filter_map(|(_, b)| read_note(b)).map(|(_, a, b)| format!("{a} {b}")).collect::<Vec<_>>().join(" | ")
         }
+    }
+
+    #[test]
+    fn database_till_is_shared_across_reports_and_jobs() {
+        let mut t = T::new(&["A","B"]);
+        t.h.legacy = Some(BTreeMap::new());
+        t.threaten(0);
+        t.take(0, 100, 0.0, 0.0);
+        assert!(t.h.jobs.is_empty());
+        t.h.save_store(&t.who[0], "Shop");
+        t.take(0, MAX_TAKE - 5, 0.0, 1.0);
+        t.threaten(1);
+        t.act(1, &take(100, &[]));
+        assert_eq!(t.h.jobs[0].crew[&2].carry, 5);
+        t.h.jobs.clear();
+        t.take(1, 100, 0.0, 3.0);
+        assert_eq!(t.h.jobs[0].crew[&2].carry, 0);
+    }
+
+    #[test]
+    fn settlement_queues_dirty_money_instead_of_editing_legacy_cash() {
+        let mut t = T::new(&["Ana"]);
+        t.h.legacy = Some(BTreeMap::new());
+        t.h.save_store(&t.who[0], "Shop");
+        t.take(0, 100, 1.0, 0.0);
+        t.out(0, 200.0);
+        t.run(100_000);
+        assert_eq!(t.h.cash_of("Ana"), 0);
+        assert!(matches!(t.h.rewards.as_slice(), [crate::economy::Operation {
+            player, wallet: crate::economy::Wallet::Dirty, action: crate::economy::Action::Reward(100),
+        }] if player == "Ana"));
     }
 
     #[test]
@@ -1350,7 +1474,7 @@ mod tests {
         let w = t.who[0].clone();
         t.h.save_store(&w, "Corner shop on 5th");
         t.h.set_police_model(0x1234_5678_9ABC_DEF0);
-        t.h.pay("bot of mine", 1234);
+        t.h.pay("bot of mine", 1234, crate::economy::Wallet::Cash);
         let text = t.h.to_text();
         let mut h = Heist::default();
         h.load_text(&text);
@@ -1358,5 +1482,37 @@ mod tests {
         assert_eq!((h.to_text(), h.stores.clone()), (text, t.h.stores.clone()));
         assert_eq!(h.log, ["heist: not understood: nonsense here"]);
         assert_eq!(money(1_234_567), "$1,234,567");
+    }
+
+    #[test]
+    fn robberies_police_and_what_is_taken_are_of_one_bucket() {
+        let mut t = T::new(&["Ana", "Beto", "Carla", "Dora"]);
+        t.who[0].bucket = 1;
+        t.who[2].bucket = 1;
+        for i in 0..4 {
+            t.act(i, &[ACT_INSIDE, 0]);
+        }
+        t.act(1, &[ACT_COP]);
+        t.threaten(0);
+        t.take(0, 500, 1.0, 0.0);
+        // Dora, bucket 0, in the same store: a robbery of her own, not Ana's.
+        t.threaten(3);
+        t.run(500);
+        assert!(t.notes(2).contains("Ana is robbing") && !t.notes(2).contains("Dora"), "{}", t.notes(2));
+        assert!(t.notes(1).contains("Dora is robbing") && !t.notes(1).contains("Ana"), "{}", t.notes(1));
+        assert!(!t.notes(0).contains("police now") && !t.notes(0).contains("Dora"), "{}", t.notes(0));
+        assert!(t.got.iter().any(|(id, b)| *id == 3 && read_gone(b).is_some()));
+        assert!(!t.got.iter().any(|(id, b)| *id == 2 && read_gone(b).is_some()));
+        assert_eq!(t.view(1).suspect, 4, "police chase their own bucket's robber");
+        assert_eq!(t.view(0).crew, 1);
+        // Taken in bucket 1 is still there in bucket 0.
+        t.take(3, 300, 1.0, 0.0);
+        assert_eq!(t.h.jobs.iter().find(|j| j.bucket == 0).unwrap().total(), 300);
+        // Ana to bucket 0: out of hers.
+        t.h.moved(1, "Ana");
+        t.who[0].bucket = 0;
+        t.run(100);
+        assert!(!t.h.robbers().contains(&1));
+        assert!(t.notes(0).contains("out of the robbery"), "{}", t.notes(0));
     }
 }

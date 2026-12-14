@@ -12,6 +12,8 @@ vimp-server --cfg server.cfg [--resources folder]
 `[category]` folders inside `resources\` are walked as in FiveM. What you type in the server window runs as a
 command (`RegisterCommand`, source 0). `testdata\example` is a small working example.
 
+See [Server economy](ECONOMY.md) for asynchronous server Lua wallet operations.
+
 ## Status
 
 | Part | Status |
@@ -25,11 +27,22 @@ command (`RegisterCommand`, source 0). `testdata\example` is a small working exa
 | State bags: Player(id).state, GlobalState, Entity(id).state, AddStateBagChangeHandler | done; replicated to clients |
 | Players: GetPlayers, GetPlayerName, GetPlayerPed, GetEntityCoords, DropPlayer, `vimp:<name>` identifiers | done |
 | Events playerJoining, playerDropped, onResourceStart | done |
+| Routing buckets: Set/GetPlayerRoutingBucket, Set/GetEntityRoutingBucket, SetRoutingBucketPopulationEnabled, SetRoutingBucketEntityLockdownMode | done (`server/src/routing.rs`): see below |
 | ACE permissions | done (`server/src/ace.rs`) |
 | Client scripts in vimp.asi | done (`client/scripts.cpp`) |
 | JS scripts | no (skipped with a warning) |
 | Voice (Mumble* functions) | state only, no audio yet |
 | NUI (resource HTML pages) | not yet |
+
+## Routing buckets
+
+Separate worlds on one server, as in FiveM. Everyone starts in bucket 0. A player in one bucket gets nothing of another:
+no entities (players, their cars, the crowd), voice, car music, hits, hurts or taken cars, street hosting, robberies,
+police or taken cash spots, map markers, and `/tp` and `/bring` do not find them. Chat, join/leave lines and replicated
+state stay global. A player's entities go with them; `SetEntityRoutingBucket` moves one alone (a player's ped is the
+player). Changing bucket tells the player's game that everything of the old bucket is gone, takes markers off both
+sides, and takes them out of a robbery. `SetRoutingBucketPopulationEnabled(b, false)`: nobody in `b` runs a crowd.
+Entity lockdown `relaxed`: no crowd either, players' own cars still go; `strict`: no entity may be claimed at all.
 
 ## On the wire
 

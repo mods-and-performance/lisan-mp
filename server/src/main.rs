@@ -29,6 +29,7 @@ fn usage() -> ! {
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
          sv_password, endpoint_add_udp, and VI:MP's vimp_spawn and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
+         cfg vimp_db: optional SQLite file relative to server.cfg (disabled when empty or unset).
          --heist: where the stores that can be robbed, the police car and players' money are kept (docs/HEIST.md)."
     );
     std::process::exit(2)
@@ -232,6 +233,7 @@ fn handle_out(rt: &mut Runtime, core: &mut Core) {
             Out::Convar { name, value } => core.send_blob(-1, blob::KIND_CONVAR, &blob::convar(&name, &value)),
             Out::Drop { id, reason } => core.drop_player(id, &format!("dropped: {reason}")),
             Out::VoiceMuted { id, muted } => core.set_voice_muted(id, muted),
+            Out::Routing(r) => core.routing(r),
         }
     }
 }
@@ -302,6 +304,18 @@ fn main() {
         cfg.max,
         if cfg.password.is_some() { ", password" } else { "" }
     ));
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let db = opts.cfg.as_ref().and_then(|cfg| cfg.var("vimp_db")).map(str::trim).filter(|s| !s.is_empty()).map(|file| {
+        let path = std::path::Path::new(opts.cfg_path.as_ref().unwrap()).with_file_name(file);
+        let worker = vimp_server::db::Db::open(path.clone(), 256).unwrap_or_else(|e| {
+            eprintln!("cannot open database {}: {e}", path.display());
+            std::process::exit(1)
+        });
+        ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed)).expect("database shutdown handler");
+        log(&format!("database: {}", path.display()));
+        worker
+    });
     let start = Instant::now();
     let ms = || start.elapsed().as_millis() as u64;
     let cfg_max = cfg.max;
@@ -326,10 +340,21 @@ fn main() {
     }
     // Robberies: the stores, the police car and players' money, kept in a file beside where the server runs.
     let heist_file = std::path::PathBuf::from(&opts.heist);
-    if let Ok(text) = std::fs::read_to_string(&heist_file) {
-        core.heist.load_text(&text);
-        log(&format!("heist: {} store(s) from {}", core.heist.stores.len(), heist_file.display()));
+    match std::fs::read_to_string(&heist_file) {
+        Ok(text) => {
+            core.heist.load_text(&text);
+            log(&format!("heist: {} store(s) from {}", core.heist.stores.len(), heist_file.display()));
+        }
+        Err(e) if db.is_some() && e.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("cannot import {}: {e}", heist_file.display());
+            std::process::exit(1);
+        }
+        Err(_) => {}
     }
+    let mut economy = match db {
+        Some(worker) => vimp_server::economy::Economy::start(worker, &mut core).expect("economy startup"),
+        None => Default::default(),
+    };
     let max = cfg_max;
     let mut public: Vec<(String, String)> = Vec::new();
     let mut rt = load_resources(&opts, &mut core, &mut public);
@@ -357,7 +382,7 @@ fn main() {
     let mut next_http = Instant::now();
     let (mut pkts_in, mut pkts_out, mut bytes_out) = (0u64, 0u64, 0u64);
     let mut buf = [0u8; 1500];
-    loop {
+    while !STOP.load(Ordering::Relaxed) {
         match sock.recv_from(&mut buf) {
             Ok((n, from)) => {
                 pkts_in += 1;
@@ -403,10 +428,12 @@ fn main() {
                 for id in core.player_ids() {
                     r.set_player_pos(id, core.player_pos(id));
                 }
+                r.set_buckets(core.routing_view());
                 r.tick();
                 handle_out(r, &mut core);
             }
             core.step(ms());
+            economy.tick(&mut core, rt.as_ref());
             if std::mem::take(&mut core.heist.dirty) {
                 // Beside it first, then over it: a server stopped in the middle keeps the old one.
                 let tmp = heist_file.with_extension("tmp");
@@ -449,4 +476,5 @@ fn main() {
             next_stats = now + STATS_EVERY;
         }
     }
+    economy.shutdown();
 }

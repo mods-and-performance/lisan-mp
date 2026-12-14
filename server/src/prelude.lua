@@ -8,6 +8,24 @@ __host = nil
 local RES = host.resource_name()
 local IS_SERVER = host.is_server()
 
+if IS_SERVER then
+    function GetMoney(player, wallet, cb)
+        host.money('get', player, wallet, 0, 0, '', cb)
+    end
+    function AddMoney(player, wallet, amount, request, cb)
+        host.money('add', player, wallet, amount, 0, request, cb)
+    end
+    function RemoveMoney(player, wallet, amount, request, cb)
+        host.money('remove', player, wallet, amount, 0, request, cb)
+    end
+    function TransferMoney(player, recipient, wallet, amount, request, cb)
+        host.money('transfer', player, wallet, amount, recipient, request, cb)
+    end
+    function LaunderMoney(player, amount, basisPoints, request, cb)
+        host.money('launder', player, 'dirty', amount, basisPoints, request, cb)
+    end
+end
+
 -- ---- vectors ---------------------------------------------------------------------------------
 local vec_mt = {}
 local names = { x = 1, y = 2, z = 3, w = 4 }
@@ -421,6 +439,14 @@ if IS_SERVER then
 		host.voice_mute(id, m and true or false)
 	end
 	function MumbleIsPlayerMuted(id) return muted[tonumber(id) or 0] == true end
+	-- Routing buckets: separate worlds. Who is in one sees, hears and meets only what is in the same one; 0 is
+	-- everyone's to start with. A player's entities go with them; a player's ped is the player.
+	function SetPlayerRoutingBucket(id, bucket) host.set_bucket(math.tointeger(tonumber(id) or 0) or 0, math.tointeger(tonumber(bucket) or 0) or 0, true) end
+	function GetPlayerRoutingBucket(id) return host.get_bucket(math.tointeger(tonumber(id) or 0) or 0) end
+	function SetEntityRoutingBucket(ent, bucket) host.set_bucket(math.tointeger(tonumber(ent) or 0) or 0, math.tointeger(tonumber(bucket) or 0) or 0, false) end
+	function GetEntityRoutingBucket(ent) return host.get_bucket(math.tointeger(tonumber(ent) or 0) or 0) end
+	function SetRoutingBucketPopulationEnabled(bucket, enabled) host.bucket_population(math.tointeger(tonumber(bucket) or 0) or 0, enabled and true or false) end
+	function SetRoutingBucketEntityLockdownMode(bucket, mode) host.bucket_lockdown(math.tointeger(tonumber(bucket) or 0) or 0, tostring(mode or 'inactive')) end
 end
 
 -- ---- players, voice, keys, NUI (client) ----------------------------------------------------------

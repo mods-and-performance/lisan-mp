@@ -199,7 +199,7 @@ struct CopyView {
     virtual bool damagedByMe() = 0;           // the game's damage record names our ped
     virtual bool damagedByMyCar() = 0;        // ... or the car we sit in
     virtual void clearDamage() = 0;
-    virtual void setHealth(int h) = 0;        // may be refused (no health part): read it back
+    virtual bool setHealth(int h) = 0;        // false: refused, not tried (no health part); else read it back
     virtual bool pos(float out[3]) = 0;
     virtual ~CopyView() = default;
 };
@@ -233,6 +233,9 @@ struct Outcome {
     bool recorded = false;   // the game's damage record named us for some of it
     bool melee = false;      // a blow of ours in a melee fight did some of it (sent as fists when no weapon is in hand)
     bool unheld = false;     // its player's health was set on it and did not hold
+    bool noPart = false;     // a set was refused (the copy has no health part): not tried, so not "did not hold"
+    int want = 0, back = 0;  // the mirror's last set this frame: the health it set (its player's, or the floor) and
+                             // what the copy has after it
     bool killed = false;     // its player is dead: health 0 was set on it this frame
     bool respawn = false;    // dead here kRespawnMs while its player lives: make it again
     // A drop the rule from before (damage_by_me=0) would have called ours, left out this frame by damage_by_me:
@@ -297,7 +300,7 @@ struct HealthTrack {
             g.clearDamage();
             // Put back while it lives here and there: its player's health comes in the stream.
             if (!ownerDead && !g.dead()) {
-                g.setHealth(expected);
+                if (!g.setHealth(expected)) out.noPart = true;
                 // As it is now: a set the game refused leaves the drop, which is not counted again next frame.
                 haveHere = g.health(here);
             }
@@ -320,10 +323,15 @@ struct HealthTrack {
             haveApplied = true;
             applied = want;
             retryAt = now + kMirrorRetryMs;
-            g.setHealth(want);
+            // A refused set (no health part, 2026-12-14: a remade copy at 150 while its player had 1, floor 100) is
+            // not "did not hold": nothing was set. It is tried again with the others.
+            bool set = g.setHealth(want);
             int back = 0;
             haveHere = g.health(back);
-            out.unheld = haveHere && std::abs(back - want) > 1;
+            out.want = want;
+            out.back = back;
+            out.noPart = out.noPart || !set;
+            out.unheld = set && haveHere && std::abs(back - want) > 1;
             // Never above what was set: a set that lands late must not make its player's own loss read as ours.
             here = std::min(back, want);
         }
@@ -337,7 +345,7 @@ struct HealthTrack {
             dying = false;
             ownerWasDead = true;
             if (!deadHere) {
-                g.setHealth(0);
+                if (!g.setHealth(0)) out.noPart = true;
                 out.killed = true;
                 int back = 0;
                 haveExpected = g.health(back);

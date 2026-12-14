@@ -14,6 +14,7 @@ use mlua::{Function, Lua, MultiValue, Value};
 
 use crate::ace::{self, Acl};
 use crate::luaval;
+use crate::routing::{Lockdown, Routing};
 use crate::resources::{Manifest, Resource, Val};
 
 const PRELUDE: &str = include_str!("prelude.lua");
@@ -35,6 +36,8 @@ pub enum Out {
     Drop { id: u16, reason: String },
     /// MumbleSetPlayerMuted: the player's voice reaches no one (or does again).
     VoiceMuted { id: u16, muted: bool },
+    /// Routing buckets: SetPlayerRoutingBucket and the rest (`Core::routing`).
+    Routing(Routing),
 }
 
 #[derive(Default, Clone)]
@@ -79,9 +82,12 @@ struct Host {
     commands: HashMap<String, (String, bool)>,
     out: Vec<Out>,
     acl: Acl,
+    money: Vec<crate::economy::Call>,
     /// CancelEvent: one flag per event being dispatched, and the flag of the last one that ended.
     cancel: Vec<bool>,
     was_canceled: bool,
+    /// The routing bucket of every player and entity that is not in 0 (`Runtime::set_buckets`, and what scripts set).
+    buckets: HashMap<u16, u32>,
 }
 
 pub struct Runtime {
@@ -203,6 +209,17 @@ impl Runtime {
         let res = res.to_string();
 
         let r = res.clone();
+        let money_host = host.clone();
+        let resource = res.clone();
+        t.set("money", lua.create_function(move |_, (verb, id, wallet, amount, arg, request, cb):
+            (String, u16, String, i64, i64, String, Function)| {
+            let mut h = money_host.lock().unwrap();
+            let account = |id| h.players.get(&id).map(|p| p.license.clone().unwrap_or_else(|| format!("name:{}", p.name)));
+            let call = crate::economy::Call::new(&resource, &verb, account(id), &wallet, amount, arg,
+                u16::try_from(arg).ok().and_then(account), request, cb);
+            h.money.push(call);
+            Ok(())
+        })?)?;
         t.set("resource_name", lua.create_function(move |_, ()| Ok(r.clone()))?)?;
         t.set("is_server", lua.create_function(|_, ()| Ok(true))?)?;
         t.set("now", lua.create_function(move |_, ()| Ok(start.elapsed().as_millis() as i64))?)?;
@@ -440,6 +457,54 @@ impl Runtime {
         )?;
         let v = vms.clone();
         t.set("resources", lua.create_function(move |_, ()| Ok(v.lock().unwrap().iter().map(|x| x.name.clone()).collect::<Vec<_>>()))?)?;
+        let h = host.clone();
+        t.set(
+            "set_bucket",
+            lua.create_function(move |_, (net, bucket, player): (i64, i64, bool)| {
+                let (Ok(net), Ok(bucket)) = (u16::try_from(net), u32::try_from(bucket)) else { return Ok(()) };
+                let mut h = h.lock().unwrap();
+                if player && !h.players.contains_key(&net) {
+                    return Ok(());
+                }
+                if bucket == 0 {
+                    h.buckets.remove(&net);
+                } else {
+                    h.buckets.insert(net, bucket);
+                }
+                h.out.push(Out::Routing(if player { Routing::Player { id: net, bucket } } else { Routing::Entity { net, bucket } }));
+                Ok(())
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
+            "get_bucket",
+            lua.create_function(move |_, net: i64| {
+                Ok(u16::try_from(net).ok().and_then(|n| h.lock().unwrap().buckets.get(&n).copied()).unwrap_or(0))
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
+            "bucket_population",
+            lua.create_function(move |_, (bucket, enabled): (i64, bool)| {
+                if let Ok(bucket) = u32::try_from(bucket) {
+                    h.lock().unwrap().out.push(Out::Routing(Routing::Population { bucket, enabled }));
+                }
+                Ok(())
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
+            "bucket_lockdown",
+            lua.create_function(move |_, (bucket, mode): (i64, String)| {
+                let Some(mode) = Lockdown::parse(&mode) else {
+                    return Err(lerr(format!("entity lockdown mode {mode}: inactive, relaxed or strict")));
+                };
+                if let Ok(bucket) = u32::try_from(bucket) {
+                    h.lock().unwrap().out.push(Out::Routing(Routing::Lockdown { bucket, mode }));
+                }
+                Ok(())
+            })?,
+        )?;
         t.set("joaat", lua.create_function(|_, s: String| Ok(joaat(&s) as i32 as i64))?)?;
         t.set("my_server_id", lua.create_function(|_, ()| Ok(0))?)?;
         Ok(t)
@@ -576,7 +641,14 @@ impl Runtime {
         Self::dispatch(&self.host, &self.vms, "playerDropped", &luaval_args(reason), Some(id), false, None);
         let mut h = self.host.lock().unwrap();
         h.players.remove(&id);
+        h.buckets.remove(&id);
         h.states.remove(&format!("player:{id}"));
+    }
+
+    /// The routing bucket of every player and entity not in 0 (`Core::routing_view`), for GetPlayerRoutingBucket and
+    /// GetEntityRoutingBucket.
+    pub fn set_buckets(&mut self, view: Vec<(u16, u32)>) {
+        self.host.lock().unwrap().buckets = view.into_iter().collect();
     }
 
     pub fn set_player_pos(&mut self, id: u16, pos: Option<[f32; 3]>) {
@@ -625,6 +697,15 @@ impl Runtime {
     /// Wakes the threads that are due, in every resource.
     pub fn tick(&mut self) {
         Self::broadcast(&self.host, &self.vms, "__vimp_tick", |_| Ok(MultiValue::new()));
+    }
+
+    pub(crate) fn take_money(&self) -> Vec<crate::economy::Call> {
+        std::mem::take(&mut self.host.lock().unwrap().money)
+    }
+
+    pub(crate) fn allowed(&self, id: u16, object: &str) -> bool {
+        let h = self.host.lock().unwrap();
+        h.acl.check_any(&Self::principals(&h, id), object)
     }
 
     pub fn take_out(&mut self) -> Vec<Out> {
@@ -704,6 +785,50 @@ mod tests {
         let d = std::env::temp_dir().join(format!("vimp-script-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn money_callbacks_use_persistent_identity_and_fifo_retries() {
+        let root = tmp("money");
+        let script = res(&root, "wallet", &[
+            ("fxmanifest.lua", "server_script 'server.lua'"),
+            ("server.lua", r#"
+                local function done(n, err, retry)
+                    print(tostring(n) .. '/' .. tostring(err) .. '/' .. tostring(retry))
+                end
+                AddMoney(1,'cash',10,'bonus',done)
+                AddMoney(1,'cash',10,'bonus',done)
+                TransferMoney(1,2,'cash',5,'gift',done)
+                RemoveMoney(2,'cash',1,'fee',done)
+                GetMoney(2,'cash',done)
+                AddMoney(1,'dirty',100,'loot',done)
+                LaunderMoney(1,100,8000,'clean',done)
+            "#),
+        ]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.player_joined(1,"A","",Some("abc"));
+        rt.player_joined(2,"B","",None);
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("cash 7 abc\n");
+        let mut service = crate::economy::Economy::start(crate::db::Db::open(":memory:".into(),16).unwrap(), &mut core).unwrap();
+        rt.start(&script).unwrap();
+        assert!(prints(&mut rt).is_empty());
+        rt.player_dropped(1,"gone");
+        let mut output = Vec::new();
+        let start = Instant::now();
+        while output.len() < 7 && start.elapsed().as_secs() < 3 {
+            service.tick(&mut core,Some(&rt));
+            output.extend(prints(&mut rt));
+            std::thread::yield_now();
+        }
+        assert_eq!(output, ["17/nil/false","17/nil/true","12/nil/false","4/nil/false","4/nil/false","100/nil/false","0/nil/false"]
+            .map(|s|format!("[wallet] {s}")));
+        assert_eq!(core.heist.cash_of("abc"),92);
+        assert_eq!(core.heist.cash_of("name:B"),4);
+        assert!(core.heist.to_text().contains("cash 7 abc"));
+        assert!(!core.heist.to_text().contains("cash 92 abc"));
+        service.shutdown();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -827,6 +952,53 @@ mod tests {
         assert!(rt.weapon_damage(3, 9, 180, 0x1234_5678_9abc_def0), "180 damage: cancelled");
         let p = prints(&mut rt);
         assert!(p.iter().any(|s| s.contains(&format!("[guard] wde 3 3 9 9 {} 40", 0x9abc_def0u32))), "{p:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn routing_bucket_natives() {
+        let root = tmp("buckets");
+        let a = res(
+            &root,
+            "worlds",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts { 'server.lua' }\n"),
+                (
+                    "server.lua",
+                    r#"
+                    RegisterCommand('world', function(src, args)
+                        SetPlayerRoutingBucket(args[1], tonumber(args[2]))
+                        SetEntityRoutingBucket(40, 3)
+                        SetRoutingBucketPopulationEnabled(3, false)
+                        SetRoutingBucketEntityLockdownMode(3, 'strict')
+                        print('now', GetPlayerRoutingBucket(args[1]), GetEntityRoutingBucket(40), GetPlayerRoutingBucket(8), GetEntityRoutingBucket(41))
+                    end, false)
+                    RegisterCommand('bad', function() SetRoutingBucketEntityLockdownMode(3, 'loose') end, false)
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&a).unwrap();
+        rt.player_joined(7, "Ana", "", None);
+        rt.take_out();
+        rt.command("world 7 2", 0);
+        let out = rt.take_out();
+        assert!(out.contains(&Out::Routing(Routing::Player { id: 7, bucket: 2 })), "{out:?}");
+        assert!(out.contains(&Out::Routing(Routing::Entity { net: 40, bucket: 3 })));
+        assert!(out.contains(&Out::Routing(Routing::Population { bucket: 3, enabled: false })));
+        assert!(out.contains(&Out::Routing(Routing::Lockdown { bucket: 3, mode: Lockdown::Strict })));
+        assert!(out.iter().any(|o| matches!(o, Out::Print(s) if s == "[worlds] now 2 3 0 0")), "{out:?}");
+        // The server's view wins on its tick (an entity made since, in its owner's bucket).
+        rt.set_buckets(vec![(7, 2), (41, 2)]);
+        rt.command("world 8 1", 0); // no such player: nothing
+        let out = rt.take_out();
+        assert!(!out.iter().any(|o| matches!(o, Out::Routing(Routing::Player { .. }))));
+        assert!(out.iter().any(|o| matches!(o, Out::Print(s) if s == "[worlds] now 0 3 0 2")), "{out:?}");
+        rt.command("bad", 0);
+        assert!(prints(&mut rt).iter().any(|s| s.contains("inactive, relaxed or strict")));
+        rt.player_dropped(7, "left");
+        rt.command("world 9 0", 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
