@@ -161,6 +161,10 @@ target_compile_options(music_record PRIVATE /W4 /EHsc /utf-8)
 add_executable(shared_stars_test shared_stars_test.cpp)
 target_compile_options(shared_stars_test PRIVATE /W4 /EHsc /utf-8)
 
+# probes_test: developer pillar probes gating, order, stop cleanup and timeouts (probes.h), no game.
+add_executable(probes_test probes_test.cpp)
+target_compile_options(probes_test PRIVATE /W4 /EHsc /utf-8)
+
 # phone_rules_test: which program's sound is taken, whose mute is undone (phone_rules.h), no phone and no game.
 add_executable(phone_rules_test phone_rules_test.cpp)
 target_compile_options(phone_rules_test PRIVATE /W4 /EHsc /utf-8)

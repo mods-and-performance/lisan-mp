@@ -68,6 +68,8 @@ struct Settings {
     float teleportM = 8.0f;
     bool sendRealModel = true;               // model=auto (default): the others are asked for our own ped's model
     bool probe = false;                      // probe=1: natives probe in the log (tests)
+    bool pillarProbes = false;               // pillar_probes=1 (dev): on-demand native probes (F12 on foot)
+    bool pillarProbesModel = false;          // pillar_probes_model=1 (dev): also run SET_PLAYER_MODEL probe
     float autotestAt[4] = {-2283.9f, -5936.5f, 2.9f, 0.0f};  // autotest_at=x,y,z,heading: the route starts here (open ground; "here": where we are)
     bool autotestTeleport = true;
     int jumpRun = 14;                        // jump_run=14: a sender that jumps running gets the game's own jump (TASK_JUMP, its run kept); 0 off
@@ -317,6 +319,8 @@ void loadSettings() {
     std::string fallback = iniString("fallback_model", "");
     if (!fallback.empty()) g_cfg.model = std::strtoull(fallback.c_str(), nullptr, 16);
     g_cfg.probe = iniString("probe", "0") == "1";
+    g_cfg.pillarProbes = iniString("pillar_probes", "0") == "1";
+    g_cfg.pillarProbesModel = iniString("pillar_probes_model", "0") == "1";
     g_cfg.mirror = iniString("mirror", "0") == "1";
     g_cfg.mirrorDelayMs = std::atoi(iniString("mirror_delay_ms", "1500").c_str());
     std::sscanf(iniString("mirror_offset", "2,0").c_str(), "%f,%f", &g_cfg.mirrorOffset[0], &g_cfg.mirrorOffset[1]);
@@ -450,6 +454,8 @@ void loadSettings() {
         auto drop = [&](bool& on, const char* what) { if (on) { off += std::string(" ") + what; on = false; } };
         drop(g_cfg.mirror, "mirror=1");
         drop(g_cfg.probe, "probe=1");
+        drop(g_cfg.pillarProbes, "pillar_probes=1");
+        drop(g_cfg.pillarProbesModel, "pillar_probes_model=1");
         drop(g_cfg.record, "record=1");
         drop(g_cfg.autotest, "autotest=1");
         drop(g_cfg.observe, "observe=1");
@@ -5661,6 +5667,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "music.h"
 #include "population.h"
 #include "combatsync.h"
+#include "probes.h"
 
 void tickBody();
 // A pass of ours over 500 ms: the game stood still for it (a copy being made waits up to 300 ticks).
@@ -6564,6 +6571,7 @@ void tickBody() {
     voiceui::draw(now);
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
     settings::frame(now);
+    if (g_cfg.dev && g_cfg.pillarProbes) probes::step(me, now);
 }
 
 void scriptMain() {

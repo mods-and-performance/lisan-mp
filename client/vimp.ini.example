@@ -114,6 +114,11 @@ dev=0
 ; without speaking).
 ; probe=1: log for 20 s what the state natives answer (walk, run, jump, duck, get in a car then).
 ;probe=1
+; pillar_probes=1: on-demand native probes (witnesses, hands up, car doors 0-7, scenario, prop attach).
+; Press F12 on foot with no other players connected to start, and F12 again to stop and restore.
+;pillar_probes=1
+; pillar_probes_model=1: also run the SET_PLAYER_MODEL swap/restore probe last (default 0).
+;pillar_probes_model=0
 ; mirror=1: a copy of you, mirror_delay_ms behind and mirror_offset (x,y m) aside, driven as a remote player is;
 ; every 10 s vimp.log says how far off it is. Works with no server and one game.
 ;mirror=1
