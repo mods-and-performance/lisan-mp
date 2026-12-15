@@ -28,6 +28,27 @@ Config.Jobs = {
             [2] = { label = 'Master', salary = 700 },
         },
     },
+    delivery = {
+        label = 'Delivery',
+        grades = {
+            [0] = { label = 'Courier', salary = 325 },
+            [1] = { label = 'Trucker', salary = 500 },
+        },
+    },
+    tow = {
+        label = 'Towing',
+        grades = {
+            [0] = { label = 'Operator', salary = 350 },
+            [1] = { label = 'Supervisor', salary = 525 },
+        },
+    },
+    ems = {
+        label = 'EMS',
+        grades = {
+            [0] = { label = 'EMT', salary = 450 },
+            [1] = { label = 'Paramedic', salary = 625 },
+        },
+    },
     taxi = {
         label = 'Taxi',
         grades = {

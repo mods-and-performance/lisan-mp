@@ -478,6 +478,7 @@ pub fn builtin_resource(name: &str) -> Option<PathBuf> {
         "lisan-build" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-build"),
         "lisan-inventory" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-inventory"),
         "lisan-phone" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-phone"),
+        "lisan-workjobs" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-workjobs"),
         "lisan-jobs" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-jobs"),
         "lisan-mdt" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-mdt"),
         "lisan-furniture" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-furniture"),

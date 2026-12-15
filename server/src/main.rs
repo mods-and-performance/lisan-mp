@@ -473,6 +473,7 @@ fn main() {
                 }
                 r.set_buckets(core.routing_view());
                 r.set_outfits(&core);
+                r.set_player_status(&core);
                 r.tick();
                 handle_out(r, &mut core);
             }
