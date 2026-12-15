@@ -181,6 +181,9 @@ fn scan(file: &Path, v: &V, path: &[String], tasks: &mut Vec<Task>) {
                     | "entry"
                     | "exit"
                     | "delivery"
+                    | "seaDelivery"
+                    | "airDelivery"
+                    | "tenderSpawn"
                     | "testDrive"
                     | "showroom"
                     | "coords"
@@ -232,7 +235,7 @@ impl Task {
         let mut chars: Vec<char> = raw.chars().collect();
         let mut edits = vec![];
         let xyz = format!("[{x}, {y}, {z}]");
-        let angle = if file.ends_with("garages.json") {
+        let angle = if file.ends_with("garages.json") || file.ends_with("properties.json") {
             h.to_degrees()
         } else {
             h
