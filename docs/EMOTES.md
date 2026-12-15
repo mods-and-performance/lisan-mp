@@ -31,7 +31,7 @@ ViceHook's natives-1794606036.json marks TASK_HANDS_UP, TASK_COWER, TASK_DUCK, T
 
 Each emote's first way is what play uses. With `dev=1`, the client logs `emote check:` lines 1.2 s and 3.2 s after an emote starts, showing whether its task is running.
 
-1. Set `dev=1` on both clients. Stand still together on foot, near ambient peds if possible. Start an emote and allow about 55 seconds for logging. Note what each way looks like on both screens, especially point (arm toward the other player) and cower/duck.
+1. Set `dev=1` on both clients. Stand still together on foot, near ambient peds if possible. Start each emote and hold it a few seconds. Note what each way looks like on both screens, especially point (arm toward the other player) and cower/duck.
 2. Compare that with the log lines. If a way that is not first works better, move it to the front of `ways` in client/emotes.h. Copies always play the first way.
 3. Test menu focus, arrow and controller navigation, Enter, Escape, switching actions, walking with keyboard and stick, and `/e c`. Confirm both players resume normal movement.
 4. Join late during an action, change buckets and disconnect. Verify the copy shows the action only while visible in the same bucket and clears on departure.
