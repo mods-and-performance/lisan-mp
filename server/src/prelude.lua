@@ -586,6 +586,8 @@ end
 if not IS_SERVER then
 	function __vimp_prompt_add(spec) return host.prompt_add(spec) end
 	function __vimp_prompt_remove(id) return host.prompt_remove(id) end
+	-- FiveM's DeleteVehicle takes a pointer; here the handle (entities are 16-byte references in this game).
+	function DeleteVehicle(car) return host.delete_vehicle(math.tointeger(tonumber(car) or 0) or 0) end
 	local REMOTE = 1000
 	local function nat(n) return host.native(n) end
 	local function me() return host.my_server_id() end

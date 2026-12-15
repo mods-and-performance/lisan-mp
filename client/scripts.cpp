@@ -1017,6 +1017,12 @@ int h_cancel_event(lua_State*) {
     return 0;
 }
 int h_was_canceled(lua_State* L) { lua_pushboolean(L, g_wasCanceled); return 1; }
+
+int h_delete_vehicle(lua_State* L) {
+    Entity e = entityOf(luaL_checkinteger(L, 1));
+    lua_pushboolean(L, g_env.deleteVehicle && e.valid() && g_env.deleteVehicle(e));
+    return 1;
+}
 int h_now(lua_State* L) { lua_pushinteger(L, static_cast<lua_Integer>(GetTickCount64() - g_start)); return 1; }
 int h_print(lua_State* L) { logLine("[" + vmOf(L)->name + "] " + luaL_checkstring(L, 1)); return 0; }
 int h_error(lua_State* L) { reportError(vmOf(L)->name, luaL_checkstring(L, 1)); return 0; }
@@ -1491,7 +1497,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking},
         {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
-        {"cancel_event", h_cancel_event}, {"was_canceled", h_was_canceled},
+        {"cancel_event", h_cancel_event}, {"was_canceled", h_was_canceled}, {"delete_vehicle", h_delete_vehicle},
         {"nui_live", h_nui_live}, {"nui_send", h_nui_send}, {"nui_focus", h_nui_focus}, {"nui_keep_input", h_nui_keep_input},
         {"nui_focused", h_nui_focused}, {"nui_keeping_input", h_nui_keeping_input}, {"nui_reply", h_nui_reply},
         {"prompt_add", h_prompt_add}, {"prompt_remove", h_prompt_remove},

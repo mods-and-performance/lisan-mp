@@ -55,6 +55,8 @@ function bindFocusListForView(name) {
   } else if (name === 'homes') {
     const panel = document.getElementById('home-panel');
     focusList = document.getElementById(panel.classList.contains('hidden') ? 'homes-list' : 'home-actions');
+  } else if (name === 'garage' && typeof garageFocusList === 'function') {
+    focusList = garageFocusList();
   } else {
     focusList = null;
   }
@@ -983,6 +985,7 @@ document.querySelectorAll('.app').forEach(btn => {
     if (app === 'homes') loadHomes();
     if (app === 'business') loadBusinesses();
     if (app === 'services') services();
+    if (app === 'garage' && typeof loadGarage === 'function') loadGarage();
   });
 });
 
@@ -1089,7 +1092,7 @@ window.addEventListener('message', e => {
     if (n.kind === 'business') {
       showToast(`${n.title}: ${n.body || ''}`);
     }
-    if (n.kind === 'property') {
+    if (n.kind === 'property' || n.kind === 'garage') {
       showToast(`${n.title}: ${n.body || ''}`);
     }
   }
@@ -1121,6 +1124,7 @@ document.addEventListener('keydown', e => {
       closeBizPanel();
       return;
     }
+    if (typeof garageBack === 'function' && garageBack()) return;
     const picker = document.getElementById('picker-panel');
     if (picker && !picker.classList.contains('hidden')) {
       picker.classList.add('hidden');

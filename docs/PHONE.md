@@ -40,6 +40,14 @@ Tap **New** to pick someone from the **Online** list (includes bots with no lice
 
 Saved per account in `phone_contacts`. Adding a contact resolves an online player by ID or name and stores their economy account key plus your label. **Online** lists everyone else connected; **Add** prefills the form or you can type an ID / unique partial name (same rule as bank transfers).
 
+### Garage
+
+Needs `lisan-garages` started. **Cars** lists your vehicles and where each one is (out, in a garage and bay, storage,
+impounded with its fee, destroyed); pick one to deliver it to your nearest garage, insure it or end its insurance, pay an
+impound fee or claim a destroyed car on its insurance (press twice to confirm). **Garages** shows the bays used and buys
+more; **Lots** lists stolen cars you parked. Arrow keys, Enter and Esc as in Homes. The phone forwards `garage.*` calls to
+`exports['lisan-garages']:PhoneCall` ([GARAGES.md](GARAGES.md)).
+
 ### Homes
 
 Needs `lisan-property` started (otherwise the app says homes are not available). **Market** lists every place with its price or owner; **Mine** lists what you own, rent or hold a key to. Pick one for its details and actions: buy, rent or mortgage (press twice to confirm), lock or unlock, open house, crew access, give or take keys (picked from the online list), sell back or end a tenancy, ring a doorbell. Arrow keys and Enter work on both lists; Esc goes back. The phone forwards `homes.*` calls to `exports['lisan-property']:PhoneCall`, which checks everything on the server ([PROPERTY.md](PROPERTY.md)).
