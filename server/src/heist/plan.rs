@@ -17,6 +17,8 @@ pub enum Kind {
     PrepCar { model: Option<u64> },
     /// Someone of the crew has this item in their inventory (`player:<account>`), at the stage's place if it has one.
     PrepItem { item: String },
+    /// Minigame-free timer stage: at least one alive crew member holds position at `at` for `hold_ms`.
+    Hack { hold_ms: u64 },
     /// The robbery, at the stage's place: done once the crew is out of it with something.
     Hit,
     /// Everyone of the crew at the drop-off, no stars and no police player near, for this long.
@@ -30,6 +32,7 @@ impl Kind {
         match self {
             Kind::PrepCar { .. } => "prep_car",
             Kind::PrepItem { .. } => "prep_item",
+            Kind::Hack { .. } => "hack",
             Kind::Hit => "hit",
             Kind::Getaway { .. } => "getaway",
             Kind::Payout { .. } => "payout",
@@ -57,6 +60,7 @@ impl Stage {
             Kind::PrepCar { model: Some(m) } => format!("Get the car (0x{m:08X}){}", if self.at.is_some() { " and bring it here" } else { "" }),
             Kind::PrepCar { model: None } => "Get a car and bring it here".into(),
             Kind::PrepItem { item } => format!("Get the {item}{}", if self.at.is_some() { " and bring it here" } else { "" }),
+            Kind::Hack { hold_ms } => format!("Hack the security panel ({})", secs(*hold_ms)),
             Kind::Hit => "The hit: rob the place".into(),
             Kind::Getaway { .. } => "Get to the drop-off with no police near".into(),
             Kind::Payout { .. } => "The payout".into(),
@@ -86,7 +90,7 @@ impl Plan {
     /// Prep stages, then one hit, one getaway, and at most one payout, last.
     fn check(&self) -> Result<(), String> {
         let order: Vec<u8> = self.stages.iter().map(|s| match s.kind {
-            Kind::PrepCar { .. } | Kind::PrepItem { .. } => 0,
+            Kind::PrepCar { .. } | Kind::PrepItem { .. } | Kind::Hack { .. } => 0,
             Kind::Hit => 1,
             Kind::Getaway { .. } => 2,
             Kind::Payout { .. } => 3,
@@ -184,12 +188,18 @@ impl Stage {
                 Kind::PrepCar { model }
             }
             "prep_item" => Kind::PrepItem { item: kv.get("item").ok_or("prep_item needs item=")?.to_string() },
+            "hack" => Kind::Hack { hold_ms: (num("hold", 20.0)? * 1000.0) as u64 },
             "hit" => Kind::Hit,
             "getaway" => Kind::Getaway { hold_ms: (num("hold", 10.0)? * 1000.0) as u64 },
             "payout" => Kind::Payout { bonus: num("bonus", 0.0)? as u32 },
             k => return Err(format!("no stage kind {k:?}")),
         };
-        let radius = num("radius", if kind == Kind::Hit { STORE_RADIUS } else { 10.0 })?;
+        let default_radius = match kind {
+            Kind::Hit => STORE_RADIUS,
+            Kind::Hack { .. } => 4.0,
+            _ => 10.0,
+        };
+        let radius = num("radius", default_radius)?;
         Ok(Stage { kind, at, radius, time_ms })
     }
 }
@@ -210,6 +220,9 @@ pub(super) struct Run {
     /// Accounts of the crew the inventory last said have the item of the stage, and when it was last asked.
     pub holders: BTreeSet<String>,
     pub asked_at: Option<u64>,
+    /// Accumulated hold time during a `Kind::Hack` stage, and the previous step timestamp.
+    pub hack_ms: u64,
+    pub hack_at: Option<u64>,
 }
 
 // ---- msgpack, for the server events ----------------------------------------------------------------------------------
@@ -319,8 +332,8 @@ impl Heist {
             ("crew", Mp::S(run.crew_name.clone())),
             ("crewId", Mp::Int(run.crew.into())),
             ("bucket", Mp::Int(run.bucket.into())),
-            // The police know of it from the hit on: a dispatch shows these.
-            ("police", Mp::B(matches!(s.kind, Kind::Hit | Kind::Getaway { .. }))),
+            // The police know of it from the hack/hit on: a dispatch shows these.
+            ("police", Mp::B(matches!(s.kind, Kind::Hack { .. } | Kind::Hit | Kind::Getaway { .. }))),
             ("members", Mp::A(self.run_members(r, who).iter().map(|w| Mp::Int(w.id.into())).collect())),
         ];
         match s.at {
@@ -342,6 +355,8 @@ impl Heist {
         self.runs[r].stage_at = now;
         self.runs[r].holders.clear();
         self.runs[r].asked_at = None;
+        self.runs[r].hack_ms = 0;
+        self.runs[r].hack_at = None;
         self.stage_started(r, who);
     }
 
@@ -432,6 +447,8 @@ impl Heist {
             paid: None,
             holders: BTreeSet::new(),
             asked_at: None,
+            hack_ms: 0,
+            hack_at: None,
         });
         let name = self.plans[p].name.clone();
         self.log.push(format!("heist: {} (id {}) starts plan {name} for {crew_name}", w.name, w.id));
@@ -566,6 +583,22 @@ impl Heist {
                             Then::Wait
                         }
                     }
+                    Kind::Hack { hold_ms } => {
+                        let holding = members.iter().any(|w| !w.dead && w.pose.is_some_and(|p| stage.near(p.pos)));
+                        let dt = run.hack_at.map_or(0, |t| now.saturating_sub(t));
+                        self.runs[r].hack_at = Some(now);
+                        if holding {
+                            self.runs[r].hack_ms = self.runs[r].hack_ms.saturating_add(dt);
+                            if self.runs[r].hack_ms >= *hold_ms {
+                                Then::Next
+                            } else {
+                                Then::Wait
+                            }
+                        } else {
+                            self.runs[r].hack_ms = 0;
+                            Then::Wait
+                        }
+                    }
                     Kind::Hit => match job {
                         Some(true) => Then::Next,
                         None if run.job_seen => Then::End("failed", "the hit came to nothing".into()),
@@ -610,7 +643,7 @@ impl Heist {
         let run = &self.runs[self.run_of_crew(w.crew, w.bucket)?];
         let plan = &self.plans[run.plan];
         let s = &plan.stages[run.stage];
-        matches!(s.kind, Kind::PrepCar { .. } | Kind::PrepItem { .. } | Kind::Hit)
+        matches!(s.kind, Kind::PrepCar { .. } | Kind::PrepItem { .. } | Kind::Hack { .. } | Kind::Hit)
             .then(|| (format!("{}: {}", plan.name, s.says()), s.at))
     }
 
@@ -700,5 +733,48 @@ end
             _ => None,
         }).collect();
         assert_eq!(said, ["[mdt] Job hit 1/2 Dons 12 true 1"]);
+    }
+
+    #[test]
+    fn hack_stage_timer_resets_when_leaving_and_testdata_plans_parse() {
+        let text = include_str!("../../../testdata/heist/plans.txt");
+        let (plans, bad) = Plan::parse_all(text);
+        assert!(bad.is_empty(), "bad lines in testdata/heist/plans.txt: {bad:#?}");
+        let names: Vec<&str> = plans.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"Vice Bank"), "{names:?}");
+        assert!(names.contains(&"Jewellery Store"), "{names:?}");
+
+        let (hack_plans, hack_bad) = Plan::parse_all(
+            "plan Vault\nstage hack at=10,20,3 radius=4 hold=10 time=60\nstage hit at=10,20,3\nstage getaway at=500,0,0\nend",
+        );
+        assert!(hack_bad.is_empty(), "{hack_bad:?}");
+        let mut h = Heist { plans: hack_plans, ..Heist::default() };
+        let at = |x: f32| Who {
+            id: 1,
+            name: "Ana".into(),
+            account: "ana".into(),
+            pose: Some(vimp_proto::Pose { pos: [x, 20.0, 3.0], ..Default::default() }),
+            dead: false,
+            bucket: 0,
+            crew: Some(5),
+            car: None,
+        };
+        let near = at(11.0);
+        let far = at(50.0);
+        h.plan_start(&near, "Vault", 5, "Dons", 1, 0).unwrap();
+        h.step(0, std::slice::from_ref(&near));
+        assert_eq!(h.runs[0].stage, 0);
+        // Hold 6 s near terminal, then step away -> progress resets.
+        h.step(6_000, std::slice::from_ref(&near));
+        assert_eq!(h.runs[0].stage, 0);
+        assert_eq!(h.runs[0].hack_ms, 6_000);
+        h.step(7_000, std::slice::from_ref(&far));
+        assert_eq!(h.runs[0].hack_ms, 0);
+        // Return and hold full 10 s -> advances to Hit stage.
+        h.step(8_000, std::slice::from_ref(&near));
+        h.step(14_000, std::slice::from_ref(&near));
+        assert_eq!(h.runs[0].stage, 0);
+        h.step(18_000, std::slice::from_ref(&near));
+        assert_eq!(h.runs[0].stage, 1);
     }
 }

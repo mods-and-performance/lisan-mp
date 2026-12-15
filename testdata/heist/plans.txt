@@ -6,3 +6,24 @@ stage hit at=-461.5,1188.3,3.1 radius=40 time=600
 stage getaway at=-300,1188,3 radius=25 hold=10 time=900
 stage payout bonus=2000
 end
+
+# Phase 4 staged heist: Bank (TODO: survey bank vault keypad, interior, and getaway coords in game)
+plan Vice Bank
+crew 2
+stage prep_car model=any time=900
+stage prep_item item=drill time=600
+stage hack at=0,0,0 radius=4 hold=30 time=300
+stage hit at=0,0,0 radius=20 time=600
+stage getaway at=500,500,10 radius=25 hold=15 time=900
+stage payout bonus=25000
+end
+
+# Phase 4 staged heist: Jewellery store (TODO: survey showroom alarm panel, interior, and getaway coords in game)
+plan Jewellery Store
+crew 2
+stage prep_item item=lockpick time=600
+stage hack at=0,0,0 radius=4 hold=20 time=240
+stage hit at=0,0,0 radius=18 time=480
+stage getaway at=-400,400,10 radius=25 hold=10 time=600
+stage payout bonus=12000
+end
