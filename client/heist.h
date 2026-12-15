@@ -43,6 +43,7 @@ uint64_t g_cuffedSeen = 0;
 
 // The game's own police are after us as in the story (freeroam.h): while we rob, and until we have lost them.
 bool g_law = false;
+sharedstars::Pursuit g_pursuit;
 int g_stars = 0, g_starsSaid = 0, g_earnedSaid = 0;
 sharedstars::State g_shared;  // which of them are our own doing: kept over a rejoin, as the stars are
 
@@ -679,11 +680,14 @@ void stars(Ped me, uint64_t now) {
     static uint64_t next = 0, carAt = 0;
     if (now < next) return;
     next = now + 200;
-    g_stars = std::clamp(guardedInt([&] { return PLAYER::GET_PLAYER_WANTED_LEVEL(me); }, 0), 0, 6);
-    bool mayRob = g_view.role == ROLE_CIV && !(g_view.flags & VF_CUFFED);
-    bool law = g_view.role == ROLE_ROBBER || (mayRob && (g_inside == 1 || (g_law && g_stars > 0)));
-    if (law != g_law) logf("heist: the game's police are %s", law ? "on" : "off");
+    int level = guardedInt([&] { return PLAYER::GET_PLAYER_WANTED_LEVEL(me); }, -1);
+    if (level >= 0) g_stars = std::min(level, 6);
+    bool eligible = g_view.role != ROLE_COP && !(g_view.flags & VF_CUFFED);
+    bool law = g_pursuit.update(now, eligible, g_view.role == ROLE_ROBBER || g_inside == 1, g_stars);
+    if (law != g_law) logf("heist: the game's police are %s (role %d phase %d flags %02x inside %d wanted %d)",
+                           law ? "on" : "off", g_view.role, g_view.phase, g_view.flags, g_inside, level);
     g_law = law;
+    if (level < 0) return;  // a failed read is not a report of zero stars
     sharedstars::see(g_shared, g_stars);
     if (g_view.role != ROLE_ROBBER) g_shared.want = 0;  // out of it
     if (sharedstars::raise(g_shared, g_law, now))
@@ -727,6 +731,7 @@ void step(Ped me, uint64_t now) {
         g_view = View{};
         g_inside = -1;
         g_patrolAsk = false;
+        g_pursuit = {};
         g_law = false;
         g_starsSaid = g_earnedSaid = 0;
         g_held.clear();
