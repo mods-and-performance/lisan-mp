@@ -214,6 +214,7 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
     core.set_client_resources(client);
     let mut rt = Runtime::new(loaded.convars.clone());
     rt.attach_garage(core);
+    rt.attach_objects(core);
     rt.attach_crews(core);
     for l in cfg.ignored.iter().filter(|l| is_ace(l)) {
         rt.command(l, 0);
@@ -337,6 +338,7 @@ fn main() {
     let cfg_max = cfg.max;
     let tick_hz = cfg.tick_hz;
     let mut core = Core::new(cfg);
+    core.object_dev = opts.cfg.as_ref().and_then(|c| c.var("dev")).is_some_and(|v| v.trim() == "1");
     if let Some(settings) = &opts.cfg {
         let limits = &mut core.heist.empty_limits;
         for (key, value) in [("vimp_heist_empty_report", &mut limits.report), ("vimp_heist_empty_job", &mut limits.job)] {

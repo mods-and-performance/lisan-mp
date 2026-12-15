@@ -65,6 +65,7 @@ pub const CARRY_ON: u8 = 1;
 pub const CARRY_OFF: u8 = 0;
 /// Empty client hello or one emote byte (0 cancels, 1..=8 as in client/emotes.h names). Server prefixes player id (u16 LE).
 pub const KIND_EMOTE: u8 = 23;
+pub const KIND_OBJECT: u8 = 24;
 
 /// The PvP rule in the KIND_HELLO_COMBAT answer.
 pub const PVP_OFF: u8 = 0;

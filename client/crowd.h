@@ -838,6 +838,7 @@ void spawnerMain() {
         }
         if (g_myId < 0) continue;
         if (heist::makeStandIn(me, t0)) continue;
+        if (placed::spawnNext(t0)) continue;
         Pose p;
         uint16_t id = nextToMake(me, t0, p);
         if (!id) continue;

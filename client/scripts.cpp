@@ -1015,6 +1015,24 @@ int h_now(lua_State* L) { lua_pushinteger(L, static_cast<lua_Integer>(GetTickCou
 int h_print(lua_State* L) { logLine("[" + vmOf(L)->name + "] " + luaL_checkstring(L, 1)); return 0; }
 int h_error(lua_State* L) { reportError(vmOf(L)->name, luaL_checkstring(L, 1)); return 0; }
 
+// Keep the last event for resources that start after a prop streamed in.
+std::map<uint32_t, std::pair<std::string, std::string>> g_placed;
+int h_placed(lua_State* L) {
+    size_t n;
+    const char* s = luaL_checklstring(L, 1, &n);
+    std::string owner(s, n);
+    lua_newtable(L);
+    int index = 0;
+    for (const auto& entry : g_placed) {
+        if (entry.second.first != owner) continue;
+        const auto& args = entry.second.second;
+        Rd r{reinterpret_cast<const uint8_t*>(args.data()), args.size()};
+        unpackOne(L, r, 0);
+        lua_rawseti(L, -2, ++index);
+    }
+    return 1;
+}
+
 int h_trigger_local(lua_State* L) {
     size_t n;
     const char* p = luaL_checklstring(L, 2, &n);
@@ -1402,7 +1420,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     // __host
     const std::pair<const char*, lua_CFunction> fns[] = {
         {"resource_name", h_resource_name}, {"is_server", h_is_server}, {"now", h_now}, {"print", h_print},
-        {"error", h_error}, {"trigger_local", h_trigger_local}, {"trigger_server", h_trigger_server},
+        {"placed", h_placed}, {"error", h_error}, {"trigger_local", h_trigger_local}, {"trigger_server", h_trigger_server},
         {"call_export", h_call_export}, {"call_ref", h_call_ref}, {"register_command", h_register_command},
         {"execute", h_execute}, {"get_convar", h_get_convar}, {"set_convar", h_set_convar},
         {"state_get", h_state_get}, {"state_set", h_state_set}, {"players", h_players},
@@ -1535,6 +1553,22 @@ void init(const Env& env, const std::string& dataDir) {
     g_env = env;
     g_dataDir = dataDir;
     nui::init(env.log, dataDir);
+}
+
+void objectEvent(const char* name, uint32_t id, const Entity& e, const std::string& owner,
+                 const std::map<std::string, std::string>& state) {
+    std::string args(1, '\x94');
+    args.push_back('\xce'); be(args, id, 4);
+    args.push_back('\xce'); be(args, handleOf(e), 4);
+    args += packOneString(owner).substr(1);
+    args.push_back(static_cast<char>(0x80 | state.size()));
+    for (const auto& [key, value] : state) {
+        args += packOneString(key).substr(1);
+        args += value;
+    }
+    if (std::strcmp(name, "objects:streamOut") == 0) g_placed.erase(id);
+    else g_placed[id] = {owner, args};
+    dispatch(name, args, 0, false, nullptr);
 }
 
 void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {

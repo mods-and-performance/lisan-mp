@@ -16,6 +16,7 @@ pub mod economy;
 mod outfits;
 mod emotes;
 mod vehicles;
+mod objects;
 pub mod inventory;
 pub mod oxmysql;
 pub mod heist;
@@ -227,6 +228,8 @@ struct Entity {
 }
 
 pub struct Core {
+    objects: objects::Shared,
+    pub object_dev: bool,
     garage: vehicles::Shared,
     pub crews: crews::Shared,
     outfits: outfits::Outfits,
@@ -272,6 +275,8 @@ impl Core {
             players: BTreeMap::new(),
             by_addr: HashMap::new(),
             entities: BTreeMap::new(),
+            objects: Default::default(),
+            object_dev: false,
             garage: Default::default(),
             crews: Default::default(),
             outfits: Default::default(),
@@ -731,6 +736,7 @@ impl Core {
                         self.tell_marks(id, true);
                     }
                     blob::KIND_EMOTE => self.emote_message(id, &body),
+                    blob::KIND_OBJECT if self.object_dev => self.object_command(id, &body),
                     blob::KIND_GARAGE => self.garage_message(id, &body),
                     blob::KIND_OUTFIT => self.outfit_message(id, body),
                     blob::KIND_CHAT => self.on_chat(id, &body),
@@ -1364,6 +1370,7 @@ impl Core {
         self.leave_outfits(id);
         self.outfits.ready.remove(&id);
         self.garage_leave(id);
+        self.objects.lock().unwrap().leave(id);
         let key = self.pvp_key(id);
         // Its marker off the maps of its bucket, while it is still known which.
         if self.players.get(&id).is_some_and(|p| p.mark.is_some()) {
@@ -1389,6 +1396,7 @@ impl Core {
     pub fn step(&mut self, now: u64) {
         self.now = now;
         self.garage_step();
+        self.object_step();
         self.down_step();
         self.carry_step();
         self.tick = self.tick.wrapping_add(1);

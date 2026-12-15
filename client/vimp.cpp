@@ -926,6 +926,7 @@ void sendBlob(uint8_t kind, const std::vector<uint8_t>& body) {
     } while (off < body.size());
 }
 #include "emotes.h"
+#include "objects.h"
 namespace ui { void onChat(const std::vector<uint8_t>& body); }
 namespace heist { void onBlob(const std::vector<uint8_t>& body); }
 namespace csync {
@@ -1035,6 +1036,7 @@ void onItem(const Item& it, uint64_t now) {
             else if (it.blobKind == emotes::kind) emotes::receive(body);
             else if (it.blobKind == 21) garage::receive(body);
             else if (it.blobKind == look::kOutfit) clothes::receiveOutfit(body);
+            else if (it.blobKind == 24) placed::receive(body);
             else if (it.blobKind == 10) goTo(body);  // KIND_GOTO: the answer to our /tp
             else if (it.blobKind == 11) heist::onBlob(body);  // KIND_HEIST
             else if (csync::onBlob(it.blobKind, body, now)) {}
@@ -1203,6 +1205,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             crowd::newSession();
             crowd::askStreets();
             // A new session: the server sends the resources again once we say we run scripts.
+            placed::reset();
             scripts::reset();
             g_blob.clear();
             g_blobKind = 0;
@@ -4606,6 +4609,10 @@ void goTo(const std::vector<uint8_t>& b) {
 namespace chauffeur { void heard(std::string line); }
 // A line we typed, to the server (KIND_CHAT); it comes back to us with everyone else's copy.
 void ui::sendChat(const std::string& line) {
+    if (g_cfg.dev && (line == "/testprop" || line == "/testprop remove")) {
+        sendBlob(24, {static_cast<uint8_t>(line == "/testprop")});
+        return;
+    }
     if (carCommand(line) || rideCommand(line) || heist::command(line)) return;  // ours, not the server's
     if (entsCommand(line) || markCommand(line)) return;
     // A client script's RegisterCommand runs here first, as in FiveM; only what none has goes to the server (run 5:
@@ -6456,6 +6463,7 @@ void goOffline(Ped me) {
     clothes::newSession();
     garage::reset();
     emotes::reset();
+    placed::reset();
     g_online = false;
     csync::leaveCombat();
     g_myId = -1;
@@ -6472,6 +6480,7 @@ void goOnline() {
         ui::notice("Multiplayer", "could not find " + g_cfg.server, kit::kDanger);
         return;
     }
+    placed::reset();
     csync::leaveCombat();
     g_myId = -1;
     g_refused.clear();

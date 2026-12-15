@@ -353,6 +353,22 @@ exports = setmetatable({}, {
 				return function(first, ...)
 					local args = table.pack(...)
 					if first ~= proxy then args = table.pack(first, ...) end
+					if not IS_SERVER and res == 'objects' and fname == 'GetByOwner' then
+						local rows = host.placed(args[1])
+						for i, v in ipairs(rows) do
+							rows[i] = {id=v[1], entity=v[2], owner=v[3], state=v[4]}
+						end
+						return rows
+					end
+					if IS_SERVER and res == 'objects' then
+						if fname == 'Create' or fname == 'Move' then
+							for i = 2, 3 do
+								local v = args[i]
+								if type(v) == 'vector3' then args[i] = {v.x, v.y, v.z} end
+							end
+						end
+						return host.objects[fname](table.unpack(args, 1, args.n))
+					end
 					if IS_SERVER and res == 'vimp' then
 						if host.inventory and host.inventory[fname] then return host.inventory[fname](table.unpack(args, 1, args.n)) end
 						if host.garage and host.garage[fname] then return host.garage[fname](table.unpack(args, 1, args.n)) end

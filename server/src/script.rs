@@ -78,6 +78,7 @@ fn metadata(m: &Manifest, key: &str) -> Vec<String> {
 struct Host {
     inventory: crate::inventory::Queue,
     garage: crate::vehicles::Shared,
+    objects: crate::objects::Shared,
     crews: crate::crews::Shared,
     outfits: std::collections::BTreeMap<u16, Vec<u8>>,
     /// name -> (value, replicated)
@@ -479,6 +480,7 @@ impl Runtime {
         t.set("resources", lua.create_function(move |_, ()| Ok(v.lock().unwrap().iter().map(|x| x.name.clone()).collect::<Vec<_>>()))?)?;
         let h = host.clone();
         crate::inventory::install(lua, &t, &res, host.lock().unwrap().inventory.clone())?;
+        crate::objects::install(lua, &t, host.lock().unwrap().objects.clone())?;
         crate::vehicles::install(lua, &t, host.lock().unwrap().garage.clone())?;
         crate::crews::install(lua, &t, host.lock().unwrap().crews.clone())?;
         t.set("outfit", crate::outfits::binding(lua, {
@@ -792,6 +794,7 @@ impl Runtime {
         self.host.lock().unwrap().buckets = view.into_iter().collect();
     }
 
+    pub fn attach_objects(&self, core: &crate::Core) { self.host.lock().unwrap().objects = core.objects.clone(); }
     pub fn attach_garage(&self, core: &crate::Core) { self.host.lock().unwrap().garage = core.garage.clone(); }
 
     /// exports.vimp:GetCrew, GetCrewMembers, IsInCrew read these crews.

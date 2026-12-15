@@ -261,6 +261,9 @@ pub struct Economy {
 
 impl Economy {
     pub fn start(mut db: Db, core: &mut Core) -> Result<Self, String> {
+        if let Outcome::Outfits(rows) = db.startup(Request { id: "objects".into(), op: Op::Scan(crate::objects::STORE.into()) })? {
+            core.objects.lock().unwrap().load(rows)?;
+        }
         if let Outcome::Vehicles(cars) = db.startup(Request { id: "vehicles".into(), op: Op::Vehicles })? {
             core.garage.lock().unwrap().load(cars);
         }
@@ -301,6 +304,10 @@ impl Economy {
 
     fn receive(&mut self, core: &mut Core, reply: Reply) {
         if reply.id.starts_with("inventory:") { self.inventory.receive(core,reply); return; }
+        if reply.id.starts_with("object:") {
+            if let Err(err) = reply.result { core.log.push(format!("object save failed: {err}")); }
+            return;
+        }
         if reply.id.starts_with("vehicle:") {
             if let Err(err) = reply.result { core.log.push(format!("vehicle save failed: {err}")); }
             return;
@@ -436,6 +443,13 @@ impl Economy {
             self.rewards.push_back(req);
         }
         if let Some(db) = &mut self.db {
+            for (key, value) in core.objects.lock().unwrap().drain() {
+                self.seq += 1;
+                self.rewards.push_back(Request {
+                    id: format!("object:{}:{}", self.session, self.seq),
+                    op: Op::Put { script: crate::objects::STORE.into(), key, value },
+                });
+            }
             for car in core.garage.lock().unwrap().drain() {
                 self.seq += 1;
                 self.rewards.push_back(Request { id: format!("vehicle:{}:{}", self.session, self.seq), op: Op::SaveVehicle(car) });

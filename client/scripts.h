@@ -4,6 +4,7 @@
 //
 // Everything here runs on the game's script thread (natives need it): vimp.cpp calls in from tick().
 #pragma once
+#include <map>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -59,6 +60,8 @@ bool command(const std::string& line);
 void tick();
 // The server dropped us or we joined again: stop every resource (the server sends them again).
 void reset();
+void objectEvent(const char* name, uint32_t id, const Entity& e, const std::string& owner,
+                 const std::map<std::string, std::string>& state);
 // For the debug overlay: how many resources run, and the last error.
 size_t running();
 std::string lastError();
