@@ -936,6 +936,10 @@ namespace harvest { void reset(); }
 namespace ui { void onChat(const std::vector<uint8_t>& body); }
 namespace heist { void onBlob(const std::vector<uint8_t>& body); }
 namespace prompts { void onBlob(const std::vector<uint8_t>& body); }
+namespace interiors_rt {
+void onBlob(const std::vector<uint8_t>& body);
+void onNewSession();
+}
 namespace csync {
 void hello();
 bool onBlob(uint8_t kind, const std::vector<uint8_t>& body, uint64_t now);
@@ -1047,6 +1051,7 @@ void onItem(const Item& it, uint64_t now) {
             else if (it.blobKind == 10) goTo(body);  // KIND_GOTO: the answer to our /tp
             else if (it.blobKind == 11) heist::onBlob(body);  // KIND_HEIST
             else if (it.blobKind == 25) prompts::onBlob(body);
+            else if (it.blobKind == 27) interiors_rt::onBlob(body);
             else if (csync::onBlob(it.blobKind, body, now)) {}
             else scripts::onBlob(it.blobKind, body);
         }
@@ -1229,6 +1234,8 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             emotes::reset();
             sendBlob(emotes::kind, {});
             sendBlob(look::kOutfit, {});
+            interiors_rt::onNewSession();
+            sendBlob(interiors::KIND_PLACE, {});
             g_sentVeh = -1;
             g_sentWeapon = ~0ull;
             g_sentHealth = INT32_MIN;
@@ -4633,6 +4640,7 @@ void ui::sendChat(const std::string& line) {
         return;
     }
     if (carCommand(line) || rideCommand(line) || heist::command(line)) return;  // ours, not the server's
+    if (interiors_rt::placeCommand(line)) return;
     if (interiors_rt::command(line)) return;
     if (entsCommand(line) || markCommand(line)) return;
     if (prompts::command(line)) return;

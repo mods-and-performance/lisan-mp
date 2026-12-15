@@ -254,6 +254,7 @@ inline bool sehFreezeDoorEntity(Entity obj, bool freeze, bool setHeading, float 
 
 struct Runtime {
     bool loaded = false;
+    bool serverSynced = false;
     std::string sourcePath;
     interiors::Catalogue cat;
     interiors::Transition tr;
@@ -263,6 +264,11 @@ struct Runtime {
 
     // Deferred dev command (parsed in UI chat callback, executed on script thread inside step()).
     interiors::ParsedCmd pending;
+    // Deferred /place command (sent to server with script-thread probe readings over KIND_PLACE 27).
+    std::string pendingPlaceCmd;
+    // Deferred server-initiated enter/exit (received via KIND_PLACE 27).
+    std::string pendingEnterId;
+    bool pendingExit = false;
 } g;
 
 inline interiors::Vec3 toV3(Vector3 v) { return {v.x, v.y, v.z}; }
@@ -376,6 +382,86 @@ inline bool setDoorLocked(const std::string& key, bool locked, bool hasPos, Vect
     return applyDoorRecord(rec, true);
 }
 
+inline void onNewSession() {
+    g.serverSynced = false;
+    g.pendingEnterId.clear();
+    g.pendingExit = false;
+}
+
+inline void onBlob(const std::vector<uint8_t>& body) {
+    if (body.empty()) return;
+    std::string payload;
+    if (interiors::decodePlaceSync(body, payload)) {
+        interiors::Catalogue next;
+        std::string err;
+        if (next.loadJson(payload, &err)) {
+            g.cat = std::move(next);
+            g.loaded = true;
+            g.serverSynced = true;
+            g.sourcePath = "server (places.json)";
+            size_t enterable = 0;
+            for (const auto& e : g.cat.entries)
+                if (g.cat.resolve(e).canEnter()) ++enterable;
+            logf("places: synced %zu entries (%zu enterable) from server over KIND_PLACE (27)",
+                 g.cat.entries.size(), enterable);
+        } else {
+            logf("places: failed to parse server sync (%s); keeping %s", err.c_str(), g.sourcePath.c_str());
+        }
+        return;
+    }
+    if (interiors::decodePlaceEnter(body, payload)) {
+        g.pendingEnterId = std::move(payload);
+        g.pendingExit = false;
+        return;
+    }
+    if (interiors::isPlaceExit(body)) {
+        g.pendingExit = true;
+        g.pendingEnterId.clear();
+        return;
+    }
+}
+
+inline interiors::ProbeSnapshot captureProbe(Ped me) {
+    interiors::ProbeSnapshot snap;
+    if (!me.valid()) return snap;
+    Vector3 pos = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    float h = ENTITY::GET_ENTITY_HEADING(me);
+    snap.hasPose = true;
+    snap.pos = toV3(pos);
+    snap.heading = h;
+
+    DWORD ex = 0;
+    int fromEnt = 0, atCoords = 0, fromColl = 0;
+    sehGetInteriorFromEntity(me, &fromEnt, &ex);
+    sehGetInteriorAtCoords(pos, &atCoords, &ex);
+    sehGetInteriorFromCollision(pos, &fromColl, &ex);
+    int iid = fromEnt ? fromEnt : (atCoords ? atCoords : fromColl);
+    if (iid != 0) {
+        snap.hasInteriorId = true;
+        snap.interiorId = iid;
+        Vector3 origin{};
+        uint32_t nameHash = 0;
+        if (sehGetInteriorLocAndNameHash(iid, &origin, &nameHash, &ex)) {
+            if (nameHash != 0) {
+                snap.hasInteriorHash = true;
+                snap.interiorHash = nameHash;
+            }
+            if (std::isfinite(origin.x) && std::isfinite(origin.y) && std::isfinite(origin.z)) {
+                snap.hasInteriorOrigin = true;
+                snap.interiorOrigin = toV3(origin);
+            }
+        }
+    }
+    return snap;
+}
+
+// /place chat command interceptor (NOT gated on client dev=1; server enforces ACE command.place or server dev=1).
+inline bool placeCommand(const std::string& line) {
+    if (!interiors::isPlaceCommand(line)) return false;
+    g.pendingPlaceCmd = line;
+    return true;
+}
+
 // Public client helper: begin enter transition (fade out -> pin/load -> teleport -> fade in).
 inline bool enter(const std::string& query, Ped me, uint64_t now) {
     loadCatalogue();
@@ -383,12 +469,14 @@ inline bool enter(const std::string& query, Ped me, uint64_t now) {
         logf("interiors: enter('%s') refused: no valid player ped", query.c_str());
         return false;
     }
-    const interiors::Entry* e = g.cat.find(query);
-    if (!e) {
+    const interiors::Entry* raw = g.cat.find(query);
+    if (!raw) {
         logf("interiors: enter('%s') failed: unknown interior", query.c_str());
         ui::notice("/interior", "unknown interior: " + query + " (try /interior list)", kit::kDanger);
         return false;
     }
+    interiors::Entry resolved = g.cat.resolve(*raw);
+    const interiors::Entry* e = &resolved;
     if (!e->canEnter()) {
         logf("interiors: enter('%s') refused: entry '%s' (%s) has no coordinates yet (confidence=%s)",
              query.c_str(), e->id.c_str(), e->name.c_str(), e->confidence.c_str());
@@ -482,6 +570,29 @@ inline bool command(const std::string& line) {
 }
 
 inline void handlePending(Ped me, uint64_t now) {
+    if (!g.pendingPlaceCmd.empty()) {
+        std::string cmd = std::move(g.pendingPlaceCmd);
+        g.pendingPlaceCmd.clear();
+        if (g_myId < 0) {
+            ui::notice("/place", "not connected to a server", kit::kDanger);
+        } else {
+            interiors::ProbeSnapshot snap = captureProbe(me);
+            auto body = interiors::encodePlaceCmd(cmd, snap);
+            sendBlob(interiors::KIND_PLACE, body);
+            logf("places: sent '%s' (pose=%d int=%d hash=0x%08X)",
+                 cmd.c_str(), snap.hasPose ? 1 : 0, snap.hasInteriorId ? snap.interiorId : 0,
+                 snap.hasInteriorHash ? snap.interiorHash : 0);
+        }
+    }
+    if (!g.pendingEnterId.empty()) {
+        std::string id = std::move(g.pendingEnterId);
+        g.pendingEnterId.clear();
+        enter(id, me, now);
+    }
+    if (g.pendingExit) {
+        g.pendingExit = false;
+        exit(me, now);
+    }
     if (g.pending.kind == interiors::CmdKind::None) return;
     interiors::ParsedCmd pc = std::move(g.pending);
     g.pending = {};

@@ -41,6 +41,7 @@ struct Opts {
     cfg: Option<ServerCfg>,
     resources: Option<String>,
     heist: String,
+    places: Option<String>,
 }
 
 fn parse_spawn(s: &str) -> Option<[f32; 4]> {
@@ -52,7 +53,7 @@ fn parse_spawn(s: &str) -> Option<[f32; 4]> {
 }
 
 fn config() -> (String, Config, Opts) {
-    let mut o = Opts { cfg_path: None, cfg: None, resources: None, heist: "heist.txt".into() };
+    let mut o = Opts { cfg_path: None, cfg: None, resources: None, heist: "heist.txt".into(), places: None };
     let mut bind: Option<String> = None;
     let mut c = Config::default();
     let (mut name, mut max, mut spawn, mut password) = (None, None, None, None);
@@ -64,6 +65,7 @@ fn config() -> (String, Config, Opts) {
             "--bind" => bind = Some(v()),
             "--cfg" => o.cfg_path = Some(v()),
             "--heist" => o.heist = v(),
+            "--places" => o.places = Some(v()),
             "--resources" => o.resources = Some(v()),
             "--max" => max = Some(v().parse().unwrap_or_else(|_| usage())),
             "--range" => range = Some(v().parse().unwrap_or_else(|_| usage())),
@@ -217,6 +219,7 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
     rt.attach_objects(core);
     rt.attach_crews(core);
     rt.attach_prompts(core);
+    rt.attach_places(core);
     for l in cfg.ignored.iter().filter(|l| is_ace(l)) {
         rt.command(l, 0);
     }
@@ -253,6 +256,15 @@ fn handle_out(rt: &mut Runtime, core: &mut Core) {
                 }
             }
             Out::Goto { id, pos, heading, label } => core.goto_player(id, pos, heading, &label),
+            Out::PlaceEnter { player, place_id } => {
+                core.enter_place(player, &place_id);
+            }
+            Out::PlaceExit { player } => {
+                core.exit_place(player, None);
+            }
+            Out::PlaceSyncAll => {
+                core.rebuild_place_prompts();
+            }
         }
     }
 }
@@ -264,6 +276,7 @@ fn handle_in(rt: Option<&mut Runtime>, core: &mut Core) {
     let carry_events = std::mem::take(&mut core.carry.events);
     let ins = core.take_script_in();
     let Some(rt) = rt else {
+        core.process_places(None);
         for i in ins {
             match i {
                 ScriptIn::ScriptsReady { id } => {
@@ -276,6 +289,8 @@ fn handle_in(rt: Option<&mut Runtime>, core: &mut Core) {
         }
         return;
     };
+    core.process_places(Some(rt));
+    handle_out(rt, core);
     if !ins.is_empty() { rt.set_outfits(core); }
     rt.down_events(core.downed.ids(), events);
     rt.carry_events(carry_map, carry_events);
@@ -352,6 +367,27 @@ fn main() {
     let tick_hz = cfg.tick_hz;
     let mut core = Core::new(cfg);
     core.object_dev = opts.cfg.as_ref().and_then(|c| c.var("dev")).is_some_and(|v| v.trim() == "1");
+    core.place_dev = core.object_dev;
+    let places_file = opts
+        .places
+        .as_deref()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            let convar = opts.cfg.as_ref().and_then(|c| c.var("vimp_places"));
+            vimp_server::places::default_path(opts.cfg_path.as_deref(), convar)
+        });
+    match core.load_places(places_file.clone()) {
+        Ok(seeded) => {
+            let n = core.places.lock().unwrap().store.places.len();
+            let doors = core.places.lock().unwrap().door_prompts.len();
+            log(&format!(
+                "places: {} {n} place(s) ({doors} door/exit prompt(s)) from {}",
+                if seeded { "seeded" } else { "loaded" },
+                places_file.display()
+            ));
+        }
+        Err(e) => log(&format!("places: cannot load {}: {e} (keeping embedded seed)", places_file.display())),
+    }
     if let Some(settings) = &opts.cfg {
         let limits = &mut core.heist.empty_limits;
         for (key, value) in [("vimp_heist_empty_report", &mut limits.report), ("vimp_heist_empty_job", &mut limits.job)] {

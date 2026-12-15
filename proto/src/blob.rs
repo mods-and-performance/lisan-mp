@@ -68,6 +68,24 @@ pub const KIND_EMOTE: u8 = 23;
 pub const KIND_OBJECT: u8 = 24;
 /// Interaction points: sync to clients and hold-to-use completion (`docs/PROMPTS.md`).
 pub const KIND_PROMPT: u8 = 25;
+/// Data-defined places and interiors: catalogue sync, enter/exit, and `/place` admin commands (`docs/PLACES.md`).
+/// Reserved blob kind 27 (`docs/ROADMAP.md`).
+pub const KIND_PLACE: u8 = 27;
+
+/// Server to client: full `places.json` UTF-8 payload.
+pub const PLACE_MSG_SYNC: u8 = 0;
+/// Server to client: enter place by id (`put_str(id)`).
+pub const PLACE_MSG_ENTER: u8 = 1;
+/// Server to client: exit current interior.
+pub const PLACE_MSG_EXIT: u8 = 2;
+
+/// Client to server: empty body is hello ("send me places"); leading `1` is `/place` command + probe snapshot.
+pub const PLACE_MSG_CMD: u8 = 1;
+
+pub const PLACE_PROBE_POSE: u8 = 1 << 0;
+pub const PLACE_PROBE_INTERIOR_ID: u8 = 1 << 1;
+pub const PLACE_PROBE_INTERIOR_HASH: u8 = 1 << 2;
+pub const PLACE_PROBE_INTERIOR_ORIGIN: u8 = 1 << 3;
 
 /// Server to client: full prompt list for this session (see `prompt_sync`).
 pub const PROMPT_MSG_SYNC: u8 = 0;
@@ -420,6 +438,147 @@ pub fn read_prompt_complete(b: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(b[1..5].try_into().ok()?))
 }
 
+/// Client-side pose + interior native probe attached to a `/place` admin command.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlaceProbe {
+    pub pos: Option<[f32; 3]>,
+    pub heading: f32,
+    pub interior_id: Option<i32>,
+    pub interior_hash: Option<u32>,
+    pub interior_origin: Option<[f32; 3]>,
+}
+
+/// Server to client: replace the client's place catalogue with `json` (UTF-8).
+pub fn place_sync(json: &str) -> Vec<u8> {
+    let mut v = Vec::with_capacity(1 + json.len());
+    v.push(PLACE_MSG_SYNC);
+    v.extend_from_slice(json.as_bytes());
+    v
+}
+
+pub fn read_place_sync(b: &[u8]) -> Option<&str> {
+    if b.first() != Some(&PLACE_MSG_SYNC) {
+        return None;
+    }
+    std::str::from_utf8(&b[1..]).ok()
+}
+
+/// Server to client: enter a place by id/name via the client's interior loader.
+pub fn place_enter(id: &str) -> Vec<u8> {
+    let mut v = Vec::with_capacity(3 + id.len());
+    v.push(PLACE_MSG_ENTER);
+    put_str(&mut v, id);
+    v
+}
+
+pub fn read_place_enter(b: &[u8]) -> Option<String> {
+    if b.first() != Some(&PLACE_MSG_ENTER) {
+        return None;
+    }
+    let mut rest = &b[1..];
+    Some(take_str(&mut rest)?.to_string())
+}
+
+/// Server to client: exit the current interior.
+pub fn place_exit() -> Vec<u8> {
+    vec![PLACE_MSG_EXIT]
+}
+
+pub fn is_place_exit(b: &[u8]) -> bool {
+    b.first() == Some(&PLACE_MSG_EXIT)
+}
+
+/// Client to server: `/place ...` command line plus local probe readings.
+pub fn place_cmd(line: &str, probe: &PlaceProbe) -> Vec<u8> {
+    let mut flags = 0u8;
+    let pos = match probe.pos {
+        Some(p) if p.iter().all(|v| v.is_finite()) && probe.heading.is_finite() => {
+            flags |= PLACE_PROBE_POSE;
+            p
+        }
+        _ => [0.0; 3],
+    };
+    let iid = match probe.interior_id {
+        Some(i) if i != 0 => {
+            flags |= PLACE_PROBE_INTERIOR_ID;
+            i
+        }
+        _ => 0,
+    };
+    let ihash = match probe.interior_hash {
+        Some(h) if h != 0 => {
+            flags |= PLACE_PROBE_INTERIOR_HASH;
+            h
+        }
+        _ => 0,
+    };
+    let origin = match probe.interior_origin {
+        Some(o) if o.iter().all(|v| v.is_finite()) => {
+            flags |= PLACE_PROBE_INTERIOR_ORIGIN;
+            o
+        }
+        _ => [0.0; 3],
+    };
+    let mut v = Vec::with_capacity(40 + line.len());
+    v.push(PLACE_MSG_CMD);
+    v.push(flags);
+    for c in pos {
+        v.extend_from_slice(&c.to_le_bytes());
+    }
+    v.extend_from_slice(&probe.heading.to_le_bytes());
+    v.extend_from_slice(&iid.to_le_bytes());
+    v.extend_from_slice(&ihash.to_le_bytes());
+    for c in origin {
+        v.extend_from_slice(&c.to_le_bytes());
+    }
+    put_str(&mut v, line);
+    v
+}
+
+pub fn read_place_cmd(b: &[u8]) -> Option<(String, PlaceProbe)> {
+    if b.len() < 40 || b[0] != PLACE_MSG_CMD {
+        return None;
+    }
+    let flags = b[1];
+    let f = |off: usize| -> Option<f32> {
+        let v = f32::from_le_bytes(b.get(off..off + 4)?.try_into().ok()?);
+        v.is_finite().then_some(v)
+    };
+    let pos = if flags & PLACE_PROBE_POSE != 0 {
+        Some([f(2)?, f(6)?, f(10)?])
+    } else {
+        None
+    };
+    let heading = if pos.is_some() { f(14)? } else { 0.0 };
+    let interior_id = if flags & PLACE_PROBE_INTERIOR_ID != 0 {
+        Some(i32::from_le_bytes(b[18..22].try_into().ok()?))
+    } else {
+        None
+    };
+    let interior_hash = if flags & PLACE_PROBE_INTERIOR_HASH != 0 {
+        Some(u32::from_le_bytes(b[22..26].try_into().ok()?))
+    } else {
+        None
+    };
+    let interior_origin = if flags & PLACE_PROBE_INTERIOR_ORIGIN != 0 {
+        Some([f(26)?, f(30)?, f(34)?])
+    } else {
+        None
+    };
+    let mut rest = &b[38..];
+    let line = take_str(&mut rest)?.to_string();
+    Some((
+        line,
+        PlaceProbe {
+            pos,
+            heading,
+            interior_id,
+            interior_hash,
+            interior_origin,
+        },
+    ))
+}
+
 pub fn read_hurt(b: &[u8]) -> Option<(u16, u16, u64)> {
     read_hit(b)
 }
@@ -581,5 +740,30 @@ mod tests {
         assert_eq!(bucket, 0);
         assert_eq!(back, rows);
         assert_eq!(read_prompt_complete(&prompt_complete(42)), Some(42));
+    }
+
+    #[test]
+    fn place_blob_round_trips() {
+        let sync = place_sync(r#"{"places":[]}"#);
+        assert_eq!(read_place_sync(&sync), Some(r#"{"places":[]}"#));
+        assert_eq!(read_place_sync(&[9]), None);
+
+        let enter = place_enter("gas_station_store");
+        assert_eq!(read_place_enter(&enter).as_deref(), Some("gas_station_store"));
+        assert!(is_place_exit(&place_exit()));
+        assert!(!is_place_exit(&enter));
+
+        let probe = PlaceProbe {
+            pos: Some([1.5, -2.5, 3.25]),
+            heading: 1.57,
+            interior_id: Some(77),
+            interior_hash: Some(0xCAFE_BABE),
+            interior_origin: Some([10.0, 20.0, 3.0]),
+        };
+        let cmd = place_cmd("/place inside", &probe);
+        let (line, back) = read_place_cmd(&cmd).unwrap();
+        assert_eq!(line, "/place inside");
+        assert_eq!(back, probe);
+        assert_eq!(read_place_cmd(&cmd[..20]), None);
     }
 }
