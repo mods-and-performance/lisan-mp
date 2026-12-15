@@ -150,10 +150,14 @@ target_compile_options(nui_test PRIVATE /W4 /EHsc /utf-8)
 
 # scripts_test: the client scripts (scripts.cpp) against a real vimp-server, natives stubbed, no game.
 # scripts_test --math: the targeting maths (target.h) alone, no server.
+# Run: vimp-server --bind 127.0.0.1:<port> --cfg testdata/clientchecks/server.cfg
+#      build/client/Release/scripts_test.exe 127.0.0.1:<port> [seconds] [chatCommand]
+# Phase builtins: testdata/phase-test/server.cfg (longer timeout, e.g. 30s).
 add_executable(scripts_test scripts_test.cpp scripts.cpp scripts_target.cpp prompts_bridge.cpp nui.cpp voice.cpp)
 target_compile_definitions(scripts_test PRIVATE VICEHOOK_BUILDING)
 target_include_directories(scripts_test PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(scripts_test PRIVATE ws2_32 lua54 opus winmm)
+target_link_options(scripts_test PRIVATE "LINKER:/STACK:8388608")
 target_compile_options(scripts_test PRIVATE /W4 /EHsc /utf-8)
 
 # voice_test: the voice chat (voice.cpp) through a real vimp-server, no game, no devices (see voice_test.cpp).
