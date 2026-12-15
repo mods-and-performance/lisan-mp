@@ -204,6 +204,13 @@ label {
   margin-bottom: 10px;
 }
 
+input,
+textarea {
+  /* body has user-select: none; without this WebView2 often accepts keydown but not text entry */
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 input {
   width: 100%;
   margin-top: 4px;
@@ -367,6 +374,37 @@ input:focus {
 }
 
 .compose input { flex: 1; }
+
+.osk {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.osk-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: center;
+}
+
+.osk-key {
+  min-width: 26px;
+  min-height: 36px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid #2c3347;
+  background: var(--card);
+  color: var(--text);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.osk-key.osk-wide {
+  flex: 1;
+  min-width: 72px;
+}
 
 .toast {
   position: absolute;

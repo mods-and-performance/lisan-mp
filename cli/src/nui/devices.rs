@@ -299,9 +299,16 @@ fn mouse(flags: u32, data: u32) {
     unsafe { SendInput(1, &i, std::mem::size_of::<Input>() as i32) };
 }
 
+/// Virtual-key SendInput flags (KEYEVENTF_*). Used for the pad's arrows and Escape; printable text needs
+/// WM_CHAR from a real keyboard or a page UI (the pad does not emit letter keys here).
+pub fn vk_key_fields(vk: u16, down: bool) -> (u16, u32) {
+    let ext = matches!(vk, 0x21..=0x28 | 0x2D | 0x2E);
+    let flags = (if down { 0 } else { 0x2 }) | (if ext { 0x1 } else { 0 });
+    (vk, flags)
+}
+
 fn key(vk: u16, down: bool) {
-    let ext = matches!(vk, 0x21..=0x28 | 0x2D | 0x2E); // the arrows and their block: extended keys
-    let flags = if down { 0 } else { 0x2 } | if ext { 0x1 } else { 0 };
+    let (_, flags) = vk_key_fields(vk, down);
     let scan = unsafe { MapVirtualKeyW(vk as u32, 0) } as u16;
     let i = Input { ty: 1, u: InU { k: KeyIn { vk, scan, flags, time: 0, extra: OURS } } };
     unsafe { SendInput(1, &i, std::mem::size_of::<Input>() as i32) };
@@ -332,4 +339,19 @@ pub fn apply(acts: &[Act], area: (i32, i32, i32, i32), click_is_enter: bool) -> 
         }
     }
     moved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::vk_key_fields;
+    use crate::nui::pad::{Act, VK_DOWN, VK_ESCAPE};
+
+    #[test]
+    fn pad_keys_are_virtual_key_down_events_not_unicode() {
+        let (_, flags) = vk_key_fields(VK_DOWN, true);
+        assert_eq!(flags, 0x1); // KEYEVENTF_EXTENDEDKEY
+        let (_, flags) = vk_key_fields(VK_ESCAPE, true);
+        assert_eq!(flags, 0);
+        assert!(matches!(Act::Key(VK_DOWN, true), Act::Key(_, true)));
+    }
 }

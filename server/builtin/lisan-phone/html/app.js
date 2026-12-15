@@ -63,6 +63,87 @@ function activateFocusItem() {
   if (el) el.click();
 }
 
+function isTextField(el) {
+  return el && /^(INPUT|TEXTAREA)$/.test(el.tagName);
+}
+
+function composeInput() {
+  return document.getElementById('send-body');
+}
+
+function focusCompose() {
+  const el = composeInput();
+  if (el) el.focus();
+}
+
+function insertCompose(text) {
+  const el = composeInput();
+  if (!el) return;
+  const start = el.selectionStart ?? el.value.length;
+  const end = el.selectionEnd ?? start;
+  const next = el.value.slice(0, start) + text + el.value.slice(end);
+  if (next.length > Number(el.maxLength || 512)) return;
+  el.value = next;
+  const caret = start + text.length;
+  el.setSelectionRange(caret, caret);
+  el.focus();
+}
+
+function bindComposeOsk() {
+  const osk = document.getElementById('send-osk');
+  if (!osk || osk.dataset.ready) return;
+  osk.dataset.ready = '1';
+  const rows = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
+  for (const row of rows) {
+    const line = document.createElement('div');
+    line.className = 'osk-row';
+    for (const ch of row) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'osk-key';
+      b.textContent = ch;
+      b.addEventListener('click', () => insertCompose(ch));
+      line.appendChild(b);
+    }
+    osk.appendChild(line);
+  }
+  const line = document.createElement('div');
+  line.className = 'osk-row';
+  const space = document.createElement('button');
+  space.type = 'button';
+  space.className = 'osk-key osk-wide';
+  space.textContent = 'Space';
+  space.addEventListener('click', () => insertCompose(' '));
+  line.appendChild(space);
+  const back = document.createElement('button');
+  back.type = 'button';
+  back.className = 'osk-key';
+  back.textContent = '⌫';
+  back.addEventListener('click', () => {
+    const el = composeInput();
+    if (!el) return;
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? start;
+    if (start === end && start > 0) {
+      el.value = el.value.slice(0, start - 1) + el.value.slice(end);
+      el.setSelectionRange(start - 1, start - 1);
+    } else if (start !== end) {
+      el.value = el.value.slice(0, start) + el.value.slice(end);
+      el.setSelectionRange(start, start);
+    }
+    el.focus();
+  });
+  line.appendChild(back);
+  osk.appendChild(line);
+}
+
+function setComposeOsk(on) {
+  const osk = document.getElementById('send-osk');
+  if (!osk) return;
+  bindComposeOsk();
+  osk.classList.toggle('hidden', !on);
+}
+
 function formatMoney(n) {
   const v = Number(n);
   if (!Number.isFinite(v)) return '—';
@@ -178,6 +259,8 @@ async function openThread(peer, name) {
   document.getElementById('thread-title').textContent = name || peer;
   document.getElementById('thread-panel').classList.remove('hidden');
   bindFocusListForView('messages');
+  setComposeOsk(true);
+  focusCompose();
   const res = await rpc('messages.thread', { peer });
   const ul = document.getElementById('messages');
   ul.innerHTML = '';
@@ -189,7 +272,7 @@ async function openThread(peer, name) {
     ul.appendChild(li);
   }
   ul.scrollTop = ul.scrollHeight;
-  document.getElementById('send-body').focus();
+  focusCompose();
 }
 
 async function loadOnlineContacts() {
@@ -272,6 +355,7 @@ document.querySelectorAll('.app').forEach(btn => {
 document.querySelectorAll('[data-back]').forEach(b => b.addEventListener('click', () => setView('home')));
 document.getElementById('thread-back').addEventListener('click', () => {
   document.getElementById('thread-panel').classList.add('hidden');
+  setComposeOsk(false);
   loadThreads();
 });
 document.getElementById('btn-new-msg').addEventListener('click', () => openOnlinePicker());
@@ -364,8 +448,10 @@ document.addEventListener('keydown', e => {
     post('close', {});
     return;
   }
-  const inInput = document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
-  if (focusList && !inInput && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+  const active = document.activeElement;
+  const inField = isTextField(active);
+  const listKeys = focusList && !inField;
+  if (listKeys && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
     const items = focusList.querySelectorAll('li[data-idx]');
     if (!items.length) return;
     e.preventDefault();
@@ -373,9 +459,9 @@ document.addEventListener('keydown', e => {
     else focusIndex = Math.max(0, focusIndex <= 0 ? 0 : focusIndex - 1);
     if (focusIndex < 0) focusIndex = 0;
     refreshListFocus();
-    focusList.focus();
+    // Do not focus() the list: that steals keys from inputs and blocks typing in WebView2.
   }
-  if (e.key === 'Enter' && focusList && !inInput) {
+  if (e.key === 'Enter' && listKeys && focusList && !focusList.contains(active)) {
     const items = focusList.querySelectorAll('li[data-idx]');
     if (items.length) {
       e.preventDefault();
@@ -384,3 +470,5 @@ document.addEventListener('keydown', e => {
     }
   }
 });
+
+bindComposeOsk();
