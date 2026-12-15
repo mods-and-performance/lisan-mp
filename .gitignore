@@ -7,3 +7,12 @@ third_party/opus/
 
 # The patched mlua-sys keeps its build script in a folder named build.
 !third_party/mlua-sys/build/
+
+# phase test run files
+testdata/phase-test/*.log
+testdata/phase-test/*.sqlite
+testdata/phase-test/*.sqlite-*
+testdata/phase-test/heist.txt
+# survey / autoplace backups
+*.json.bak
+autoplace_candidates.json
