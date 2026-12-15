@@ -179,6 +179,9 @@ target_compile_options(shared_stars_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(probes_test probes_test.cpp)
 target_compile_options(probes_test PRIVATE /W4 /EHsc /utf-8)
 
+add_executable(selftest_test selftest_test.cpp)
+target_compile_options(selftest_test PRIVATE /W4 /EHsc /utf-8)
+
 add_executable(autoplace_test autoplace_test.cpp)
 target_compile_options(autoplace_test PRIVATE /W4 /EHsc /utf-8)
 

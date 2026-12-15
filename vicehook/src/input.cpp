@@ -28,6 +28,24 @@ namespace {
 using KeyFn = SHORT(WINAPI*)(int);
 using PadFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 KeyFn g_key = GetAsyncKeyState;  // the original once hooked
+// The title can precede script registration. Only opt-in dev launches pulse
+// south, and expire even if the client never loads.
+std::atomic<ULONGLONG> titleStart{0};
+std::atomic<ULONGLONG> circleUntil{0};
+bool circle() {
+    auto until = circleUntil.load();
+    return until && GetTickCount64() < until;
+}
+bool titlePulse() {
+    auto start = titleStart.load();
+    if (!start) return false;
+    auto age = GetTickCount64() - start;
+    if (age >= 240000) {
+        titleStart.store(0);
+        return false;
+    }
+    return age % 2000 >= 1650;
+}
 PadFn g_pad;                     // the original XInputGetState, or null without XInput
 
 std::atomic<uint32_t> g_block;
@@ -45,12 +63,20 @@ bool blocked(uint32_t what) {
 
 SHORT WINAPI hkKey(int vk) {
     if (blocked(VH_BLOCK_KEYBOARD)) return 0;
+    if (vk == VK_RETURN && titlePulse()) return static_cast<SHORT>(0x8000);
     if (vk == 'F' && blocked(VH_BLOCK_PAD_ENTER)) return 0;
     return g_key(vk);
 }
 
 DWORD WINAPI hkPad(DWORD slot, XINPUT_STATE* state) {
     DWORD r = g_pad(slot, state);
+    if (!slot && state && (titleStart.load() || circle())) {
+        if (r != ERROR_SUCCESS) *state = {};
+        state->dwPacketNumber = GetTickCount();
+        if (titlePulse()) state->Gamepad.wButtons |= XINPUT_GAMEPAD_A;
+        if (circle()) state->Gamepad.wButtons |= XINPUT_GAMEPAD_B;
+        r = ERROR_SUCCESS;
+    }
     if (r == ERROR_SUCCESS && state) {
         if (blocked(VH_BLOCK_PAD_NAV)) state->Gamepad.wButtons &= ~kPadNav;
         if (blocked(VH_BLOCK_PAD_ENTER)) state->Gamepad.wButtons &= ~XINPUT_GAMEPAD_Y;
@@ -145,7 +171,7 @@ bool sdlNav(int b) {
 }
 
 bool __cdecl hkSdlButton(void* pad, int b) {
-    bool down = g_sdlButton(pad, b);
+    bool down = g_sdlButton(pad, b) || (b == kSdlSouth && titlePulse()) || (b == kSdlEast && circle());
     if (b >= 0 && b < 32) {
         ULONGLONG now = GetTickCount64();
         if (SdlSeen* s = sdlSlot(pad, now)) {
@@ -263,7 +289,16 @@ void pollPads() {
 
 }  // namespace
 
+VH_API void pulseCircle() { circleUntil.store(GetTickCount64() + 180); }
+VH_API void stopTitleInput() { titleStart.store(0); }
+
 void inputStart() {
+    auto enabled = [](const char* name) {
+        char v[2]{};
+        return GetEnvironmentVariableA(name, v, sizeof v) == 1 && v[0] == '1';
+    };
+    if (enabled("VIMP_DEV") && (enabled("VIMP_SELFTEST") || enabled("VIMP_AUTOPLACE")))
+        titleStart.store(GetTickCount64());
     if (!hook(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetAsyncKeyState")),
               reinterpret_cast<void*>(&hkKey), &g_key))
         vhLog("input: GetAsyncKeyState not hooked, blockGameInput cannot block the keyboard");
@@ -281,7 +316,7 @@ bool keyDownRaw(int vk) { return g_key(vk) < 0; }
 
 WORD padButtonsRaw() {
     pollPads();
-    return g_merged.wButtons;
+    return g_merged.wButtons | (circle() ? XINPUT_GAMEPAD_B : 0);
 }
 
 uint8_t padTriggersRaw() {

@@ -556,6 +556,10 @@ void setKeepInput(const std::string& res, bool keep) {
     focusChanged();
 }
 
+void requestGameClose() {
+    if (HWND game = gameWindow()) PostMessageW(game, WM_CLOSE, 0, 0);
+}
+
 bool focused() { return g_focused; }
 bool keepingInput() { return g_keep; }
 

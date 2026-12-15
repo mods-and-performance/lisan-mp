@@ -38,6 +38,7 @@ extern "C" {
 #endif
 #include "vehicles_lua.h"
 #include "prelude_lua.h"  // kPreludeLua: server/src/prelude.lua, made by CMake
+#include "selftest.h"
 #include "prelude_compat_lua.h"  // kPreludeCompatLua: server/src/prelude_compat.lua
 
 namespace scripts {
@@ -117,6 +118,7 @@ Entity entityOf(lua_Integer h) {
 }
 
 void logLine(const std::string& s) {
+    if (tour::enabled && s.find("[lisan-phone] render ") == 0) tour::page = s;
     if (g_env.log) g_env.log(s.c_str());
 }
 
@@ -1800,7 +1802,7 @@ void tick() {
     bool focused = gameFocused();
     for (size_t i = 0; i < g_keys.size(); ++i) {
         KeyMap k = g_keys[i];
-        bool down = focused && (GetAsyncKeyState(k.vk) & 0x8000) != 0;
+        bool down = (tour::f1 && k.vk == VK_F1) || (focused && (GetAsyncKeyState(k.vk) & 0x8000) != 0);
         if (down == k.down) continue;
         g_keys[i].down = down;
         if (k.raw) {

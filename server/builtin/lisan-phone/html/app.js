@@ -26,12 +26,15 @@ function showToast(text, ms = 3500) {
   toastTimer = setTimeout(() => toastEl.classList.add('hidden'), ms);
 }
 
+let testProbe;
 function rpc(method, args = {}) {
+  const probe = testProbe;
   const id = `r${++seq}-${Date.now()}`;
   return post('rpc', { id, method, args }).then(reply => {
     // Empty Lua lists can arrive as JSON objects.
     const data = reply.data;
     if (reply.ok && (!data || typeof data !== 'object')) {
+      if (probe) probe.failed = true;
       return { ok: false, error: 'Missing phone data. Refresh to try again.' };
     }
     if (reply.ok) {
@@ -42,6 +45,10 @@ function rpc(method, args = {}) {
       for (const biz of [...(data.businesses || []), ...(data.business ? [data.business] : [])]) {
         for (const key of ['staff', 'upgrades']) biz[key] = Object.values(biz[key] || {});
       }
+    }
+    if (probe) {
+      probe.calls++;
+      if (!reply.ok) probe.failed = true;
     }
     return reply;
   });
@@ -1125,14 +1132,18 @@ document.querySelectorAll('.app').forEach(btn => {
   btn.addEventListener('click', () => {
     const app = btn.dataset.app;
     setView(app);
-    if (app === 'social') loadSocial(btn.dataset.social);
-    if (app === 'bank') loadBank();
-    if (app === 'messages') loadThreads();
-    if (app === 'contacts') loadContacts();
-    if (app === 'homes') loadHomes();
-    if (app === 'business') loadBusinesses();
-    if (app === 'services') services();
-    if (app === 'garage' && typeof loadGarage === 'function') loadGarage();
+    const load = () => {
+      if (app === 'social') return loadSocial(btn.dataset.social);
+      if (app === 'bank') return loadBank();
+      if (app === 'messages') return loadThreads();
+      if (app === 'contacts') return loadContacts();
+      if (app === 'homes') return loadHomes();
+      if (app === 'business') return loadBusinesses();
+      if (app === 'services') return services();
+      if (app === 'garage' && typeof loadGarage === 'function') return loadGarage();
+    };
+    const task = load();
+    if (testProbe) testProbe.task = task;
   });
 });
 
@@ -1189,8 +1200,40 @@ function updateClock() {
 setInterval(updateClock, 15000);
 updateClock();
 
+// Exercise the same launcher click and async render as a player. A static
+// heading or an error row alone cannot satisfy the probe.
+async function probePhoneApp(app) {
+  const probe = { calls: 0, failed: false };
+  let ok = false;
+  try {
+    setView('home');
+    const button = Array.from(document.querySelectorAll('.app')).find(b =>
+      (b.dataset.social || b.dataset.app) === app);
+    if (!button || !phone.classList.contains('open')) return;
+    testProbe = probe;
+    button.click();
+    await probe.task;
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    const view = document.getElementById('view-' + button.dataset.app);
+    ok = probe.calls > 0 && !probe.failed && view.classList.contains('active') &&
+      phone.classList.contains('open') && Array.from(view.querySelectorAll('li')).some(row =>
+        row.getClientRects().length && row.innerText.trim());
+  } catch (_) {
+    ok = false;
+  } finally {
+    if (testProbe === probe) testProbe = undefined;
+    post('selftest', { app, ok });
+  }
+}
+
 window.addEventListener('message', e => {
   const d = e.data || {};
+  if (d.action === 'selftest') {
+    if (d.app === 'close') {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    } else probePhoneApp(d.app);
+    return;
+  }
   if (d.action === 'visibility') {
     phone.classList.toggle('open', !!d.open);
     phone.classList.toggle('hidden', !d.open);

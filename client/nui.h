@@ -33,6 +33,7 @@ void send(const std::string& res, const std::string& json);
 void setFocus(const std::string& res, bool focus, bool cursor);
 void setKeepInput(const std::string& res, bool keep);
 bool focused();
+void requestGameClose(); // Post WM_CLOSE to this process's game window.
 bool keepingInput();
 
 // A page's fetch('https://<res>/<name>', {body}), for the resource's RegisterNUICallback(name).

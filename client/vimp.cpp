@@ -54,6 +54,7 @@
 #include "interiors.h"
 #include "nui.h"
 #include "radar.h"
+#include "selftest.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -472,6 +473,7 @@ void loadSettings() {
     // The test bench (the mirror, the probe, the autotest...) only with dev=1 (or VIMP_DEV=1): an old vimp.ini
     // from the tests must not put a copy of us in a normal game.
     g_cfg.dev = iniString("dev", "0") == "1";
+    tour::enabled = g_cfg.dev && iniString("selftest", "0") == "1";
     if (!g_cfg.dev) {
         std::string off;
         auto drop = [&](bool& on, const char* what) { if (on) { off += std::string(" ") + what; on = false; } };
@@ -5860,6 +5862,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "autoplace_game.h"
 #include "gphone.h"
 #include "radar_game.h"
+#include "selftest_game.h"
 
 void tickBody();
 // A pass of ours over 500 ms: the game stood still for it (a copy being made waits up to 300 ticks).
@@ -6559,6 +6562,7 @@ void tickBody() {
         g_onlineAsk = -1;
         join ? goOnline() : goOffline(me);
     }
+    if (g_cfg.dev && (tour::enabled || g_cfg.autoplace)) unattendedStart(me);
     freeroam::step(me, now);
     population::step(me, now);
     dayclock::step(me, now);
@@ -6805,8 +6809,13 @@ void tickBody() {
     radar_rt::step(me, now);
     if (g_cfg.dev && g_cfg.pillarProbes) probes::step(me, now);
     if (g_cfg.dev) {
+        if (tour::enabled) {
+            runTour(me, now);
+            return;
+        }
         static bool autoplaceArmed = false;
-        if (g_cfg.autoplace && me.valid() && !autoplaceArmed) {
+        if (g_cfg.autoplace && unattendedReady(me) && !autoplaceArmed) {
+            logf("selftest: in world");
             autoplaceArmed = true;
             autoplace::requestSweep();
         }

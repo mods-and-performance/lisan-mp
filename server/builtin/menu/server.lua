@@ -164,7 +164,8 @@ local function refreshPlayer(src)
     if GetConvarInt('dev', 0) == 1 then
         rows[#rows + 1] = dynRow('dev.bank1m', 'Dev', 'Set my bank to $1,000,000', '/setbalance ' .. pid .. ' bank 1000000')
         rows[#rows + 1] = dynRow('dev.cash200', 'Dev', 'Set my cash to $200,000', '/setbalance ' .. pid .. ' cash 200000')
-        rows[#rows + 1] = dynRow('dev.balance', 'Dev', 'Check my wallets', '/balance ' .. pid)
+        rows[#rows + 1] = dynRow('dev.balance', 'Dev', 'Check my wallets', '/balance ' .. pid, '',
+            'Routing bucket: ' .. tostring(GetPlayerRoutingBucket(src)))
     end
 
     __vimp_menu_set_player(src, rows)

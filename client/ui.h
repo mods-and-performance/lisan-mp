@@ -534,6 +534,7 @@ void onChat(const std::vector<uint8_t>& b) {
     size_t at = 2;
     std::string name, line;
     if (!str(at, name) || !str(at, line)) return;
+    if (tour::enabled && !from && tour::bankReply(line, g_myId)) tour::bank = true;
     logf("chat: %s%s%s", name.empty() ? "(server)" : name.c_str(), ": ", line.c_str());
     if (!g_chatOn) return;
     kit::chatLine(from ? name : "", line, from == static_cast<uint16_t>(g_myId) ? kit::kSun : kit::nameColour(from));

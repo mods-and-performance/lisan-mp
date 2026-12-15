@@ -64,6 +64,8 @@ VH_API void keyboardHandlerUnregister(KeyboardHandler handler);
 #define VH_BLOCK_PAD_ENTER 4
 #define VH_BLOCK_PAD_LR 8  // the d-pad's left and right only
 #define VH_BLOCK_PAD_ALL 16  // every pad button, both sticks and the triggers (a page over the game reads the pad)
+VH_API void pulseCircle(); // Press B through the pad hooks for 180 ms.
+VH_API void stopTitleInput(); // End unattended dev title-screen input.
 VH_API void blockGameInput(uint32_t what);
 // Every pad ViceHook reads, merged: XInput pads (Xbox pads, and anything
 // DS4Windows or Steam shows as one) and, under a layer that reads controllers

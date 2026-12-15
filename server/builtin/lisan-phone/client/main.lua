@@ -16,6 +16,11 @@ RegisterKeyMapping('+phone', 'Open phone', 'keyboard', 'F1')
 RegisterCommand('+phone', toggle, false)
 RegisterCommand('-phone', function() end, false)
 
+RegisterNUICallback('selftest', function(data, cb)
+    print('render ' .. tostring(data.app) .. (data.ok and ' ok' or ' failed'))
+    cb({ ok = true })
+end)
+
 RegisterNUICallback('close', function(_, cb)
     setOpen(false)
     cb({ ok = true })
