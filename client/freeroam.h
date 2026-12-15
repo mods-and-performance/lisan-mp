@@ -36,6 +36,7 @@ struct State {
     int killed = 0;
     bool release = false;              // a story script was ended: give the player back (cameras, tasks)
     bool released = false;             // done once: the story starts its script again every second or so
+    radar::SpawnCamGate camGate;       // waits for save-load establishing camera to hand off before teleporting
 } g;
 
 std::vector<float> floats(const std::string& s) {
@@ -200,6 +201,7 @@ void step(Ped me, uint64_t now) {
     bool up = me.valid() && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && CAM::IS_SCREEN_FADED_IN();
     if (!up) {
         g.readySince = 0;
+        g.camGate.reset();
         return;
     }
     if (!g.readySince) g.readySince = now;
@@ -226,11 +228,29 @@ void step(Ped me, uint64_t now) {
         CAM::RENDER_SCRIPT_CAMS(FALSE, FALSE, 0, TRUE, FALSE, 0);
         TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
         ENTITY::FREEZE_ENTITY_POSITION(me, FALSE);
+        if (nativeExists(0xE8643D5FAC8C2171ull)) HUD::UNLOCK_MINIMAP_ANGLE();
         logf("freeroam: script cameras off, player tasks cleared");
         g.placed = false;
         g.tries = 0;
     }
-    if (!g.placed && (g.haveLocalSpawn || g.serverSpawn)) place(me, now);
+    if (!g.placed && (g.haveLocalSpawn || g.serverSpawn)) {
+        // Wait for the save-load establishing camera swoop to hand control to the gameplay camera before
+        // teleporting: yanking the player away mid-swoop can abort the load script before it restores HUD/radar.
+        bool gpCam = !nativeExists(0xB7CB1BED799F158Eull) || CAM::IS_GAMEPLAY_CAM_RENDERING() != 0;
+        bool cineCam = nativeExists(0xCE552407408387F8ull) && CAM::IS_CINEMATIC_CAM_RENDERING() != 0;
+        if (g.camGate.ready(gpCam, cineCam, g.released, g.readySince, now)) {
+            if (g.camGate.waitLogged) {
+                logf("freeroam: camera ready for spawn placement (gpCam=%d cineCam=%d released=%d)",
+                     static_cast<int>(gpCam), static_cast<int>(cineCam), static_cast<int>(g.released));
+                g.camGate.waitLogged = false;
+            }
+            place(me, now);
+        } else if (!g.camGate.waitLogged) {
+            g.camGate.waitLogged = true;
+            logf("freeroam: waiting for establishing camera before spawn teleport (gpCam=%d cineCam=%d)",
+                 static_cast<int>(gpCam), static_cast<int>(cineCam));
+        }
+    }
 }
 
 }  // namespace freeroam

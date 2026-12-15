@@ -51,6 +51,8 @@
 #include "moved.h"
 #include "prompts_bridge.h"
 #include "interiors.h"
+#include "nui.h"
+#include "radar.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -4629,6 +4631,7 @@ void goTo(const std::vector<uint8_t>& b) {
 
 namespace chauffeur { void heard(std::string line); }
 namespace gphone { bool command(const std::string& line, bool dev, Ped me, uint64_t now); }
+namespace radar_rt { bool command(const std::string& line, bool dev, Ped me); }
 // A line we typed, to the server (KIND_CHAT); it comes back to us with everyone else's copy.
 void ui::sendChat(const std::string& line) {
     if (line == "/props" || line.rfind("/props ", 0) == 0) {
@@ -4645,6 +4648,7 @@ void ui::sendChat(const std::string& line) {
     if (entsCommand(line) || markCommand(line)) return;
     if (prompts::command(line)) return;
     if (gphone::command(line, g_cfg.dev, PLAYER::PLAYER_PED_ID(), nowMs())) return;  // the game's phone research (gphone.h)
+    if (radar_rt::command(line, g_cfg.dev, PLAYER::PLAYER_PED_ID())) return;  // /radar dev toggle & diagnostics (radar_game.h)
     // A client script's RegisterCommand runs here first, as in FiveM; only what none has goes to the server (run 5:
     // /nuifocus went out as chat).
     if (scripts::command(line)) return;
@@ -5836,6 +5840,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "combatsync.h"
 #include "probes.h"
 #include "gphone.h"
+#include "radar_game.h"
 
 void tickBody();
 // A pass of ours over 500 ms: the game stood still for it (a copy being made waits up to 300 ticks).
@@ -6764,6 +6769,7 @@ void tickBody() {
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
     settings::frame(now);
     interiors_rt::step(me, now);
+    radar_rt::step(me, now);
     if (g_cfg.dev && g_cfg.pillarProbes) probes::step(me, now);
     if (g_cfg.dev) gphone::step(me, now);  // /gphone: the game's own phone, research (docs/GAME-PHONE.md)
 }
