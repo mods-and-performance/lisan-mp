@@ -20,7 +20,7 @@ if #objects:GetByOwner(owner) == 0 then
 end
 ```
 
-- `Create(model, coords, rot[, options])` returns a positive placement ID or nil for an invalid placement or persistent creation without a database. Pass the game's nonzero 64-bit model key as a Lua integer (hex literals preserve the high bit). Coordinates and rotation accept vector3, arrays or x/y/z tables. Rotation passes all three components directly to SET_ENTITY_ROTATION in order 2. Verify units and pivot in game.
+- `Create(model, coords, rot[, options])` returns a positive placement ID or nil for an invalid placement or persistent creation without a database. Pass the game's nonzero 64-bit model key as a Lua integer (hex literals preserve the high bit). Coordinates and rotation accept vector3, arrays or x/y/z tables. Rotation passes all three components in radians directly to SET_ENTITY_ROTATION in order 2. The build tool converts degree snap increments to radians, and furniture converts seat offsets from degrees before adding object yaw. Verify the pivot in game.
 - Defaults are bucket 0, empty owner, transient lifetime and empty state. Owner is at most 64 UTF-8 bytes. State supports eight keys of 1–32 bytes each, with boolean, numeric or string values of at most 64 bytes each after MessagePack encoding. Invalid argument types can raise Lua errors.
 - `Move(id, coords, rot[, bucket])` keeps the bucket when omitted. `Remove(id)`, `Move` and `SetState(id, key, value)` return success booleans. State is metadata. A resource decides what opening a safe or switching a TV on does.
 - `GetByOwner(owner)` returns an array of copies with id, model, coords, rot, bucket, owner, persistent and state. The two triples are indexed from 1.

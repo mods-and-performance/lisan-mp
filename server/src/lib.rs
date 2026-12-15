@@ -24,6 +24,8 @@ mod survey;
 #[cfg(test)]
 mod survey_tests;
 #[cfg(test)]
+mod heading_tests;
+#[cfg(test)]
 mod crewwar_tests;
 mod vehicles;
 mod objects;

@@ -14,12 +14,14 @@ Use the phase-test config with `set dev 1`, or grant a tester `command.survey` t
 | Work | Destination |
 | --- | --- |
 | Interior templates, exterior doors, inside spawns and exits | The configured live `places.json`, seeded from the interior catalogue. Place and door sync runs immediately. Use [the place editor](PLACES.md) for native interior probes and corrections. |
-| Homes, businesses and private garage properties | `lisan-property/properties.json`. Businesses share the door and spawn of their property. |
+| Homes, businesses and private garage properties | `lisan-property/properties.json`. Headings here use degrees. Businesses share the door and spawn of their property. |
 | Garage bays including upgrades, exits, public lots, impound, shops, showroom, delivery and test drive | `lisan-garages/garages.json`. Headings here use degrees. |
 | Dealers, jail, rotating markets and turf | `lisan-crime/data/{crime,blackmarket,turf}.json`. Individual progress flags keep partial surveys resumable until all points are recorded and `coordsTodo` clears. Polygon vertices use XY. |
 | Job desks, vehicle spawns, taxi and freight stops | `lisan-workjobs/routes.json`. Unsurveyed stops retain their Lua defaults. |
 
-The server uses the latest player pose, with headings in radians except for garage data. It resolves resource overrides before built-ins. Each save validates the edited JSON, preserves unrelated text, backs up the previous version beside the file as `.json.bak` and renames a temporary file into place. The backup covers **one edit**. Keep a separate copy before a long pass. Review the diff and restart the server to reload resource data. Restore a backup with the server stopped.
+The server captures the latest player heading in radians. Places, crime (including jail), black markets, turf centres and work routes keep radians. Polygon corners have no heading. Only `properties.json` and `garages.json` store degrees. Their Lua parsers convert back to radians once, including door, spawn, tender, bay and showroom points. A west-facing capture writes 90 in these two files and about 1.5707963 elsewhere. If an earlier survey wrote radians into property points, convert those headings to degrees or resurvey them. Values near zero cannot reliably identify the unit.
+
+The server resolves resource overrides before built-ins. Each save validates the edited JSON, preserves unrelated text, backs up the previous version beside the file as `.json.bak` and renames a temporary file into place. The backup covers **one edit**. Keep a separate copy before a long pass. Review the diff and restart the server to reload resource data. Restore a backup with the server stopped.
 
 ## Furniture
 

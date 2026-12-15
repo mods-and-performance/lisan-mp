@@ -142,7 +142,7 @@ end)
 RegisterNetEvent('lisan-furniture:sit', function(objectId, model, coords, rot)
     local ped = PlayerPedId()
     local off = Config.SeatOffsets[model] or Config.DefaultSeat
-    local heading = (rot and rot[3] or rot.z or 0) + (off.heading or 0)
+    local heading = (rot and (rot[3] or rot.z) or 0) + math.rad(off.heading or 0)
     SetEntityCoords(ped, coords[1] + off.forward, coords[2] + off.right, coords[3] + off.up, false, false, false, false)
     SetEntityHeading(ped, heading)
     FreezeEntityPosition(ped, true)

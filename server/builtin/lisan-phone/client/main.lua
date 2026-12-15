@@ -30,7 +30,7 @@ RegisterNUICallback('rpc', function(data, cb)
     pending[id] = cb
     if data.method == 'gallery.snap' then
         data.args = data.args or {}
-        data.args.heading = Citizen.InvokeNative(0x91D0AAF83DCF226A, PlayerPedId(), Citizen.ResultAsFloat())
+        data.args.heading = math.deg(Citizen.InvokeNative(0x91D0AAF83DCF226A, PlayerPedId(), Citizen.ResultAsFloat())) -- gallery stores degrees
     end
     TriggerServerEvent('lisan-phone:rpc', id, data.method, data.args or {})
 end)

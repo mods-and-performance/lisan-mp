@@ -4605,7 +4605,7 @@ void markStep(Ped me) {
 }
 
 // /tp <name> (the server's chat command): the server knows where everyone is and says where to go (KIND_GOTO: f32 x, y,
-// z, heading, then the player's name). The game's own teleport, as autotest's (it waits for the place to load).
+// z, heading in radians, then the player's name). The game's own teleport, as autotest's (it waits for the place to load).
 void goTo(const std::vector<uint8_t>& b) {
     if (b.size() < 18) return;
     float f[4];
@@ -5708,9 +5708,9 @@ void autotestStep(Ped me, uint64_t now) {
     }
     if (pt.keys == 5 && in > static_cast<uint64_t>(g_at.tpDone + 1) * 6000) {
         ++g_at.tpDone;
-        float h = ENTITY::GET_ENTITY_HEADING(me) / 57.29578f;
+        float h = ENTITY::GET_ENTITY_HEADING(me);
         Vector3 to = vec(at.x - std::sin(h) * 20.0f, at.y + std::cos(h) * 20.0f, at.z + 0.5f);
-        PLAYER::START_PLAYER_TELEPORT(PLAYER::GET_PLAYER_INDEX(), to, ENTITY::GET_ENTITY_HEADING(me), TRUE, TRUE, TRUE, FALSE, FALSE, FALSE);
+        PLAYER::START_PLAYER_TELEPORT(PLAYER::GET_PLAYER_INDEX(), to, h, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE);
         logf("autotest: teleport %d, 20 m ahead", g_at.tpDone);
         g_at.lastOrder = now + 1500;  // a new walk order after the teleport lands
     }

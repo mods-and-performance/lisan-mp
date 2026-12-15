@@ -586,6 +586,7 @@ if IS_SERVER then
 	function ReleaseRoutingBucket(bucket) return host.free_bucket(math.tointeger(tonumber(bucket) or 0) or 0) end
 	-- Server-side teleport of a player (the ped of a player is its id): the game's own, as /tp.
 	function SetEntityCoords(ent, x, y, z) host['goto'](math.tointeger(tonumber(ent) or 0) or 0, tonumber(x) or 0.0, tonumber(y) or 0.0, tonumber(z) or 0.0, 0.0, '') end
+	-- Heading is in radians, as in poses, places and KIND_GOTO.
 	function TeleportPlayer(id, x, y, z, heading, label)
 		return host['goto'](math.tointeger(tonumber(id) or 0) or 0, tonumber(x) or 0.0, tonumber(y) or 0.0, tonumber(z) or 0.0, tonumber(heading) or 0.0, label and tostring(label) or '')
 	end

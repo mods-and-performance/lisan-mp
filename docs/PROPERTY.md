@@ -26,13 +26,13 @@ Edited without code; read at resource start (`property_file` convar names anothe
 | `kind` | `home`, `yacht`, `garage`, `marina`, `hangar`, `helipad` or `business` |
 | `interior` | Name in the interiors/places catalogue (`docs/PLACES.md`, `docs/INTERIORS.md`). Resolved via `exports.places:Resolve` |
 | `place` | Optional explicit place id in `places.json` (defaults to matching `id`, `id` with `_`, then `interior`) |
-| `door` | `[x, y, z, heading]` outside the door, or `null` to inherit from `places.json` |
-| `spawn` | `[x, y, z, heading]` inside, or `null` to inherit `interior_spawn` from `places.json` |
+| `door` | `[x, y, z, heading in degrees]` outside the door, or `null` to inherit from `places.json` |
+| `spawn` | `[x, y, z, heading in degrees]` inside, or `null` to inherit `interior_spawn` from `places.json` |
 | `price` | Dollars, at least 1 |
 | `rent` | Dollars per in-game week; 0 means not for rent |
 | `maxKeys` | Spare keys beside the owner |
 | `storageSlots` | The storage size the place advertises (see open questions) |
-| `tender`, `tenderModel`, `tenderSpawn` | Optional (yachts): dealership boat id (default `dinghy`), optional 64-bit hex model key override, and `[x, y, z, heading]` water spawn point (`null` until surveyed) |
+| `tender`, `tenderModel`, `tenderSpawn` | Optional (yachts): dealership boat id (default `dinghy`), optional 64-bit hex model key override, and `[x, y, z, heading in degrees]` water spawn point (`null` until surveyed) |
 
 Bad entries are skipped with a line in the console. Seeded: ten homes from a trailer in the Keys ($45,000) to a
 penthouse ($2,500,000), two yachts (`vc-yacht-bay`, `keys-superyacht`), two garages, two marinas (`keys-marina`,
