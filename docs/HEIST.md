@@ -105,6 +105,8 @@ A ready example is in `testdata/heist/plans.txt`. Its payout adds a bonus on top
 - `prep_item item=<name>`: one of the crew has the item in their inventory (`player:<account>`, the inventory's own
   name for the item), at `at` if given. The server asks the inventory every 2 s for those of the crew who are there. It
   needs the database (`vimp_db`); without one, a plan with an item stage does not start.
+- `hack at=... hold=<s>`: minigame-free security bypass timer; at least one alive crew member stays within `radius`
+  (default 4 m) for `hold` seconds (default 20 s). Leaving resets progress. Dispatches police (`police = true`).
 - `hit at=...`: the robbery, as above, at that place (a saved store or not; radius default 15). Only the crew's players
   start it or join it. The take is capped by the place's till, as a store's is. Leaving with nothing ends the heist.
 - `getaway at=... hold=<s>`: instead of just losing the police, each of the crew gets to the drop-off and stays `hold`

@@ -483,6 +483,7 @@ pub fn builtin_resource(name: &str) -> Option<PathBuf> {
         "lisan-furniture" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-furniture"),
         "prompts" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/prompts"),
         "lisan-property" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-property"),
+        "lisan-crime" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-crime"),
         _ => return None,
     };
     if dir.join("fxmanifest.lua").is_file() {
