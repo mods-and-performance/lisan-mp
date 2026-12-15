@@ -71,6 +71,7 @@ endfunction()
 embed_lua("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/vehicles.lua" vehicles_lua kVehiclesLua)
 embed_lua("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/prelude.lua" prelude_lua kPreludeLua)
 embed_lua("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/prelude_compat.lua" prelude_compat_lua kPreludeCompatLua)
+embed_lua("${CMAKE_CURRENT_SOURCE_DIR}/../data/interiors.json" interiors_json kInteriorsJson)
 
 # libopus (BSD-3-Clause) for the voice chat, built from source: tools/fetch-opus.ps1 puts it in
 # third_party/opus.
@@ -172,6 +173,10 @@ target_compile_options(shared_stars_test PRIVATE /W4 /EHsc /utf-8)
 # probes_test: developer pillar probes gating, order, stop cleanup and timeouts (probes.h), no game.
 add_executable(probes_test probes_test.cpp)
 target_compile_options(probes_test PRIVATE /W4 /EHsc /utf-8)
+
+# interiors_test: interior catalogue JSON parser, enter/exit state machine, door locks, and /interior parser (interiors.h), no game.
+add_executable(interiors_test interiors_test.cpp)
+target_compile_options(interiors_test PRIVATE /W4 /EHsc /utf-8)
 
 # phone_rules_test: which program's sound is taken, whose mute is undone (phone_rules.h), no phone and no game.
 add_executable(phone_rules_test phone_rules_test.cpp)

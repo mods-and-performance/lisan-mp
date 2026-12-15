@@ -46,6 +46,7 @@
 #include "radio_gate.h"
 #include "world_sync.h"
 #include "moved.h"
+#include "interiors.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -4007,6 +4008,7 @@ void rideStep(Ped me) {
 
 namespace csync { bool g_revivePrompt = false; }
 #include "heist.h"
+#include "interiors_game.h"
 
 // No jacking a friend: getting into the driver's seat of a car another player drives (the game would pull them out,
 // "if he's on my team I don't want to rob him", 2026-12-11) turns into getting in beside them. Every player is a
@@ -4607,6 +4609,7 @@ namespace chauffeur { void heard(std::string line); }
 // A line we typed, to the server (KIND_CHAT); it comes back to us with everyone else's copy.
 void ui::sendChat(const std::string& line) {
     if (carCommand(line) || rideCommand(line) || heist::command(line)) return;  // ours, not the server's
+    if (interiors_rt::command(line)) return;
     if (entsCommand(line) || markCommand(line)) return;
     // A client script's RegisterCommand runs here first, as in FiveM; only what none has goes to the server (run 5:
     // /nuifocus went out as chat).
@@ -6720,6 +6723,7 @@ void tickBody() {
     voiceui::draw(now);
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
     settings::frame(now);
+    interiors_rt::step(me, now);
     if (g_cfg.dev && g_cfg.pillarProbes) probes::step(me, now);
 }
 
