@@ -46,6 +46,7 @@
 #include "radio_gate.h"
 #include "world_sync.h"
 #include "moved.h"
+#include "prompts_bridge.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -928,6 +929,7 @@ void sendBlob(uint8_t kind, const std::vector<uint8_t>& body) {
 #include "emotes.h"
 namespace ui { void onChat(const std::vector<uint8_t>& body); }
 namespace heist { void onBlob(const std::vector<uint8_t>& body); }
+namespace prompts { void onBlob(const std::vector<uint8_t>& body); }
 namespace csync {
 void hello();
 bool onBlob(uint8_t kind, const std::vector<uint8_t>& body, uint64_t now);
@@ -1037,6 +1039,7 @@ void onItem(const Item& it, uint64_t now) {
             else if (it.blobKind == look::kOutfit) clothes::receiveOutfit(body);
             else if (it.blobKind == 10) goTo(body);  // KIND_GOTO: the answer to our /tp
             else if (it.blobKind == 11) heist::onBlob(body);  // KIND_HEIST
+            else if (it.blobKind == 25) prompts::onBlob(body);
             else if (csync::onBlob(it.blobKind, body, now)) {}
             else scripts::onBlob(it.blobKind, body);
         }
@@ -4007,25 +4010,28 @@ void rideStep(Ped me) {
 
 namespace csync { bool g_revivePrompt = false; }
 #include "heist.h"
+#include "prompts.h"
 
 // No jacking a friend: getting into the driver's seat of a car another player drives (the game would pull them out,
 // "if he's on my team I don't want to rob him", 2026-12-11) turns into getting in beside them. Every player is a
 // friend for now. no_jack=0: off.
 uint64_t g_noJackAt = 0;
-bool g_enterPadHeld = false;
-bool g_enterKeyHeld = false;
-bool g_enterPressed = false;
-bool g_enterWasPad = false;
 void onNoJackKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
     if (key == VK_GAMEPAD_Y) {
-        g_enterPadHeld = !isUp;
-        if (!isUp && !wasDown) { g_enterPressed = true; g_enterWasPad = true; }
+        prompts::g_enterPadHeld = !isUp;
+        if (!isUp && !wasDown) {
+            prompts::g_enterPressed = true;
+            prompts::g_enterWasPad = true;
+        }
     } else if (key == 'F') {
         if (isUp) {
-            g_enterKeyHeld = false;
+            prompts::g_enterKeyHeld = false;
         } else if (!ui::g_typing && !ui::g_menuOpen) {
-            g_enterKeyHeld = true;
-            if (!wasDown) { g_enterPressed = true; g_enterWasPad = false; }
+            prompts::g_enterKeyHeld = true;
+            if (!wasDown) {
+                prompts::g_enterPressed = true;
+                prompts::g_enterWasPad = false;
+            }
         }
     }
 }
@@ -4104,10 +4110,10 @@ void noJackStep(Ped me, uint64_t now) {
         if (wasInAny && !inAny) leftCarAt = now;
         wasInAny = inAny;
 
-        bool pressed = g_enterPressed;
-        bool wasPad = g_enterWasPad;
-        g_enterPressed = false;
-        bool enterHeld = g_enterPadHeld || g_enterKeyHeld;
+        bool pressed = prompts::g_enterPressed;
+        bool wasPad = prompts::g_enterWasPad;
+        prompts::g_enterPressed = false;
+        bool enterHeld = prompts::g_enterPadHeld || prompts::g_enterKeyHeld;
 
         if (blockUntilRelease) {
             blockGameInput(VH_BLOCK_PAD_ENTER);
@@ -4150,7 +4156,7 @@ void noJackStep(Ped me, uint64_t now) {
                     Vector3 m = ENTITY::GET_ENTITY_COORDS(me, FALSE);
                     logf("car entry: stopped after %llu ms without getting in (%s): %s, exists %d, mission %d, lock %d, "
                          "driver %d, %.1f m | ragdoll %d, health %d, menu %d, chat %d",
-                         (unsigned long long)(now - trySince), g_enterWasPad ? "pad" : "key", what, exists ? 1 : 0,
+                         (unsigned long long)(now - trySince), prompts::g_enterWasPad ? "pad" : "key", what, exists ? 1 : 0,
                          exists ? (int)ENTITY::IS_ENTITY_A_MISSION_ENTITY(tryCar) : -1,
                          exists ? VEHICLE::GET_VEHICLE_DOOR_LOCK_STATUS(tryCar) : -1,
                          exists && pedInSeat(tryCar, -1).valid() ? 1 : 0,
@@ -4608,6 +4614,7 @@ namespace chauffeur { void heard(std::string line); }
 void ui::sendChat(const std::string& line) {
     if (carCommand(line) || rideCommand(line) || heist::command(line)) return;  // ours, not the server's
     if (entsCommand(line) || markCommand(line)) return;
+    if (prompts::command(line)) return;
     // A client script's RegisterCommand runs here first, as in FiveM; only what none has goes to the server (run 5:
     // /nuifocus went out as chat).
     if (scripts::command(line)) return;
@@ -6458,6 +6465,7 @@ void goOffline(Ped me) {
     emotes::reset();
     g_online = false;
     csync::leaveCombat();
+    prompts::reset();
     g_myId = -1;
     g_refused.clear();
     g_lastFromServer = 0;
@@ -6503,6 +6511,7 @@ void tickBody() {
     csync::downFrame(me, now);
     csync::carryFrame(me, now);
     heist::step(me, now);
+    prompts::step(me, now);
     { perfspan::Span span(perfspan::g_people); people::step(me, now); }
     police::step(me, now);
     csync::step(me, now);
@@ -6766,6 +6775,9 @@ void scriptMain() {
         env.camera = camForScripts;
         env.targets = scriptTargets;
         scripts::init(env, g_dir);
+        ::prompts_bridge::set(
+            [](const ::prompts_bridge::Spec& s) { return prompts::add(s); },
+            [](uint32_t id) { return prompts::remove(id); });
     }
     g_autojoin = iniString("autojoin", "1") != "0";
     g_online = g_autojoin;

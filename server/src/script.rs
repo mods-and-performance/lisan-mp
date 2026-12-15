@@ -38,6 +38,8 @@ pub enum Out {
     VoiceMuted { id: u16, muted: bool },
     /// Routing buckets: SetPlayerRoutingBucket and the rest (`Core::routing`).
     Routing(Routing),
+    /// Resend KIND_PROMPT sync (`Core::prompt_sync_to`).
+    PromptSync { target: i32 },
     Outfit(u16, Vec<u8>),
     Revive(u16),
     DownConfig(String, String),
@@ -75,7 +77,7 @@ fn metadata(m: &Manifest, key: &str) -> Vec<String> {
 }
 
 #[derive(Default)]
-struct Host {
+pub(crate) struct Host {
     inventory: crate::inventory::Queue,
     garage: crate::vehicles::Shared,
     crews: crate::crews::Shared,
@@ -87,7 +89,7 @@ struct Host {
     states: HashMap<String, HashMap<String, (Vec<u8>, bool)>>,
     /// command -> (resource, restricted)
     commands: HashMap<String, (String, bool)>,
-    out: Vec<Out>,
+    pub(crate) out: Vec<Out>,
     acl: Acl,
     money: Vec<crate::economy::Call>,
     sql: Vec<crate::oxmysql::Call>,
@@ -99,6 +101,7 @@ struct Host {
     downed: Vec<u16>,
     /// carried player id -> carrier id
     carry_by: HashMap<u16, u16>,
+    pub(crate) prompts: Option<crate::prompts::Shared>,
 }
 
 pub struct Runtime {
@@ -481,6 +484,7 @@ impl Runtime {
         crate::inventory::install(lua, &t, &res, host.lock().unwrap().inventory.clone())?;
         crate::vehicles::install(lua, &t, host.lock().unwrap().garage.clone())?;
         crate::crews::install(lua, &t, host.lock().unwrap().crews.clone())?;
+        crate::prompts::install(lua, &t, host.clone())?;
         t.set("outfit", crate::outfits::binding(lua, {
             let h = host.clone();
             move |id, data| {
@@ -796,6 +800,8 @@ impl Runtime {
 
     /// exports.vimp:GetCrew, GetCrewMembers, IsInCrew read these crews.
     pub fn attach_crews(&self, core: &crate::Core) { self.host.lock().unwrap().crews = core.crews.clone(); }
+
+    pub fn attach_prompts(&self, core: &crate::Core) { self.host.lock().unwrap().prompts = Some(core.prompts.clone()); }
 
     /// A server event of the server's own (`ScriptIn::Server`): to every resource's AddEventHandler, no source.
     pub fn server_event(&mut self, name: &str, args: &[u8]) {

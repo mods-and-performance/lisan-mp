@@ -215,6 +215,7 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
     let mut rt = Runtime::new(loaded.convars.clone());
     rt.attach_garage(core);
     rt.attach_crews(core);
+    rt.attach_prompts(core);
     for l in cfg.ignored.iter().filter(|l| is_ace(l)) {
         rt.command(l, 0);
     }
@@ -243,6 +244,13 @@ fn handle_out(rt: &mut Runtime, core: &mut Core) {
             Out::Revive(id) => { core.revive(id); }
             Out::DownConfig(name, value) => core.down_config(&name, &value),
             Out::Routing(r) => core.routing(r),
+            Out::PromptSync { target } => {
+                if target < 0 {
+                    core.prompt_sync_all();
+                } else {
+                    core.prompt_sync_to(target as u16);
+                }
+            }
         }
     }
 }
@@ -256,7 +264,10 @@ fn handle_in(rt: Option<&mut Runtime>, core: &mut Core) {
     let Some(rt) = rt else {
         for i in ins {
             match i {
-                ScriptIn::ScriptsReady { id } => core.send_resources(id),
+                ScriptIn::ScriptsReady { id } => {
+                    core.send_resources(id);
+                    core.prompt_sync_to(id);
+                }
                 ScriptIn::Hit { from, target, damage, weapon } => core.deliver_hit(from, target, damage, weapon),
                 _ => {}
             }
@@ -283,6 +294,7 @@ fn handle_in(rt: Option<&mut Runtime>, core: &mut Core) {
                     core.send_blob(t, blob::KIND_STATE, &blob::state(&bag, &key, &value));
                 }
                 core.send_resources(id);
+                core.prompt_sync_to(id);
             }
             ScriptIn::Event { from, name, args } => rt.net_event(from, &name, &args),
             ScriptIn::Server { name, args } => rt.server_event(&name, &args),

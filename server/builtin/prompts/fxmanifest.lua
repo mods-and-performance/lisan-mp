@@ -1,0 +1,7 @@
+fx_version 'cerulean'
+game 'common'
+name 'prompts'
+description 'Interaction points: hold Triangle or E (docs/PROMPTS.md)'
+lua54 'yes'
+client_script 'client.lua'
+server_script 'server.lua'
