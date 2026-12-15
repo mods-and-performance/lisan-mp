@@ -183,6 +183,10 @@ target_compile_options(interiors_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(gphone_test gphone_test.cpp)
 target_compile_options(gphone_test PRIVATE /W4 /EHsc /utf-8)
 
+# radar_test: defensive radar visibility guard, establishing-cam gate, and /radar command parser (radar.h), no game.
+add_executable(radar_test radar_test.cpp)
+target_compile_options(radar_test PRIVATE /W4 /EHsc /utf-8)
+
 # phone_rules_test: which program's sound is taken, whose mute is undone (phone_rules.h), no phone and no game.
 add_executable(phone_rules_test phone_rules_test.cpp)
 target_compile_options(phone_rules_test PRIVATE /W4 /EHsc /utf-8)

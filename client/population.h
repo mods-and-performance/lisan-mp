@@ -30,6 +30,7 @@ struct State {
     int beforePeds = 0, beforeVehs = 0;  // within 150 m just before a clear, for "cleared: N fewer"
     bool oneSecLogged = true;
     bool roadsOff = false;
+    radar::SpawnCamGate camGate;
 } g;
 
 // Our ped's position inside its entity: three floats within 0.5 m of our coordinates, either in the entity itself
@@ -191,10 +192,16 @@ void step(Ped me, uint64_t now) {
     bool up = me.valid() && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && CAM::IS_SCREEN_FADED_IN();
     if (!up) {
         g.upSince = 0;
+        g.camGate.reset();
         return;
     }
     if (!g.upSince) g.upSince = now;
     if (now - g.upSince < 3000) return;
+    if (!g.lastClear) {
+        bool gpCam = !nativeExists(0xB7CB1BED799F158Eull) || CAM::IS_GAMEPLAY_CAM_RENDERING() != 0;
+        bool cineCam = nativeExists(0xCE552407408387F8ull) && CAM::IS_CINEMATIC_CAM_RENDERING() != 0;
+        if (!g.camGate.ready(gpCam, cineCam, freeroam::g.released || g_cfg.topCam > 0.0f, g.upSince, now)) return;
+    }
     if (crowd::g_stoppedAt && now < crowd::g_stoppedAt + crowd::kLeaveMs) return;
     // Not while we rob or the police are after us: the clerk, the customers and the police are the game's own people.
     if (heist::g_law || heist::g_inside == 1) return;
