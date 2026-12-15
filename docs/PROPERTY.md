@@ -103,6 +103,7 @@ whose payment fails is put back in the safe.
 | `/property lock\|unlock <id>` | Owner or key holder |
 | `/property key\|unkey <id> <player>`, `/property guest\|unguest <id> <player>` | Owner |
 | `/property openhouse\|crew <id> on\|off` | Owner |
+| `/property keysbuild <id> on\|off` | Owner: key holders may use build mode |
 | `/property ring <id>`, `/property letin <id> <player>` | Doorbell |
 | `/property store\|take <item> <n>` | Stash of the place you are in |
 | `/property safe`, `/property deposit\|withdraw clean\|dirty <n>` | Safe of the place you are in |
@@ -121,7 +122,8 @@ whose payment fails is put back in the safe.
 | `GetStashId(id)`, `GetSafe(player, id)`, `StashMove(...)`, `SafeMove(...)` | Storage |
 | `Buy`, `Rent`, `Mortgage(player, id, cb)`, `Quote(id, mode)` | `cb(ok, err, property)` |
 | `SellBack(player, id, cb)`, `EndRent(player, id, cb)`, `Transfer(player, id, target, cb)` | |
-| `GiveKey`, `RemoveKey`, `AddGuest`, `RemoveGuest`, `SetLocked`, `IsLocked`, `SetOpenHouse`, `SetCrewAccess` | `ok, err` |
+| `GiveKey`, `RemoveKey`, `AddGuest`, `RemoveGuest`, `SetLocked`, `IsLocked`, `SetOpenHouse`, `SetCrewAccess`, `SetKeysBuild`, `IsKeysBuild` | `ok, err` (build setting: owner only) |
+| `CanBuild(player, id)`, `GetBuildZone(id)` | Build mode inside the property |
 | `Ring(player, id)`, `LetIn(player, id, target)` | Doorbell |
 | `PhoneCall(src, method, args, cb)` | The phone's `homes.*` calls |
 | `RunBilling(at?)`, `SetPropertyClock(t)`, `BuildAcquireRequestId`, `ParsePropertyList` | Tests and admins |
@@ -143,6 +145,7 @@ Events (server, `AddEventHandler`): `propertyBought(player, id, mode)`, `propert
 | `property_max_per_player` | 5 | Places per account |
 | `property_billing_seconds` | 60 | How often billing runs |
 | `property_file` | `properties.json` | Data file in the resource |
+| `property_build_radius` | 24 | Build-mode radius around spawn/door (metres, max 50) |
 
 ## Tables
 

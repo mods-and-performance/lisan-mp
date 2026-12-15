@@ -1,10 +1,10 @@
 # Usable furniture
 
-`ensure lisan-furniture` after `prompts`, `lisan-emotes`, and `lisan-inventory`. Each placed object’s `state.use` (or `shared/config.lua` `ModelUse` fallback) drives a Hold Triangle / **E** prompt when the prop streams in.
+`ensure lisan-property` then `ensure lisan-furniture` (after `prompts`, `lisan-emotes`, `lisan-inventory`).
 
 ## Permission
 
-`CanUsePropertyFurniture(player, owner)` in `server/permissions.lua` is the only gate. It calls `exports['lisan-property']:CanEnter` when that resource is started; otherwise it uses `FurnitureCanUse`, backed by `FurnitureGrantAccess` until property core lands.
+`CanUsePropertyFurniture(player, owner)` calls `exports['lisan-property']:CanEnter` when that resource is started. With `dev=1` only, the Rust `FurnitureGrantAccess` stub remains for offline scripts.
 
 ## Uses
 
@@ -14,22 +14,28 @@
 | sleep | Heal, short blackout wait | Sets bed respawn via `FurnitureSetBed` on `lisan-furniture:sleepDone` |
 | eat | Slow heal + emote | Range check |
 | shower | Clears blood/dirt/wetness natives | Range check |
-| wardrobe | Opens emote menu (outfits follow-up) | Range check |
-| storage | NUI → `stash:property:<id>` | `MoveItem` |
-| safe | NUI deposit/withdraw | `RemoveMoney` / `AddAccountMoney` on `safe:<id>:cash` and dirty wallet |
-| tv / radio | State sync (audio relay TBD) | Toggles `on` / `ch` in object state |
+| wardrobe | Outfit NUI (`GetPedDrawableVariation` / `SetPedComponentVariation`; syncs like normal edits) | Range check |
+| storage | NUI → property stash | `lisan-property` `StashMove` (inside only) |
+| safe | NUI deposit/withdraw | `lisan-property` `SafeMove` / `GetSafe` (one safe per property, not `safe:<id>:cash` accounts) |
+| tv / radio | Frontend radio in range; channel + volume persisted in object state | Toggles `on`, `ch`, `vol`; `lisan-furniture:mediaAdjust` |
 | gym | Lean emote + stamina native | One session per property per day (`FurnitureGym`) |
 | light | Local entity lights hint | Toggles `lit` in object state |
 
 All toggles and media state go through `exports.objects:SetState` on the server.
 
+## Property integration
+
+- Entering a property fires `propertyEntered` → `exports.objects:RefreshPlayer` and client `lisan-house:inside` (furniture prompts only while inside).
+- Exiting clears streaming state the same way.
+- Bed respawn on revive checks `CanEnter` for the saved property; otherwise default spawn.
+
 ## Build mode alignment
 
-Codex `data/furniture.json` should set `state.use` on create. Until it ships, set `use` in `objects:Create` options or extend `Config.ModelUse`.
+`lisan-build` sets `state.use` from `data/furniture.json` on purchase.
 
 ## Tests
 
-- `cargo test -p vimp-server furniture` and `script` furniture test
-- Offline client exes per roadmap (prompt flow covered by `prompts_test`)
+- `cargo test -p vimp-server house_phase1` — buy, enter, place pieces, safe, bed, visitor denied, build gate
+- `cargo test -p vimp-server property` and `furniture` unit tests
 
-In-game: prompts on streamed props, sit cancel, sleep respawn after revive, stash/safe with `vimp_db`, TV state visible to a second client — **not verified** in this worktree.
+In-game checks remain per `docs/ROADMAP.md`.
