@@ -38,6 +38,7 @@ fn phase_tour() {
     rt.attach_objects(&core);
     rt.attach_places(&core);
     rt.attach_prompts(&core);
+    rt.attach_menu(&core);
     rt.attach_crews(&core);
     rt.attach_garage(&core);
     for line in cfg.ignored {

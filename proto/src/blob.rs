@@ -71,6 +71,8 @@ pub const KIND_PROMPT: u8 = 25;
 /// Data-defined places and interiors: catalogue sync, enter/exit, and `/place` admin commands (`docs/PLACES.md`).
 /// Reserved blob kind 27 (`docs/ROADMAP.md`).
 pub const KIND_PLACE: u8 = 27;
+/// Server-driven F2 action menu: JSON catalogue sync and pick-by-id (`docs/MENU.md`).
+pub const KIND_MENU: u8 = 28;
 
 /// Server to client: full `places.json` UTF-8 payload.
 pub const PLACE_MSG_SYNC: u8 = 0;
@@ -471,6 +473,41 @@ pub fn place_enter(id: &str) -> Vec<u8> {
     v
 }
 
+/// Server to client: full menu JSON catalogue (UTF-8). Leading byte `MENU_MSG_SYNC`.
+pub const MENU_MSG_SYNC: u8 = 0;
+/// Client to server: run a row by id (`put_str(id)`).
+pub const MENU_MSG_PICK: u8 = 1;
+
+/// Server to client: replace the action menu rows with `json` (UTF-8).
+pub fn menu_sync(json: &str) -> Vec<u8> {
+    let mut v = Vec::with_capacity(1 + json.len());
+    v.push(MENU_MSG_SYNC);
+    v.extend_from_slice(json.as_bytes());
+    v
+}
+
+pub fn read_menu_sync(b: &[u8]) -> Option<&str> {
+    if b.first() != Some(&MENU_MSG_SYNC) {
+        return None;
+    }
+    std::str::from_utf8(&b[1..]).ok()
+}
+
+pub fn menu_pick(id: &str) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.push(MENU_MSG_PICK);
+    put_str(&mut v, id);
+    v
+}
+
+pub fn read_menu_pick(b: &[u8]) -> Option<String> {
+    if b.first() != Some(&MENU_MSG_PICK) {
+        return None;
+    }
+    let mut rest = &b[1..];
+    Some(take_str(&mut rest)?.to_string())
+}
+
 pub fn read_place_enter(b: &[u8]) -> Option<String> {
     if b.first() != Some(&PLACE_MSG_ENTER) {
         return None;
@@ -740,6 +777,16 @@ mod tests {
         assert_eq!(bucket, 0);
         assert_eq!(back, rows);
         assert_eq!(read_prompt_complete(&prompt_complete(42)), Some(42));
+    }
+
+    #[test]
+    fn menu_blob_round_trips() {
+        let sync = menu_sync(r#"{"v":1,"rows":[]}"#);
+        assert_eq!(read_menu_sync(&sync), Some(r#"{"v":1,"rows":[]}"#));
+        assert_eq!(read_menu_sync(&[1, 2, 3]), None);
+        let pick = menu_pick("home.enter");
+        assert_eq!(read_menu_pick(&pick).as_deref(), Some("home.enter"));
+        assert_eq!(read_menu_pick(&[0]), None);
     }
 
     #[test]
