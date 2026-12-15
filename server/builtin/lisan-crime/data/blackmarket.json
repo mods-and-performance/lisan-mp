@@ -1,0 +1,84 @@
+{
+  "_comment": "Hidden black market vendor locations rotating daily (UTC day index mod count). Coordinates marked coordsTodo=true await in-game survey.",
+  "locations": [
+    {
+      "id": "bm-docks-container",
+      "name": "Port Gellhorn Container Alley",
+      "area": "Port Gellhorn",
+      "coords": [-1460.0, -350.0, 3.0],
+      "heading": 1.2,
+      "coordsTodo": true
+    },
+    {
+      "id": "bm-ambrosia-silo",
+      "name": "Ambrosia Rust Silo",
+      "area": "Ambrosia",
+      "coords": [-650.0, 860.0, 6.0],
+      "heading": 0.4,
+      "coordsTodo": true
+    },
+    {
+      "id": "bm-keys-pier",
+      "name": "Grassy Key Old Pier",
+      "area": "Leonida Keys",
+      "coords": [-2240.0, -5890.0, 2.5],
+      "heading": -1.1,
+      "coordsTodo": true
+    },
+    {
+      "id": "bm-vice-underpass",
+      "name": "Vice Overpass Lockup",
+      "area": "Vice City",
+      "coords": [-140.0, 155.0, 5.0],
+      "heading": 2.3,
+      "coordsTodo": true
+    }
+  ],
+  "items": [
+    {
+      "id": "lockpick",
+      "label": "Lockpick",
+      "grams": 150,
+      "stackable": true,
+      "priceDirty": 250,
+      "priceClean": 400,
+      "category": "tool"
+    },
+    {
+      "id": "drill",
+      "label": "Thermal Drill",
+      "grams": 3500,
+      "stackable": false,
+      "priceDirty": 2500,
+      "priceClean": 4000,
+      "category": "tool"
+    },
+    {
+      "id": "lab_supplies",
+      "label": "Lab Supplies",
+      "grams": 500,
+      "stackable": true,
+      "priceDirty": 300,
+      "priceClean": 450,
+      "category": "lab"
+    },
+    {
+      "id": "burner_phone",
+      "label": "Burner Phone",
+      "grams": 200,
+      "stackable": true,
+      "priceDirty": 400,
+      "priceClean": 650,
+      "category": "tool"
+    },
+    {
+      "id": "pistol_9mm",
+      "label": "9mm Pistol",
+      "grams": 1200,
+      "stackable": false,
+      "priceDirty": 4500,
+      "priceClean": 7000,
+      "category": "weapon"
+    }
+  ]
+}

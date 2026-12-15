@@ -1,0 +1,94 @@
+{
+  "_comment": "Drug lab definitions, NPC street-deal spots, and jail place config. Coordinates marked coordsTodo=true await in-game survey.",
+  "labs": {
+    "weed": {
+      "label": "Hydroponic Weed Lab",
+      "installCost": 15000,
+      "supplyItem": "lab_supplies",
+      "supplyPerBatch": 2,
+      "outputItem": "weed_bag",
+      "outputLabel": "Weed Bag",
+      "outputGrams": 200,
+      "outputCount": 4,
+      "batchSeconds": 180,
+      "streetPrice": 350,
+      "alertChanceBp": 1500,
+      "propModel": "0x69A90EE1885248A2"
+    },
+    "coke": {
+      "label": "Cocaine Cutting Table",
+      "installCost": 45000,
+      "supplyItem": "lab_supplies",
+      "supplyPerBatch": 3,
+      "outputItem": "coke_brick",
+      "outputLabel": "Coke Brick",
+      "outputGrams": 500,
+      "outputCount": 2,
+      "batchSeconds": 300,
+      "streetPrice": 1200,
+      "alertChanceBp": 2500,
+      "propModel": "0x69A90EE1885248A2"
+    },
+    "meth": {
+      "label": "Cook Station",
+      "installCost": 30000,
+      "supplyItem": "lab_supplies",
+      "supplyPerBatch": 2,
+      "outputItem": "meth_bag",
+      "outputLabel": "Meth Bag",
+      "outputGrams": 300,
+      "outputCount": 3,
+      "batchSeconds": 240,
+      "streetPrice": 700,
+      "alertChanceBp": 2000,
+      "propModel": "0x69A90EE1885248A2"
+    }
+  },
+  "deals": [
+    {
+      "id": "deal-vice-beach",
+      "name": "Boardwalk Buyer",
+      "area": "Vice Beach",
+      "turfId": "vice-beach-strip",
+      "coords": [245.0, -975.0, 4.0],
+      "radius": 2.5,
+      "coordsTodo": true
+    },
+    {
+      "id": "deal-gellhorn",
+      "name": "Dockside Buyer",
+      "area": "Port Gellhorn",
+      "turfId": "port-gellhorn-docks",
+      "coords": [-1410.0, -310.0, 3.0],
+      "radius": 2.5,
+      "coordsTodo": true
+    },
+    {
+      "id": "deal-ambrosia",
+      "name": "Refinery Corner Buyer",
+      "area": "Ambrosia",
+      "turfId": "ambrosia-yard",
+      "coords": [-615.0, 825.0, 6.0],
+      "radius": 2.5,
+      "coordsTodo": true
+    },
+    {
+      "id": "deal-downtown",
+      "name": "Alley Buyer",
+      "area": "Vice City",
+      "turfId": "downtown-alleys",
+      "coords": [-95.0, 125.0, 5.0],
+      "radius": 2.5,
+      "coordsTodo": true
+    }
+  ],
+  "jail": {
+    "placeId": "leonida_jail",
+    "name": "Leonida Department of Corrections",
+    "cellCoords": [1680.0, 2513.0, 45.5, 0.0],
+    "releaseCoords": [1846.0, 2585.0, 45.7, 1.57],
+    "bucket": 0,
+    "radius": 30.0,
+    "coordsTodo": true
+  }
+}

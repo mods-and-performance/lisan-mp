@@ -1,0 +1,59 @@
+{
+  "_comment": "Gang turf zones. Supports shape 'circle' (center + radius) or 'polygon' (2D XY vertices + center for blip). Coordinates marked coordsTodo=true are placeholders pending in-game survey.",
+  "zones": [
+    {
+      "id": "vice-beach-strip",
+      "name": "Vice Beach Strip",
+      "area": "Vice Beach",
+      "shape": "circle",
+      "center": [240.0, -980.0, 4.0],
+      "radius": 85.0,
+      "cutBp": 1500,
+      "captureSeconds": 300,
+      "coordsTodo": true
+    },
+    {
+      "id": "port-gellhorn-docks",
+      "name": "Port Gellhorn Docks",
+      "area": "Port Gellhorn",
+      "shape": "polygon",
+      "center": [-1420.0, -320.0, 3.0],
+      "points": [
+        [-1500.0, -400.0],
+        [-1340.0, -400.0],
+        [-1340.0, -240.0],
+        [-1500.0, -240.0]
+      ],
+      "cutBp": 1800,
+      "captureSeconds": 300,
+      "coordsTodo": true
+    },
+    {
+      "id": "ambrosia-yard",
+      "name": "Ambrosia Refinery Yard",
+      "area": "Ambrosia",
+      "shape": "circle",
+      "center": [-620.0, 820.0, 6.0],
+      "radius": 95.0,
+      "cutBp": 2000,
+      "captureSeconds": 300,
+      "coordsTodo": true
+    },
+    {
+      "id": "downtown-alleys",
+      "name": "Downtown Back Alleys",
+      "area": "Vice City",
+      "shape": "polygon",
+      "center": [-100.0, 120.0, 5.0],
+      "points": [
+        [-180.0, 40.0],
+        [-20.0, 40.0],
+        [-20.0, 200.0],
+        [-180.0, 200.0]
+      ],
+      "cutBp": 1500,
+      "captureSeconds": 300,
+      "coordsTodo": true
+    }
+  ]
+}

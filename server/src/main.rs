@@ -260,8 +260,8 @@ fn handle_out(rt: &mut Runtime, core: &mut Core) {
             Out::PlaceEnter { player, place_id } => {
                 core.enter_place(player, &place_id);
             }
-            Out::PlaceExit { player } => {
-                core.exit_place(player, None);
+            Out::PlaceExit { player, place_id } => {
+                core.exit_place(player, place_id.as_deref());
             }
             Out::PlaceSyncAll => {
                 core.rebuild_place_prompts();

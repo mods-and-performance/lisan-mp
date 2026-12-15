@@ -47,6 +47,11 @@ RegisterNetEvent('lisan-phone:notify', function(note)
     SendNUIMessage({ action = 'notify', note = note or {} })
 end)
 
+RegisterNetEvent('lisan-phone:openApp', function(app, opts)
+    setOpen(true)
+    SendNUIMessage({ action = 'openApp', app = tostring(app or 'home'), opts = type(opts) == 'table' and opts or {} })
+end)
+
 AddEventHandler('onResourceStop', function(res)
     if res ~= GetCurrentResourceName() then return end
     if open then SetNuiFocus(false, false) end

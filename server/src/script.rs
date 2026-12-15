@@ -44,8 +44,8 @@ pub enum Out {
     PromptSync { target: i32 },
     /// Tell a player to enter a place (`KIND_PLACE` `PLACE_MSG_ENTER`).
     PlaceEnter { player: u16, place_id: String },
-    /// Tell a player to exit their current interior (`KIND_PLACE` `PLACE_MSG_EXIT`).
-    PlaceExit { player: u16 },
+    /// Tell a player to exit their current interior (`KIND_PLACE` `PLACE_MSG_EXIT`, with optional place_id fallback).
+    PlaceExit { player: u16, place_id: Option<String> },
     /// Rebuild door prompts and resend `KIND_PLACE` + `KIND_PROMPT` sync to all players.
     PlaceSyncAll,
     Outfit(u16, Vec<u8>),
@@ -2237,6 +2237,473 @@ mod tests {
         ] {
             assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
         }
+        assert_quiet(&core, &lines);
+        economy.shutdown();
+    }
+
+    #[test]
+    fn property_places_doors_enter_exit_locked_ring_unowned_and_distance() {
+        let mut rt = Runtime::new(std::collections::HashMap::new());
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("");
+        // Give keys_trailer and a public cafe real coordinates in the server place store.
+        {
+            let mut mgr = core.places.lock().unwrap();
+            let kt = mgr.store.find_mut("keys_trailer").expect("keys_trailer seed");
+            kt.door.pos = Some([100.0, 200.0, 5.0]);
+            kt.door.heading = 1.0;
+            kt.interior_spawn.pos = Some([300.0, 400.0, 15.0]);
+            kt.interior_spawn.heading = 1.5;
+            kt.exit_door.pos = Some([298.0, 400.0, 15.0]);
+            kt.exit_door.heading = -1.5;
+            let mut cafe = crate::places::Place::new("test_cafe".into(), "Test Cafe".into(), "public".into());
+            cafe.door.pos = Some([10.0, 20.0, 3.0]);
+            cafe.interior_spawn.pos = Some([12.0, 22.0, 3.0]);
+            mgr.store.upsert(cafe);
+            let mut prompts = core.prompts.lock().unwrap();
+            mgr.rebuild_door_prompts(&mut prompts);
+        }
+        rt.attach_places(&core);
+        rt.attach_prompts(&core);
+        let mut economy = crate::economy::Economy::start(crate::db::Db::open(":memory:".into(), 16).unwrap(), &mut core).unwrap();
+        rt.player_joined(1, "Ana", "", Some("ana"));
+        rt.player_joined(2, "Bo", "", Some("bo"));
+        rt.start(&load_builtin("oxmysql")).unwrap();
+        rt.start(&load_builtin("prompts")).unwrap();
+        rt.start(&load_builtin("lisan-phone")).unwrap();
+        rt.start(&load_builtin("lisan-jobs")).unwrap();
+        rt.start(&load_builtin("lisan-mdt")).unwrap();
+        rt.start(&load_builtin("lisan-property")).unwrap();
+        let mut lines = Vec::new();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "places, 0 held");
+
+        // 1. Coordinates resolved from places store (by keys_trailer matching keys-trailer).
+        let lua = rt.test_lua("lisan-property").unwrap();
+        lua.load(r#"
+            AddEventHandler('propertyDoorbell', function(id, pid)
+                print('bell|' .. id .. '|' .. tostring(pid))
+            end)
+            local c = ResolveCoords('keys-trailer')
+            local p = GetProperty('keys-trailer')
+            print(('resolved|%s|%.0f|%.0f|%.0f|%s'):format(
+                tostring(c and c.placeId),
+                c and c.door and c.door.x or -1,
+                c and c.spawn and c.spawn.x or -1,
+                c and c.exitDoor and c.exitDoor.x or -1,
+                tostring(p and p.doorKnown)
+            ))
+            AddMoney(1, 'bank', 100000, 'seed-ana-door', function(b) print('seed|' .. tostring(b)) end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "seed|100000");
+        assert!(lines.iter().any(|l| l.contains("resolved|keys_trailer|100|300|298|true")), "{lines:#?}");
+
+        // 2. Unowned property: place:enterRequested shows View / Buy + opens phone Homes app + arms confirm.
+        rt.set_player_pos(1, Some([100.5, 200.0, 5.0]));
+        rt.take_out();
+        let args_enter_1 = crate::places::enter_event_args("keys_trailer", 1, "Keys Trailer");
+        rt.dispatch_counted("place:enterRequested", &args_enter_1, Some(1));
+        let out = rt.take_out();
+        assert!(
+            out.iter().any(|o| matches!(o, Out::ClientEvent { target: 1, name, .. } if name == "lisan-phone:openApp")),
+            "expected lisan-phone:openApp on unowned door: {out:#?}"
+        );
+        assert!(
+            out.iter().any(|o| matches!(o, Out::ClientEvent { target: 1, name, args }
+                if name == "chat:addMessage" && String::from_utf8_lossy(args).contains("View / Buy Trailer on Grassy Key $45,000"))),
+            "expected View / Buy message: {out:#?}"
+        );
+        // Moving far away blocks confirm-buy; moving back to door completes purchase via /property confirm.
+        rt.set_player_pos(1, Some([500.0, 500.0, 5.0]));
+        rt.command("property confirm", 1);
+        let out_far = rt.take_out();
+        assert!(
+            out_far.iter().any(|o| matches!(o, Out::ClientEvent { target: 1, name, args }
+                if name == "chat:addMessage" && String::from_utf8_lossy(args).contains("too far from the door"))),
+            "expected distance check on confirm buy: {out_far:#?}"
+        );
+        rt.set_player_pos(1, Some([100.5, 200.0, 5.0]));
+        rt.command("property confirm", 1);
+        // Wait for async Buy bank charge to settle.
+        lua.load(r#"
+            SetTimeout(200, function()
+                print('owned|' .. tostring(IsOwner(1, 'keys-trailer')) .. '|' .. tostring(GetProperty('keys-trailer').status))
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "owned|true|owned");
+
+        // 3. Distance-to-door checks on Enter and Ring.
+        rt.set_player_pos(1, Some([999.0, 999.0, 5.0]));
+        rt.set_player_pos(2, Some([999.0, 999.0, 5.0]));
+        lua.load(r#"
+            local ok1, e1 = Enter(1, 'keys-trailer')
+            local ok2, e2 = Ring(2, 'keys-trailer')
+            print('far|' .. tostring(ok1) .. '|' .. tostring(e1) .. '|' .. tostring(ok2) .. '|' .. tostring(e2))
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "far|false|too far from the door|false|too far from the door");
+
+        // 4. Owned & locked: stranger at door sees Locked + Ring doorbell prompt, and ringing calls Ring export.
+        rt.set_player_pos(2, Some([100.2, 200.1, 5.0]));
+        rt.take_out();
+        let args_enter_2 = crate::places::enter_event_args("keys_trailer", 2, "Keys Trailer");
+        rt.dispatch_counted("place:enterRequested", &args_enter_2, Some(2));
+        let out_locked = rt.take_out();
+        assert!(
+            out_locked.iter().any(|o| matches!(o, Out::ClientEvent { target: 2, name, args }
+                if name == "chat:addMessage" && String::from_utf8_lossy(args).contains("Locked") && String::from_utf8_lossy(args).contains("Ring doorbell"))),
+            "expected Locked + Ring doorbell offer: {out_locked:#?}"
+        );
+        assert!(
+            !out_locked.iter().any(|o| matches!(o, Out::PlaceEnter { player: 2, .. })),
+            "stranger must not enter locked property"
+        );
+        // Trigger the offered Ring doorbell prompt.
+        rt.net_event(2, "lisan-property:ringPrompt", &[0x90]);
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "bell|keys-trailer|2");
+
+        // 5. Owner at door: place:enterRequested enters property bucket + emits Out::PlaceEnter (interiors_rt::enter path).
+        rt.set_player_pos(1, Some([100.2, 200.0, 5.0]));
+        rt.take_out();
+        rt.dispatch_counted("place:enterRequested", &args_enter_1, Some(1));
+        let out_enter = rt.take_out();
+        assert!(
+            out_enter.iter().any(|o| matches!(o, Out::PlaceEnter { player: 1, place_id } if place_id == "keys_trailer")),
+            "expected Out::PlaceEnter for keys_trailer: {out_enter:#?}"
+        );
+        lua.load(r#"
+            print('inprop|' .. tostring(GetInside(1)) .. '|' .. tostring(GetPlayerRoutingBucket(1) == GetBucket('keys-trailer')))
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "inprop|keys-trailer|true");
+
+        // Verify an exit prompt was registered in the property's routing bucket.
+        let prop_bucket = lua.load("return GetBucket('keys-trailer')").eval::<u32>().unwrap();
+        let exit_sync = core.prompts.lock().unwrap().sync_body(1, prop_bucket);
+        let (_, exit_rows) = vimp_proto::blob::read_prompt_sync(&exit_sync).unwrap();
+        assert!(
+            exit_rows.iter().any(|r| r.event == "lisan-property:exitPrompt" && r.label.contains("Exit")),
+            "expected inside exit prompt in property bucket {prop_bucket}: {exit_rows:#?}"
+        );
+
+        // 6. place:exitRequested exits back to bucket 0 and emits Out::PlaceExit.
+        rt.take_out();
+        let args_exit_1 = crate::places::enter_event_args("keys_trailer", 1, "Keys Trailer");
+        rt.dispatch_counted("place:exitRequested", &args_exit_1, Some(1));
+        let out_exit = rt.take_out();
+        assert!(
+            out_exit.iter().any(|o| matches!(o, Out::PlaceExit { player: 1, place_id: Some(ref pid) } if pid == "keys_trailer")),
+            "expected Out::PlaceExit for keys_trailer: {out_exit:#?}"
+        );
+        lua.load("print('outprop|' .. tostring(GetInside(1)) .. '|' .. GetPlayerRoutingBucket(1))").exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "outprop|nil|0");
+
+        // 7. Public places not in lisan-property still auto-enter cleanly.
+        rt.take_out();
+        let args_cafe = crate::places::enter_event_args("test_cafe", 2, "Test Cafe");
+        rt.dispatch_counted("place:enterRequested", &args_cafe, Some(2));
+        let out_cafe = rt.take_out();
+        assert!(
+            out_cafe.iter().any(|o| matches!(o, Out::PlaceEnter { player: 2, place_id } if place_id == "test_cafe")),
+            "expected public place auto-enter fallback: {out_cafe:#?}"
+        );
+
+        assert_quiet(&core, &lines);
+        economy.shutdown();
+    }
+
+    fn crime_world() -> (Runtime, crate::Core, crate::economy::Economy) {
+        let mut rt = Runtime::new(std::collections::HashMap::new());
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("");
+        let economy = crate::economy::Economy::start(crate::db::Db::open(":memory:".into(), 64).unwrap(), &mut core).unwrap();
+        rt.attach_objects(&core);
+        rt.attach_crews(&core);
+        rt.attach_prompts(&core);
+        rt.attach_places(&core);
+        core.join(([127, 0, 0, 1], 1001).into(), "Ana".into(), Some("ana".into()), 0);
+        core.join(([127, 0, 0, 1], 1002).into(), "Bo".into(), Some("bo".into()), 0);
+        core.join(([127, 0, 0, 1], 1003).into(), "Cy".into(), Some("cy".into()), 0);
+        rt.player_joined(1, "Ana", "", Some("ana"));
+        rt.player_joined(2, "Bo", "", Some("bo"));
+        rt.player_joined(3, "Cy", "", Some("cy"));
+        rt.start(&load_builtin("oxmysql")).unwrap();
+        rt.start(&load_builtin("prompts")).unwrap();
+        rt.start(&load_builtin("lisan-jobs")).unwrap();
+        rt.start(&load_builtin("lisan-mdt")).unwrap();
+        rt.start(&load_builtin("lisan-property")).unwrap();
+        rt.start(&load_builtin("lisan-crime")).unwrap();
+        (rt, core, economy)
+    }
+
+    #[test]
+    fn crime_drug_lab_production_black_market_street_deals_and_raid() {
+        let (mut rt, mut core, mut economy) = crime_world();
+        let mut lines = Vec::new();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "crime ready:");
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "places, 0 held");
+
+        // Make Cy an on-duty police officer.
+        rt.test_lua("lisan-jobs").unwrap().load("SetJob(3, 'police', 1)").exec().unwrap();
+        rt.command("duty", 3);
+
+        let prop_lua = rt.test_lua("lisan-property").unwrap();
+        let crime_lua = rt.test_lua("lisan-crime").unwrap();
+
+        // Seed funds and buy keys-trailer for Ana, then check black market daily rotation & buy lab_supplies.
+        prop_lua.load(r#"
+            AddMoney(1, 'bank', 100000, 'seed-ana-bank', function()
+                AddMoney(1, 'dirty', 30000, 'seed-ana-dirty', function()
+                    Buy(1, 'keys-trailer', function(ok) print('bought|' .. tostring(ok)) end)
+                end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "bought|true");
+
+        // Verify daily rotation picks different locations on consecutive days, and enforces proximity.
+        crime_lua.load(r#"
+            T0 = 86400 * 10
+            SetCrimeClock(T0)
+            local bm0 = GetActiveBlackMarket(T0)
+            local bm1 = GetActiveBlackMarket(T0 + 86400)
+            print('bmrot|' .. bm0.location.id .. '|' .. bm1.location.id .. '|' .. tostring(bm0.location.id ~= bm1.location.id))
+            BuyBlackMarket(1, 'lab_supplies', 4, 'dirty', function(ok, err)
+                print('bmfar|' .. tostring(ok) .. '|' .. tostring(err))
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "bmfar|false|too far");
+        assert!(lines.iter().any(|l| l.contains("bmrot|") && l.ends_with("|true")), "{lines:#?}");
+
+        // Move Ana to today's hidden black market location and buy 4x lab_supplies.
+        let (bmx, bmy, bmz): (f32, f32, f32) = crime_lua
+            .load("local c = GetActiveBlackMarket(T0).location.coords; return c.x, c.y, c.z")
+            .eval()
+            .unwrap();
+        rt.set_player_pos(1, Some([bmx, bmy, bmz]));
+        crime_lua.load(r#"
+            BuyBlackMarket(1, 'lab_supplies', 4, 'dirty', function(ok, err, res)
+                print('bmbuy|' .. tostring(ok) .. '|' .. tostring(err) .. '|' .. tostring(res and res.total))
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "bmbuy|true|nil|1200");
+
+        // Ana enters keys-trailer, installs a weed lab, verifies placed object exists, stocks 4 supplies, ticks production, collects 4 weed_bags.
+        prop_lua.load("assert(Enter(1, 'keys-trailer'))").exec().unwrap();
+        crime_lua.load(r#"
+            InstallLab(1, 'keys-trailer', 'weed', 'dirty', function(ok, err, lab)
+                print('inst|' .. tostring(ok) .. '|' .. tostring(err) .. '|' .. tostring(lab and lab.objectId > 0))
+                local objs = exports.objects:GetByOwner('crime:lab:keys-trailer')
+                print('labobjs|' .. #objs)
+                StockLab(1, 'keys-trailer', 4, function(ok2, err2, lab2)
+                    print('stock|' .. tostring(ok2) .. '|' .. tostring(err2) .. '|' .. tostring(lab2 and lab2.supplies))
+                    -- Advance 180s (1 batch: 2 supplies -> 4 weed_bag), leaving 2 supplies.
+                    SetCrimeClock(T0 + 180)
+                    local made = TickLabs(T0 + 180)
+                    local l3 = GetLab('keys-trailer')
+                    print('prod|' .. made .. '|' .. l3.supplies .. '|' .. l3.ready)
+                    CollectLab(1, 'keys-trailer', function(ok3, err3, col)
+                        print('collect|' .. tostring(ok3) .. '|' .. tostring(err3) .. '|' .. tostring(col and col.item) .. '|' .. tostring(col and col.count))
+                    end)
+                end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "collect|true|nil|weed_bag|4");
+        assert!(lines.iter().any(|l| l.contains("inst|true|nil|true")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("labobjs|1")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("stock|true|nil|4")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("prod|4|2|4")), "{lines:#?}");
+
+        // Street deal with forced police alert: pays dirty money & records MDT evidence.
+        prop_lua.load("assert(Exit(1))").exec().unwrap();
+        crime_lua.load(r#"
+            SetAlertRoll(1) -- force alert
+            SellStreet(1, 'weed_bag', 2, nil, function(ok, err, res)
+                print('deal|' .. tostring(ok) .. '|' .. tostring(err) .. '|' .. tostring(res and res.sellerPay) .. '|' .. tostring(res and res.alerted))
+                MySQL.scalar("SELECT COUNT(*) FROM crime_evidence WHERE kind = 'street_deal' AND suspect_account = 'ana'", {}, function(n)
+                    print('evdeal|' .. tostring(n))
+                end)
+                MySQL.scalar("SELECT COUNT(*) FROM mdt_notes WHERE subject_account = 'ana'", {}, function(n)
+                    print('mdtnote|' .. tostring(n))
+                end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "mdtnote|");
+        assert!(lines.iter().any(|l| l.contains("deal|true|nil|700|true")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("evdeal|1")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("mdtnote|1")), "{lines:#?}");
+
+        // Police raid: refused without warrant (even if unlocked), allowed with warrant -> seizes lab & removes placed object.
+        prop_lua.load("assert(SetLocked(1, 'keys-trailer', false)); assert(Enter(3, 'keys-trailer'))").exec().unwrap();
+        crime_lua.load(r#"
+            RaidLab(2, 'keys-trailer', function(ok, err) print('raidciv|' .. tostring(ok) .. '|' .. tostring(err)) end)
+            RaidLab(3, 'keys-trailer', function(ok, err) print('raidnowar|' .. tostring(ok) .. '|' .. tostring(err)) end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "raidnowar|false|active MDT warrant");
+        assert!(lines.iter().any(|l| l.contains("raidciv|false|")), "{lines:#?}");
+
+        crime_lua.load(r#"
+            MySQL.insert("INSERT INTO mdt_warrants (subject_account, author_account, reason, active) VALUES ('ana', 'cy', 'lab warrant', 1)", {}, function()
+                RaidLab(3, 'keys-trailer', function(ok, err, seized)
+                    local objs = exports.objects:GetByOwner('crime:lab:keys-trailer')
+                    print('raidok|' .. tostring(ok) .. '|' .. tostring(err) .. '|' .. tostring(seized and seized.supplies) .. '|' .. tostring(GetLab('keys-trailer')) .. '|' .. #objs)
+                end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "raidok|true|nil|2|nil|0");
+        assert_quiet(&core, &lines);
+        economy.shutdown();
+    }
+
+    #[test]
+    fn crime_turf_capture_contest_cut_and_claim() {
+        let (mut rt, mut core, mut economy) = crime_world();
+        let mut lines = Vec::new();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "crime ready:");
+
+        // Create two rival crews: Ana leads Dons (crew 1), Bo leads Vipers (crew 2). Cy is an outsider.
+        {
+            let mut crews = core.crews.lock().unwrap();
+            crews.create(1, "Dons").unwrap();
+            crews.create(2, "Vipers").unwrap();
+        }
+
+        let crime_lua = rt.test_lua("lisan-crime").unwrap();
+        // Port Gellhorn Docks is a polygon zone: [-1500..-1340] x [-400..-240], captureSeconds=300, cutBp=1800 (18%).
+        // Place Ana inside the polygon, Bo outside.
+        rt.set_player_pos(1, Some([-1420.0, -320.0, 3.0]));
+        rt.set_player_pos(2, Some([0.0, 0.0, 3.0]));
+        crime_lua.load(r#"
+            T0 = 500000
+            SetCrimeClock(T0)
+            TickTurf(T0)
+            TickTurf(T0 + 120)
+            local t1 = GetTurf('port-gellhorn-docks')
+            print('cap1|' .. tostring(t1.challengerName) .. '|' .. tostring(t1.progress) .. '|' .. tostring(t1.contested))
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "cap1|Dons|120|false");
+
+        // Rival Bo enters the same polygon -> contested, progress pauses!
+        rt.set_player_pos(2, Some([-1400.0, -300.0, 3.0]));
+        crime_lua.load(r#"
+            TickTurf(T0 + 240)
+            local t2 = GetTurf('port-gellhorn-docks')
+            print('contest|' .. tostring(t2.progress) .. '|' .. tostring(t2.contested) .. '|' .. tostring(t2.ownerCrewName))
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "contest|120|true|nil");
+
+        // Rival leaves -> Ana finishes holding 180s more (120 + 180 = 300s) -> Dons capture the turf!
+        rt.set_player_pos(2, Some([0.0, 0.0, 3.0]));
+        crime_lua.load(r#"
+            TickTurf(T0 + 420)
+            local t3 = GetTurf('port-gellhorn-docks')
+            print('captured|' .. tostring(t3.ownerCrewName) .. '|' .. tostring(t3.progress))
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "captured|Dons|0");
+
+        // Outsider Cy deals 2x weed_bag ($700 gross) inside Dons' turf -> 18% cut = $126 to turf bank, $574 to Cy.
+        rt.set_player_pos(3, Some([-1410.0, -310.0, 3.0]));
+        crime_lua.load(r#"
+            SetAlertRoll(9999)
+            exports.vimp:AddItem(3, 'weed_bag', 2, 'seed-cy-weed', function(ok)
+                assert(ok)
+                SellStreet(3, 'weed_bag', 2, nil, function(ok2, err2, res)
+                    local bank = GetTurf('port-gellhorn-docks').bank
+                    print('turfdeal|' .. tostring(ok2) .. '|' .. tostring(res.sellerPay) .. '|' .. tostring(res.turfCut) .. '|' .. tostring(bank))
+                    ClaimTurfBank(2, 'port-gellhorn-docks', function(okB, errB)
+                        print('claimrival|' .. tostring(okB) .. '|' .. tostring(errB))
+                    end)
+                    ClaimTurfBank(1, 'port-gellhorn-docks', function(okA, errA, amt)
+                        print('claimown|' .. tostring(okA) .. '|' .. tostring(errA) .. '|' .. tostring(amt) .. '|' .. GetTurf('port-gellhorn-docks').bank)
+                    end)
+                end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "claimown|true|nil|126|0");
+        assert!(lines.iter().any(|l| l.contains("turfdeal|true|574|126|126")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("claimrival|false|your crew does not own this turf")), "{lines:#?}");
+        assert_quiet(&core, &lines);
+        economy.shutdown();
+    }
+
+    #[test]
+    fn crime_police_fines_jail_timer_escape_containment_and_release() {
+        let (mut rt, mut core, mut economy) = crime_world();
+        let mut lines = Vec::new();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "crime ready:");
+
+        // Cy is on-duty police; Ana is civilian suspect.
+        rt.test_lua("lisan-jobs").unwrap().load("SetJob(3, 'police', 1)").exec().unwrap();
+        rt.command("duty", 3);
+
+        let crime_lua = rt.test_lua("lisan-crime").unwrap();
+        crime_lua.load(r#"
+            T0 = 700000
+            SetCrimeClock(T0)
+            AddMoney(1, 'bank', 1000, 'seed-ana-fine', function()
+                IssueFine(2, 1, 250, 'speeding', function(ok, err) print('fineciv|' .. tostring(ok) .. '|' .. tostring(err)) end)
+                IssueFine(3, 1, 250, 'reckless driving', function(ok, err, r)
+                    print('finecop|' .. tostring(ok) .. '|' .. tostring(r and r.paid) .. '|' .. tostring(r and r.wallet))
+                    GetMoney(1, 'bank', function(b) print('bankafter|' .. tostring(b)) end)
+                end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "bankafter|750");
+        assert!(lines.iter().any(|l| l.contains("fineciv|false|")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("finecop|true|true|bank")), "{lines:#?}");
+
+        // Jail Ana for 5 minutes (300 s).
+        rt.take_out();
+        crime_lua.load(r#"
+            AddEventHandler('crime:jailReleased', function(pid, acc, why)
+                print('releasedev|' .. tostring(pid) .. '|' .. tostring(acc) .. '|' .. tostring(why))
+            end)
+            JailPlayer(2, 1, 5, 'nope', function(ok, err) print('jailciv|' .. tostring(ok) .. '|' .. tostring(err)) end)
+            JailPlayer(3, 1, 5, 'armed robbery', function(ok, err, r)
+                local jailed, rem, why = IsJailed(1)
+                print('jailcop|' .. tostring(ok) .. '|' .. tostring(jailed) .. '|' .. tostring(rem) .. '|' .. tostring(why))
+            end)
+        "#).exec().unwrap();
+        let jail_out = rt.take_out();
+        assert!(
+            jail_out.iter().any(|o| matches!(o, Out::Goto { id: 1, pos, .. } if (pos[0] - 1680.0).abs() < 1.0)),
+            "expected teleport into jail cell: {jail_out:#?}"
+        );
+        lines.extend(jail_out.into_iter().filter_map(|o| match o { Out::Print(s) => Some(s), _ => None }));
+        assert!(lines.iter().any(|l| l.contains("jailciv|false|")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("jailcop|true|true|300|armed robbery")), "{lines:#?}");
+
+        // Escape attempt at T0 + 60: Ana moves far from the jail -> TickJail teleports her back to cell.
+        rt.set_player_pos(1, Some([0.0, 0.0, 5.0]));
+        rt.take_out();
+        crime_lua.load(r#"
+            SetCrimeClock(T0 + 60)
+            local rel, ret = TickJail(T0 + 60)
+            local jailed, rem = IsJailed(1)
+            print('escape|' .. rel .. '|' .. ret .. '|' .. tostring(jailed) .. '|' .. rem)
+        "#).exec().unwrap();
+        let esc_out = rt.take_out();
+        assert!(
+            esc_out.iter().any(|o| matches!(o, Out::Goto { id: 1, pos, .. } if (pos[0] - 1680.0).abs() < 1.0)),
+            "expected escape teleport back to jail cell: {esc_out:#?}"
+        );
+        lines.extend(esc_out.into_iter().filter_map(|o| match o { Out::Print(s) => Some(s), _ => None }));
+        assert!(lines.iter().any(|l| l.contains("escape|0|1|true|240")), "{lines:#?}");
+
+        // Sentence expires at T0 + 301 -> TickJail releases Ana and teleports to releaseCoords.
+        rt.set_player_pos(1, Some([1680.0, 2513.0, 45.5]));
+        rt.take_out();
+        crime_lua.load(r#"
+            SetCrimeClock(T0 + 301)
+            local rel, ret = TickJail(T0 + 301)
+            local jailed, rem = IsJailed(1)
+            print('donejail|' .. rel .. '|' .. ret .. '|' .. tostring(jailed) .. '|' .. rem)
+        "#).exec().unwrap();
+        let rel_out = rt.take_out();
+        assert!(
+            rel_out.iter().any(|o| matches!(o, Out::Goto { id: 1, pos, .. } if (pos[0] - 1846.0).abs() < 1.0)),
+            "expected release teleport: {rel_out:#?}"
+        );
+        lines.extend(rel_out.into_iter().filter_map(|o| match o { Out::Print(s) => Some(s), _ => None }));
+        assert!(lines.iter().any(|l| l.contains("donejail|1|0|false|0")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("releasedev|1|ana|served")), "{lines:#?}");
+
         assert_quiet(&core, &lines);
         economy.shutdown();
     }
