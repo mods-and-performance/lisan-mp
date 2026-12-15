@@ -29,25 +29,9 @@ Reliable blob 23 starts with an empty client hello. Subsequent client bodies are
 
 ViceHook's natives-1794606036.json marks TASK_HANDS_UP, TASK_COWER, TASK_DUCK, TASK_START_SCENARIO_IN_PLACE_HASH, TASK_USE_NEAREST_SCENARIO_TO_COORD, TASK_FORCE_MOTION_STATE, GET_SCRIPT_TASK_STATUS and SET_IK_TARGET as corroborated, and the SDK has matching signatures. This build has no named TASK_PLAY_ANIM and no pointing task, so point uses arm IK. That gives an extended arm and maybe not a finger pose. `_INVERSE_KINEMATICS_POINT_AT` exists but takes an unknown struct, so it is not called.
 
-`/e probe` (dev=1) runs every way of every emote, each for 3.5 seconds. Each emote's first way is what play uses:
+Each emote's first way is what play uses. With `dev=1`, the client logs `emote check:` lines 1.2 s and 3.2 s after an emote starts, showing whether its task is running.
 
-| Emote | Ways tried |
-| --- | --- |
-| handsup | TASK_HANDS_UP (control) |
-| cower | TASK_COWER from nobody; from the nearest ped |
-| duck | TASK_DUCK -1; TASK_DUCK 8000; TASK_FORCE_MOTION_STATE MotionState_Crouch_Idle |
-| sit | WORLD_HUMAN_SIT_GROUND; WORLD_HUMAN_PICNIC; TASK_USE_NEAREST_SCENARIO_TO_COORD 4 m; the scenario hash an ambient ped was seen using |
-| lean, phone, smoke | their scenario name |
-| point | SET_IK_TARGET part 4 (GTA V right arm); part 3 |
-
-The log contains:
-
-- `emote probe: ambient ped N uses a scenario, type 0x...`: scenario hashes the game's own peds use nearby, matched against known names (from IS_PED_USING_ANY_SCENARIO and `_GET_SCENARIO_POINT_TYPE_PED_IS_USING`).
-- `emote probe: start ... baseline tasks:`: our tasks before the first way.
-- One line per way at 1.2 s and 3.2 s: GET_SCRIPT_TASK_STATUS for its SCRIPT_TASK_* hash (hands-up calibrates which value means running), the specific query (cower, ducking, scenario hash or IK active), any scenario, and every active task index.
-- `emote probe: stopped during X way N: <reason>` if movement or anything else ends it early, and `emote probe: done`.
-
-1. Set `dev=1` on both clients. Stand still together on foot, near ambient peds if possible. Run `/e probe` once and allow about 55 seconds. Note what each way looks like on both screens, especially point (arm toward the other player) and cower/duck.
+1. Set `dev=1` on both clients. Stand still together on foot, near ambient peds if possible. Start an emote and allow about 55 seconds for logging. Note what each way looks like on both screens, especially point (arm toward the other player) and cower/duck.
 2. Compare that with the log lines. If a way that is not first works better, move it to the front of `ways` in client/emotes.h. Copies always play the first way.
 3. Test menu focus, arrow and controller navigation, Enter, Escape, switching actions, walking with keyboard and stick, and `/e c`. Confirm both players resume normal movement.
 4. Join late during an action, change buckets and disconnect. Verify the copy shows the action only while visible in the same bucket and clears on departure.
