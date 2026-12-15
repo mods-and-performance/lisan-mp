@@ -243,6 +243,7 @@ fn handle_out(rt: &mut Runtime, core: &mut Core) {
             Out::Revive(id) => { core.revive(id); }
             Out::DownConfig(name, value) => core.down_config(&name, &value),
             Out::Routing(r) => core.routing(r),
+            Out::Goto { id, pos, heading, label } => core.goto_player(id, pos, heading, &label),
         }
     }
 }

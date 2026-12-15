@@ -1,0 +1,175 @@
+# Property (`lisan-property`)
+
+Homes, garages and businesses to buy, rent or mortgage, each with its own copy of the interior (a routing bucket),
+keys, a guest list, a doorbell, storage and a safe. Built-in resource at `server/builtin/lisan-property`; Phase 1 of
+`docs/ROADMAP.md` (server core). It needs no client script: teleports use the server's `/tp` path and messages go to
+chat and the phone.
+
+```cfg
+set vimp_db "server.sqlite"
+ensure lisan-jobs     # optional: police entry needs lisan-mdt, which needs lisan-jobs
+ensure lisan-mdt      # optional
+ensure lisan-phone    # optional: the Homes app
+ensure lisan-property
+```
+
+`oxmysql` starts automatically. Without `vimp_db` nothing can be bought (the bank is closed).
+
+## Places: `properties.json`
+
+Edited without code; read at resource start (`property_file` convar names another file in the resource).
+
+| Field | Meaning |
+|---|---|
+| `id` | Letters, digits, `-` and `_`. Stable: ownership rows use it |
+| `name`, `area` | Shown in chat and on the phone |
+| `kind` | `home`, `garage` or `business` |
+| `interior` | Name in the interiors catalogue (`docs/INTERIORS.md`, Phase 0). A string only, for now |
+| `door` | `[x, y, z, heading]` outside the door, or `null` while unknown |
+| `spawn` | `[x, y, z, heading]` inside, or `null`: the door is used until interiors land |
+| `price` | Dollars, at least 1 |
+| `rent` | Dollars per in-game week; 0 means not for rent |
+| `maxKeys` | Spare keys beside the owner |
+| `storageSlots` | The storage size the place advertises (see open questions) |
+
+Bad entries are skipped with a line in the console. Seeded: ten homes from a trailer in the Keys ($45,000) to a
+penthouse ($2,500,000), and two garages. **Every door and spawn is TODO**: survey them in game. While a door is
+unknown, `/property enter` leaves you where you stand and only moves you into the property's world.
+
+## Owning
+
+| How | Pays now | Then |
+|---|---|---|
+| Buy | the price, from the bank | nothing |
+| Rent | one week's rent | the rent each week |
+| Mortgage | `property_mortgage_down_bp` of the price | `(price - down) × (1 + interest)` in `property_mortgage_weeks` equal instalments; paid off, it becomes owned |
+
+One owner per place, at most `property_max_per_player` places per account. Every acquisition charges the bank with a
+ledger request id `prop:<mode>:<id>:<generation>:<account>` (`generation` counts how often the place changed hands), so
+a retry after an uncertain answer is a duplicate, never a second charge. Memory decides at once (a place in the middle of
+a payment refuses a second buyer) and the database follows.
+
+**Billing** runs every `property_billing_seconds`. For each rented or mortgaged place whose paid week has ended:
+- owner online: the oldest unpaid week is charged (request id per week, so retries are safe). Success moves the paid date
+  a week on; failure counts the weeks unpaid;
+- owner offline: the weeks unpaid are counted (economy natives take online players only, so nobody is charged while away).
+
+At `property_max_missed` weeks unpaid the place is taken back (evicted or repossessed), online or not.
+
+**Sell back** (owned or mortgaged): `property_sellback_bp` of the price, less what is still owed, to the bank. Refused
+if the mortgage owed is more than that. **End tenancy**: the rent stops; no refund for the week paid. **Transfer**: a
+fully owned place to another online player, with the safe empty; keys, guests and settings are cleared.
+
+When a place goes back to the market everyone inside is put out, keys, guests and settings are cleared, the safe's money
+is paid to the old owner (now if online, else when they next join: `property_claims`), and the stash stays with that
+owner's generation (a new owner gets a fresh one).
+
+## Instances
+
+Each held place has one routing bucket, allocated by the server (`AllocateRoutingBucket('property:<id>')`, 1000 and
+up, never one another resource holds or anyone stands in) with no crowd (population off, lockdown `relaxed`). Entering
+remembers your bucket, moves you into the place's (owner and visitors share it) and to the spawn; exiting returns you to
+the bucket you came from and to the door. The bucket is freed when the place is released.
+
+## Who may enter
+
+In this order: the owner; key holders; the owner's crew when crew access is on (crew id fixed when it is switched on);
+the guest list; someone a resident let in (one minute); anyone during an open house; anyone while unlocked. Otherwise
+the door is locked. On-duty police (`lisan-mdt` access) may enter a locked place when the **owner** has an active MDT
+warrant (`exports['lisan-mdt']:HasActiveWarrant`); residents are told.
+
+The owner and key holders lock and unlock. Only the owner manages keys (up to `maxKeys`), guests (up to 20), open house
+and crew access. Ringing the doorbell tells the residents who are online (chat and phone); `/property letin` takes a
+visitor who rang in the last minute straight in, or admits them for a minute.
+
+## Storage and safe
+
+Both only from inside. The stash is the inventory `stash:property:<id>:<generation>` (`GetStashId`): owner and key
+holders deposit and withdraw items (`MoveItem` with a fresh request id). The safe holds clean cash (cash wallet) and dirty
+money: owner and key holders deposit, only the owner withdraws. Each move is one SQLite transaction with a receipt in
+`property_safe_log`; the balance cannot go below zero (CHECK). A deposit whose booking fails is refunded; a withdrawal
+whose payment fails is put back in the safe.
+
+## Commands
+
+`/property` alone prints the list.
+
+| Command | |
+|---|---|
+| `/property list`, `/property info <id>` | Places, prices, owners |
+| `/property buy\|rent\|mortgage <id>` | Acquire |
+| `/property sell <id>`, `/property endrent <id>`, `/property transfer <id> <player>` | Let go |
+| `/property enter <id>`, `/property exit` | In and out (door teleport, then the bucket) |
+| `/property lock\|unlock <id>` | Owner or key holder |
+| `/property key\|unkey <id> <player>`, `/property guest\|unguest <id> <player>` | Owner |
+| `/property openhouse\|crew <id> on\|off` | Owner |
+| `/property ring <id>`, `/property letin <id> <player>` | Doorbell |
+| `/property store\|take <item> <n>` | Stash of the place you are in |
+| `/property safe`, `/property deposit\|withdraw clean\|dirty <n>` | Safe of the place you are in |
+
+## Exports (server)
+
+| Export | |
+|---|---|
+| `GetProperty(id)` | Definition and public state (status, owner name, locked, open house) |
+| `ListProperties(player?)` | All places, as `player` sees them (`available`, `owned`, `mine`, `key`) |
+| `GetPropertiesOf(player or account)` | Ids owned |
+| `IsOwner(player, id)`, `HasKey(player, id)` | Owner; owner or key holder |
+| `CanEnter(player, id)` | `ok, how-or-reason` (no warrant check: it is asynchronous) |
+| `Enter(player, id, cb?)`, `Exit(player)` | Enter calls `cb(ok, how)` always; also returns the answer (nil while a warrant is checked) |
+| `GetBucket(id)`, `GetInside(player)`, `GetPlayersInside(id)` | Instances |
+| `GetStashId(id)`, `GetSafe(player, id)`, `StashMove(...)`, `SafeMove(...)` | Storage |
+| `Buy`, `Rent`, `Mortgage(player, id, cb)`, `Quote(id, mode)` | `cb(ok, err, property)` |
+| `SellBack(player, id, cb)`, `EndRent(player, id, cb)`, `Transfer(player, id, target, cb)` | |
+| `GiveKey`, `RemoveKey`, `AddGuest`, `RemoveGuest`, `SetLocked`, `IsLocked`, `SetOpenHouse`, `SetCrewAccess` | `ok, err` |
+| `Ring(player, id)`, `LetIn(player, id, target)` | Doorbell |
+| `PhoneCall(src, method, args, cb)` | The phone's `homes.*` calls |
+| `RunBilling(at?)`, `SetPropertyClock(t)`, `BuildAcquireRequestId`, `ParsePropertyList` | Tests and admins |
+
+Events (server, `AddEventHandler`): `propertyBought(player, id, mode)`, `propertyEntered(player, id, how)`,
+`propertyExited(player, id)`, `propertyReleased(id, ownerAccount, reason)`, `propertyTransferred(id, from, to)`,
+`propertyDoorbell(id, player)`.
+
+## Convars
+
+| Convar | Default | |
+|---|---|---|
+| `property_week_minutes` | 336 | Real minutes in an in-game week (7 days of 48 minutes) |
+| `property_max_missed` | 3 | Weeks unpaid before the place is taken back |
+| `property_sellback_bp` | 6000 | Sell-back share of the price, basis points |
+| `property_mortgage_down_bp` | 2000 | Down payment |
+| `property_mortgage_weeks` | 10 | Instalments |
+| `property_mortgage_interest_bp` | 1000 | Interest on the financed part, total |
+| `property_max_per_player` | 5 | Places per account |
+| `property_billing_seconds` | 60 | How often billing runs |
+| `property_file` | `properties.json` | Data file in the resource |
+
+## Tables
+
+| Table | |
+|---|---|
+| `property_owners` | One row per held place: owner, mode, price, paid-through date, missed weeks, owed, instalment |
+| `property_settings` | Generation, locked, open house, crew id (kept after a sale: the generation must keep counting) |
+| `property_keys`, `property_guests` | Account and name per place |
+| `property_safe`, `property_safe_log` | Safe balances; a receipt per move |
+| `property_claims` | Money owed to players who were offline (safe contents of a released place) |
+
+## Tests
+
+`cargo test -p vimp-server property` (in `server/src/script.rs`): buying, a second buyer refused, not enough money,
+bank balance, stable request ids, buckets (allocated, stable, distinct, freed), keys and their limit, lock, guests,
+permission refusals, enter and exit restoring the previous bucket, sell back; weekly rent charged, a missed week, eviction
+of an offline tenant after three; police entry refused without a warrant and allowed with one; safe deposit and
+withdrawal rules and the database balance. `allocated_buckets_are_stable_distinct_and_teleport_goes_out` covers the
+new natives.
+
+## Open questions
+
+- Coordinates: every door and spawn needs surveying in game, and spawns wait for the interiors catalogue.
+- Offline charging: economy natives need an online player, so rent is never charged while the owner is away (only counted).
+  An account-keyed money native would let billing charge offline owners.
+- `storageSlots` is advertised only: the inventory gives every stash 100 kg and has no per-stash size or slot count yet.
+- Co-ownership: one owner per place now ("max owners" read as spare keys). Roommates hold keys.
+- Old stashes stay in the database after a place changes hands; return them to the old owner, or clear them?
+- The door teleport shows the client's `/tp` notice; a property-specific notice needs a client script.
+- Being near the door is not checked (doors are unknown); once they are, Enter and Ring should require it.

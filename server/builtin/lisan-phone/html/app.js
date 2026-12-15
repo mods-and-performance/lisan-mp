@@ -47,6 +47,9 @@ function bindFocusListForView(name) {
     else focusList = document.getElementById('threads');
   } else if (name === 'contacts') {
     focusList = document.getElementById('online-contacts');
+  } else if (name === 'homes') {
+    const panel = document.getElementById('home-panel');
+    focusList = document.getElementById(panel.classList.contains('hidden') ? 'homes-list' : 'home-actions');
   } else {
     focusList = null;
   }
@@ -533,6 +536,193 @@ async function loadContacts() {
   });
 }
 
+
+// ---- Homes (lisan-property) ----------------------------------------------------------------------------------------
+let homesTab = 'market';
+let homeCurrent = null;
+let homeConfirm = null;
+
+function homesMsg(text, cls = '') {
+  const el = document.getElementById('homes-msg');
+  el.className = `hint ${cls}`;
+  el.textContent = text || '';
+}
+
+function homeTag(p) {
+  if (p.status === 'available') return { text: `$${formatMoney(p.price)}`, cls: '' };
+  if (p.status === 'mine') return { text: p.mode === 'rent' ? 'renting' : p.mode === 'mortgage' ? 'mortgage' : 'yours', cls: 'mine' };
+  if (p.status === 'key') return { text: 'key', cls: 'mine' };
+  return { text: p.openHouse ? 'open house' : 'taken', cls: '' };
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+async function loadHomes() {
+  document.getElementById('home-panel').classList.add('hidden');
+  document.getElementById('btn-homes-tab').textContent = homesTab === 'market' ? 'Mine' : 'Market';
+  const ul = document.getElementById('homes-list');
+  ul.innerHTML = '';
+  const res = await rpc(homesTab === 'market' ? 'homes.list' : 'homes.mine');
+  if (!res.ok) {
+    homesMsg(res.error || 'Could not load homes', 'err');
+    bindFocusListForView('homes');
+    return;
+  }
+  const list = res.data.properties || [];
+  if (!list.length) ul.appendChild(el('li', 'static', homesTab === 'market' ? 'Nothing listed' : 'You have no homes yet'));
+  list.forEach((p, i) => {
+    const li = el('li');
+    li.dataset.idx = String(i);
+    const row = el('div', 'home-row');
+    const left = el('div');
+    left.appendChild(el('strong', '', p.name));
+    left.appendChild(el('small', '', `${p.area} · ${p.kind}`));
+    const t = homeTag(p);
+    row.appendChild(left);
+    row.appendChild(el('span', `home-tag ${t.cls}`, t.text));
+    li.appendChild(row);
+    li.addEventListener('click', () => openHome(p));
+    ul.appendChild(li);
+  });
+  bindFocusListForView('homes');
+}
+
+function homeActions(p) {
+  const acts = [];
+  const call = (label, method, args = {}, confirm) => acts.push({ label, method, args: { id: p.id, ...args }, confirm });
+  if (p.status === 'available') {
+    call(`Buy for $${formatMoney(p.price)}`, 'homes.buy', {}, true);
+    if (p.rent > 0) call(`Rent for $${formatMoney(p.rent)} a week`, 'homes.rent', {}, true);
+    call(`Mortgage: $${formatMoney(p.mortgageDown)} down`, 'homes.mortgage', {}, true);
+  } else if (p.status === 'mine' || p.status === 'key') {
+    call(p.locked ? 'Unlock' : 'Lock', 'homes.lock', { locked: !p.locked });
+    if (p.status === 'mine') {
+      call(p.openHouse ? 'End open house' : 'Open house', 'homes.openhouse', { on: !p.openHouse });
+      call(p.crewAccess ? 'Crew access: off' : 'Crew access: on', 'homes.crew', { on: !p.crewAccess });
+      acts.push({ label: 'Give a key…', pick: true });
+      for (const k of p.keys || []) call(`Take key from ${k.name}`, 'homes.key.remove', { account: k.account });
+      if (p.mode === 'rent') call('End tenancy', 'homes.endrent', {}, true);
+      else call(`Sell back for $${formatMoney(p.sellback)}`, 'homes.sell', {}, true);
+    }
+  } else {
+    call('Ring the doorbell', 'homes.ring');
+  }
+  return acts;
+}
+
+function renderHomeInfo(p) {
+  const box = document.getElementById('home-info');
+  box.innerHTML = '';
+  const line = text => box.appendChild(el('p', '', text));
+  line(`${p.area} · ${p.kind} · ${p.storageSlots} storage slots · ${p.maxKeys} spare keys`);
+  line(`Price $${formatMoney(p.price)} · rent $${formatMoney(p.rent)} a week`);
+  if (p.owner) line(`Owner: ${p.owner}${p.locked ? ' · locked' : ' · unlocked'}`);
+  if (p.mode === 'mortgage') line(`Owed $${formatMoney(p.remaining)} · $${formatMoney(p.instalment)} a week`);
+  if (p.missed) line(`Missed payments: ${p.missed}`);
+  if (p.safe) line(`Safe: $${formatMoney(p.safe.clean)} clean · $${formatMoney(p.safe.dirty)} dirty`);
+  if (!p.doorKnown) line('Door not surveyed yet: /property enter works from anywhere.');
+}
+
+function renderHomeActions(p, acts) {
+  const ul = document.getElementById('home-actions');
+  ul.innerHTML = '';
+  acts.forEach((a, i) => {
+    const li = el('li', '', homeConfirm === i ? `Press again: ${a.label}` : a.label);
+    li.dataset.idx = String(i);
+    li.addEventListener('click', () => runHomeAction(p, acts, i));
+    ul.appendChild(li);
+  });
+  bindFocusListForView('homes');
+}
+
+function openHome(p) {
+  homeCurrent = p;
+  homeConfirm = null;
+  homesMsg('');
+  document.getElementById('home-title').textContent = p.name;
+  document.getElementById('home-panel').classList.remove('hidden');
+  renderHomeInfo(p);
+  renderHomeActions(p, homeActions(p));
+}
+
+async function pickKeyHolder(p) {
+  const ul = document.getElementById('home-actions');
+  ul.innerHTML = '';
+  const { players, error } = await fetchOnlinePlayers();
+  if (error || !players.length) {
+    ul.appendChild(el('li', 'static', error || 'No one else online'));
+    return;
+  }
+  players.forEach((pl, i) => {
+    const li = el('li', '', `Give a key to ${pl.name} (#${pl.id})`);
+    li.dataset.idx = String(i);
+    li.addEventListener('click', async () => {
+      const res = await rpc('homes.key.give', { id: p.id, to: pl.id });
+      homesMsg(res.ok ? `Key given to ${pl.name}` : res.error, res.ok ? 'ok' : 'err');
+      refreshHome(p.id);
+    });
+    ul.appendChild(li);
+  });
+  bindFocusListForView('homes');
+}
+
+async function refreshHome(id) {
+  const res = await rpc(homesTab === 'market' ? 'homes.list' : 'homes.mine');
+  const p = res.ok && (res.data.properties || []).find(x => x.id === id);
+  if (p) openHome(p);
+  else {
+    homesTab = 'mine';
+    loadHomes();
+  }
+}
+
+async function runHomeAction(p, acts, i) {
+  const a = acts[i];
+  if (a.pick) return pickKeyHolder(p);
+  if (a.confirm && homeConfirm !== i) {
+    homeConfirm = i;
+    renderHomeActions(p, acts);
+    focusIndex = i;
+    refreshListFocus();
+    return;
+  }
+  homeConfirm = null;
+  homesMsg('Working…');
+  const res = await rpc(a.method, a.args);
+  if (!res.ok) {
+    homesMsg(res.error || 'Failed', 'err');
+    renderHomeActions(p, acts);
+    return;
+  }
+  const d = res.data || {};
+  homesMsg(d.payout !== undefined ? `Sold: $${formatMoney(d.payout)} to your bank` : 'Done', 'ok');
+  if (a.method === 'homes.buy' || a.method === 'homes.rent' || a.method === 'homes.mortgage') homesTab = 'mine';
+  if (a.method === 'homes.sell' || a.method === 'homes.endrent') {
+    loadHomes();
+    return;
+  }
+  refreshHome(p.id);
+}
+
+function closeHomePanel() {
+  document.getElementById('home-panel').classList.add('hidden');
+  homeCurrent = null;
+  homeConfirm = null;
+  bindFocusListForView('homes');
+}
+
+document.getElementById('home-back').addEventListener('click', () => closeHomePanel());
+document.getElementById('btn-homes-tab').addEventListener('click', () => {
+  homesTab = homesTab === 'market' ? 'mine' : 'market';
+  homesMsg('');
+  loadHomes();
+});
+
 document.querySelectorAll('.app').forEach(btn => {
   btn.addEventListener('click', () => {
     const app = btn.dataset.app;
@@ -540,6 +730,7 @@ document.querySelectorAll('.app').forEach(btn => {
     if (app === 'bank') loadBank();
     if (app === 'messages') loadThreads();
     if (app === 'contacts') loadContacts();
+    if (app === 'homes') loadHomes();
   });
 });
 
@@ -640,6 +831,12 @@ window.addEventListener('message', e => {
     if (n.kind === 'message') {
       showToast(`Message from ${n.from}: ${n.preview || ''}`);
     }
+    if (n.kind === 'doorbell') {
+      showToast(`${n.from} rings at ${n.title}`);
+    }
+    if (n.kind === 'property') {
+      showToast(`${n.title}: ${n.body || ''}`);
+    }
   }
 });
 
@@ -653,6 +850,10 @@ document.addEventListener('keydown', e => {
     }
     if (isThreadOpen()) {
       closeThreadPanel();
+      return;
+    }
+    if (!document.getElementById('home-panel').classList.contains('hidden')) {
+      closeHomePanel();
       return;
     }
     const picker = document.getElementById('picker-panel');

@@ -1,0 +1,29 @@
+{
+  "_comment": "Places to own. door/spawn are [x, y, z, heading] or null while unknown (TODO: survey in game). interior names the interiors catalogue entry (docs/INTERIORS.md, Phase 0). Prices in dollars; rent is per in-game week (property_week_minutes). maxKeys counts spare keys beside the owner. storageSlots is the stash size the property advertises. Format: docs/PROPERTY.md.",
+  "properties": [
+    { "id": "keys-trailer", "name": "Trailer on Grassy Key", "kind": "home", "area": "Leonida Keys", "interior": "trailer_small",
+      "door": null, "spawn": null, "price": 45000, "rent": 900, "maxKeys": 1, "storageSlots": 10 },
+    { "id": "gellhorn-studio", "name": "Studio above the laundromat", "kind": "home", "area": "Port Gellhorn", "interior": "apartment_studio",
+      "door": null, "spawn": null, "price": 85000, "rent": 1500, "maxKeys": 1, "storageSlots": 15 },
+    { "id": "grassrivers-stilt", "name": "Stilt house on the river", "kind": "home", "area": "Grassrivers", "interior": "stilt_house",
+      "door": null, "spawn": null, "price": 120000, "rent": 2000, "maxKeys": 2, "storageSlots": 20 },
+    { "id": "ambrosia-bungalow", "name": "Bungalow by the refinery", "kind": "home", "area": "Ambrosia", "interior": "bungalow_small",
+      "door": null, "spawn": null, "price": 140000, "rent": 2400, "maxKeys": 2, "storageSlots": 20 },
+    { "id": "kalaga-cabin", "name": "Lake cabin", "kind": "home", "area": "Mount Kalaga", "interior": "cabin_lake",
+      "door": null, "spawn": null, "price": 180000, "rent": 3000, "maxKeys": 3, "storageSlots": 25 },
+    { "id": "vc-downtown-apt", "name": "Downtown apartment", "kind": "home", "area": "Vice City", "interior": "apartment_mid",
+      "door": null, "spawn": null, "price": 260000, "rent": 4200, "maxKeys": 3, "storageSlots": 25 },
+    { "id": "vicebeach-condo", "name": "Ocean-view condo", "kind": "home", "area": "Vice Beach", "interior": "condo_ocean",
+      "door": null, "spawn": null, "price": 420000, "rent": 6500, "maxKeys": 4, "storageSlots": 30 },
+    { "id": "vc-suburb-house", "name": "Family house with a pool", "kind": "home", "area": "Vice City suburbs", "interior": "house_suburban",
+      "door": null, "spawn": null, "price": 650000, "rent": 9000, "maxKeys": 5, "storageSlots": 40 },
+    { "id": "waterfront-villa", "name": "Waterfront villa", "kind": "home", "area": "Vice City", "interior": "villa_waterfront",
+      "door": null, "spawn": null, "price": 1400000, "rent": 18000, "maxKeys": 6, "storageSlots": 50 },
+    { "id": "vc-penthouse", "name": "Penthouse at the top of the tower", "kind": "home", "area": "Vice City", "interior": "penthouse_luxury",
+      "door": null, "spawn": null, "price": 2500000, "rent": 30000, "maxKeys": 8, "storageSlots": 60 },
+    { "id": "gellhorn-lockup", "name": "Two-car lockup", "kind": "garage", "area": "Port Gellhorn", "interior": "garage_2",
+      "door": null, "spawn": null, "price": 60000, "rent": 1000, "maxKeys": 2, "storageSlots": 10 },
+    { "id": "vc-garage-10", "name": "Ten-car garage", "kind": "garage", "area": "Vice City", "interior": "garage_10",
+      "door": null, "spawn": null, "price": 350000, "rent": 5000, "maxKeys": 4, "storageSlots": 20 }
+  ]
+}

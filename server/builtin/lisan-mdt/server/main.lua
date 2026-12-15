@@ -277,6 +277,19 @@ function PostDispatch(code, message, location)
 end
 exports('PostDispatch', PostDispatch)
 
+--- Whether an account (license key or name:<name>) has an active warrant. cb(active, err). Used by lisan-property for
+--- police entry.
+function HasActiveWarrant(account, cb)
+    cb = cb or function() end
+    account = tostring(account or '')
+    if account == '' then return cb(false, 'missing account') end
+    MySQL.scalar('SELECT COUNT(*) FROM mdt_warrants WHERE subject_account = ? AND active = 1', { account }, function(n, err)
+        if err then return cb(false, err) end
+        cb((tonumber(n) or 0) > 0, nil)
+    end)
+end
+exports('HasActiveWarrant', HasActiveWarrant)
+
 RegisterNetEvent('lisan-mdt:toggle', function()
     local src = source
     local allowed = isPoliceOnDuty(src)

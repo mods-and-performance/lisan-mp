@@ -975,6 +975,12 @@ impl Core {
         self.chat_to(tid, 0, "", &format!("{name} is coming to you."));
     }
 
+    /// A script's teleport (SetEntityCoords on a player, TeleportPlayer): the same blob as /tp's answer.
+    pub fn goto_player(&mut self, id: u16, pos: [f32; 3], heading: f32, label: &str) {
+        self.log.push(format!("goto: {id} to {:.1} {:.1} {:.1} ({label})", pos[0], pos[1], pos[2]));
+        self.blob_to(id, blob::KIND_GOTO, &blob::goto(pos, heading, label));
+    }
+
     /// A player as the robbery rules need it.
     fn who(&self, id: u16) -> Option<heist::Who> {
         let p = self.players.get(&id)?;

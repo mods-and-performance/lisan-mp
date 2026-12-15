@@ -514,6 +514,15 @@ if IS_SERVER then
 	function GetEntityRoutingBucket(ent) return host.get_bucket(math.tointeger(tonumber(ent) or 0) or 0) end
 	function SetRoutingBucketPopulationEnabled(bucket, enabled) host.bucket_population(math.tointeger(tonumber(bucket) or 0) or 0, enabled and true or false) end
 	function SetRoutingBucketEntityLockdownMode(bucket, mode) host.bucket_lockdown(math.tointeger(tonumber(bucket) or 0) or 0, tostring(mode or 'inactive')) end
+	-- VI:MP: a bucket of the server's choosing, the same one for the same key (per resource) until released, never one
+	-- another resource holds or anyone stands in. From 1000 up (routing::FIRST_ALLOCATED).
+	function AllocateRoutingBucket(key) return host.alloc_bucket(tostring(key or '')) end
+	function ReleaseRoutingBucket(bucket) return host.free_bucket(math.tointeger(tonumber(bucket) or 0) or 0) end
+	-- Server-side teleport of a player (the ped of a player is its id): the game's own, as /tp.
+	function SetEntityCoords(ent, x, y, z) host['goto'](math.tointeger(tonumber(ent) or 0) or 0, tonumber(x) or 0.0, tonumber(y) or 0.0, tonumber(z) or 0.0, 0.0, '') end
+	function TeleportPlayer(id, x, y, z, heading, label)
+		return host['goto'](math.tointeger(tonumber(id) or 0) or 0, tonumber(x) or 0.0, tonumber(y) or 0.0, tonumber(z) or 0.0, tonumber(heading) or 0.0, label and tostring(label) or '')
+	end
 end
 
 -- ---- players, voice, keys, NUI (client) ----------------------------------------------------------

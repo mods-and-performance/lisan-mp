@@ -44,6 +44,11 @@ player). Changing bucket tells the player's game that everything of the old buck
 sides, and takes them out of a robbery. `SetRoutingBucketPopulationEnabled(b, false)`: nobody in `b` runs a crowd.
 Entity lockdown `relaxed`: no crowd either, players' own cars still go; `strict`: no entity may be claimed at all.
 
+VI:MP extras: `AllocateRoutingBucket(key)` hands out a bucket (1000 and up) that no other resource holds and nobody stands
+in, the same one for the same key until `ReleaseRoutingBucket(bucket)`; keys are per resource. `TeleportPlayer(id, x, y,
+z, heading?, label?)` and server-side `SetEntityCoords(GetPlayerPed(id), x, y, z)` send the player there with the game's
+own teleport (as `/tp`).
+
 ## On the wire
 
 Client files, events, state bags and replicated convars travel as *blobs* (`docs/PROTOCOL.md`). The server only

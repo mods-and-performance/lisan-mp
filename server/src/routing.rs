@@ -7,6 +7,8 @@ use std::collections::{HashMap, HashSet};
 
 /// The bucket everyone starts in.
 pub const DEFAULT_BUCKET: u32 = 0;
+/// AllocateRoutingBucket hands out buckets from here up, clear of the small numbers scripts pick by hand.
+pub const FIRST_ALLOCATED: u32 = 1000;
 
 /// SetRoutingBucketEntityLockdownMode: which entities the players of a bucket may make.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

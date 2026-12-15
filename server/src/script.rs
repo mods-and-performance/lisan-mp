@@ -41,6 +41,8 @@ pub enum Out {
     Outfit(u16, Vec<u8>),
     Revive(u16),
     DownConfig(String, String),
+    /// SetEntityCoords on a player (or TeleportPlayer): the game's own teleport there (blob KIND_GOTO).
+    Goto { id: u16, pos: [f32; 3], heading: f32, label: String },
 }
 
 #[derive(Default, Clone)]
@@ -99,6 +101,8 @@ struct Host {
     downed: Vec<u16>,
     /// carried player id -> carrier id
     carry_by: HashMap<u16, u16>,
+    /// AllocateRoutingBucket: key ("<resource>:<key>") -> bucket, shared by every resource so none clash.
+    allocated: BTreeMap<String, u32>,
 }
 
 pub struct Runtime {
@@ -552,6 +556,45 @@ impl Runtime {
                     h.lock().unwrap().out.push(Out::Routing(Routing::Lockdown { bucket, mode }));
                 }
                 Ok(())
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
+            "goto",
+            lua.create_function(move |_, (id, x, y, z, heading, label): (i64, f32, f32, f32, f32, Option<String>)| {
+                let Ok(id) = u16::try_from(id) else { return Ok(false) };
+                let mut h = h.lock().unwrap();
+                if !h.players.contains_key(&id) || ![x, y, z, heading].iter().all(|f| f.is_finite()) {
+                    return Ok(false);
+                }
+                h.out.push(Out::Goto { id, pos: [x, y, z], heading, label: label.unwrap_or_default() });
+                Ok(true)
+            })?,
+        )?;
+        let (h, r) = (host.clone(), res.clone());
+        t.set(
+            "alloc_bucket",
+            lua.create_function(move |_, key: String| {
+                let mut h = h.lock().unwrap();
+                let key = format!("{r}:{key}");
+                if let Some(&b) = h.allocated.get(&key) {
+                    return Ok(b);
+                }
+                let used: std::collections::HashSet<u32> = h.allocated.values().chain(h.buckets.values()).copied().collect();
+                let b = (crate::routing::FIRST_ALLOCATED..).find(|b| !used.contains(b)).unwrap_or(crate::routing::FIRST_ALLOCATED);
+                h.allocated.insert(key, b);
+                Ok(b)
+            })?,
+        )?;
+        let (h, r) = (host.clone(), res.clone());
+        t.set(
+            "free_bucket",
+            lua.create_function(move |_, bucket: i64| {
+                let mut h = h.lock().unwrap();
+                let prefix = format!("{r}:");
+                let before = h.allocated.len();
+                h.allocated.retain(|k, &mut b| !(b as i64 == bucket && k.starts_with(&prefix)));
+                Ok(h.allocated.len() != before)
             })?,
         )?;
         t.set("joaat", lua.create_function(|_, s: String| Ok(joaat(&s) as i32 as i64))?)?;
@@ -1736,6 +1779,275 @@ mod tests {
         }
         assert!(lines.iter().any(|l| l.contains("civ|false|not police")), "{lines:#?}");
         assert!(lines.iter().any(|l| l.contains("cop_off|false|off duty")), "{lines:#?}");
+        economy.shutdown();
+    }
+
+    #[test]
+    fn allocated_buckets_are_stable_distinct_and_teleport_goes_out() {
+        let root = tmp("alloc");
+        let mk = |name: &str| {
+            res(&root, name, &[("fxmanifest.lua", "server_script 'server.lua'"), ("server.lua", "")])
+        };
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&mk("a")).unwrap();
+        rt.start(&mk("b")).unwrap();
+        rt.player_joined(4, "Ana", "", None);
+        rt.set_buckets(vec![(9, 1001)]); // someone already stands in 1001
+        let a = rt.test_lua("a").unwrap();
+        let b = rt.test_lua("b").unwrap();
+        let x: u32 = a.load("return AllocateRoutingBucket('home:1')").eval().unwrap();
+        let again: u32 = a.load("return AllocateRoutingBucket('home:1')").eval().unwrap();
+        let y: u32 = a.load("return AllocateRoutingBucket('home:2')").eval().unwrap();
+        let z: u32 = b.load("return AllocateRoutingBucket('home:1')").eval().unwrap();
+        assert_eq!((x, again), (1000, 1000));
+        assert_eq!(y, 1002, "1001 is in use");
+        assert_eq!(z, 1003, "another resource's key is its own");
+        assert!(!b.load("return ReleaseRoutingBucket(1000)").eval::<bool>().unwrap(), "not b's to release");
+        assert!(a.load("return ReleaseRoutingBucket(1000)").eval::<bool>().unwrap());
+        let w: u32 = b.load("return AllocateRoutingBucket('other')").eval().unwrap();
+        assert_eq!(w, 1000, "a released bucket is handed out again");
+        rt.take_out();
+        assert!(a.load("return TeleportPlayer(4, 1.5, 2, 3, 90, 'Home')").eval::<bool>().unwrap());
+        assert!(!a.load("return TeleportPlayer(5, 1, 2, 3)").eval::<bool>().unwrap(), "no such player");
+        a.load("SetEntityCoords(GetPlayerPed(4), 7, 8, 9)").exec().unwrap();
+        let out = rt.take_out();
+        assert!(out.contains(&Out::Goto { id: 4, pos: [1.5, 2.0, 3.0], heading: 90.0, label: "Home".into() }), "{out:?}");
+        assert!(out.contains(&Out::Goto { id: 4, pos: [7.0, 8.0, 9.0], heading: 0.0, label: String::new() }), "{out:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Runs the server until a printed line contains `want` (or 5 s pass); returns every line printed.
+    fn pump_until(rt: &mut Runtime, core: &mut crate::Core, economy: &mut crate::economy::Economy, lines: &mut Vec<String>, want: &str) {
+        let start = Instant::now();
+        while start.elapsed().as_secs() < 5 {
+            economy.tick(core, Some(rt));
+            rt.tick();
+            lines.extend(prints(rt));
+            if lines.iter().any(|l| l.contains(want)) {
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!("no line with {want:?} in {lines:#?}\nserver log: {:#?}", core.log);
+    }
+
+    /// No script error went by: none in a money callback (the server log) and none printed.
+    fn assert_quiet(core: &crate::Core, lines: &[String]) {
+        assert!(!core.log.iter().any(|l| l.contains("callback") || l.contains("error")), "{:#?}", core.log);
+        assert!(!lines.iter().any(|l| l.contains("error") || l.contains("stack traceback")), "{lines:#?}");
+    }
+
+    fn property_world() -> (Runtime, crate::Core, crate::economy::Economy) {
+        let mut rt = Runtime::new(std::collections::HashMap::new());
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("");
+        let economy = crate::economy::Economy::start(crate::db::Db::open(":memory:".into(), 16).unwrap(), &mut core).unwrap();
+        rt.player_joined(1, "Ana", "", Some("ana"));
+        rt.player_joined(2, "Bo", "", Some("bo"));
+        rt.player_joined(3, "Cy", "", Some("cy"));
+        rt.start(&load_builtin("oxmysql")).unwrap();
+        rt.start(&load_builtin("lisan-jobs")).unwrap();
+        rt.start(&load_builtin("lisan-mdt")).unwrap();
+        rt.start(&load_builtin("lisan-property")).unwrap();
+        (rt, core, economy)
+    }
+
+    #[test]
+    fn property_buy_keys_permissions_and_buckets() {
+        let (mut rt, mut core, mut economy) = property_world();
+        let mut lines = Vec::new();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "places, 0 held");
+        assert!(lines.iter().any(|l| l.contains("12 places")), "{lines:#?}");
+        let lua = rt.test_lua("lisan-property").unwrap();
+        lua.load(r#"
+            AddMoney(1, 'bank', 100000, 'seed-ana', function(b, e) print('seed|' .. tostring(b) .. '|' .. tostring(e)) end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "seed|100000|nil");
+        lua.load(r#"
+            assert(GetBucket('keys-trailer') == nil, 'no bucket while unowned')
+            Buy(1, 'keys-trailer', function(ok, err) print('buy1|' .. tostring(ok) .. '|' .. tostring(err)) end)
+            Buy(2, 'keys-trailer', function(ok, err) print('buy2|' .. tostring(ok) .. '|' .. tostring(err)) end)
+            Buy(3, 'vc-penthouse', function(ok, err) print('buy3|' .. tostring(ok) .. '|' .. tostring(err)) end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "buy1|");
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "buy3|");
+        assert!(lines.iter().any(|l| l.contains("buy1|true|nil")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("buy2|false|someone is buying it right now")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("buy3|false|not enough money")), "{lines:#?}");
+        lua.load(r#"
+            GetMoney(1, 'bank', function(b) print('bank1|' .. tostring(b)) end)
+            Buy(2, 'keys-trailer', function(ok, err) print('again|' .. tostring(ok) .. '|' .. tostring(err)) end)
+            local id = 'keys-trailer'
+            local b = GetBucket(id)
+            print('bucket|' .. tostring(b >= 1000) .. '|' .. tostring(GetBucket(id) == b))
+            print('owner|' .. tostring(IsOwner(1, id)) .. '|' .. tostring(IsOwner(2, id)) .. '|' .. #GetPropertiesOf(1) .. '|' .. GetPropertiesOf('ana')[1])
+            print('stranger|' .. table.concat({ tostring(CanEnter(2, id)), select(2, CanEnter(2, id)) }, '|'))
+            print('nokeys|' .. tostring(select(2, GiveKey(2, id, 3))) .. '|' .. tostring(select(2, SetLocked(3, id, false))))
+            assert(GiveKey(1, id, 2))
+            print('maxkeys|' .. tostring(select(2, GiveKey(1, id, 3))))
+            print('keyed|' .. table.concat({ tostring(CanEnter(2, id)), select(2, CanEnter(2, id)) }, '|'))
+            assert(SetLocked(2, id, false), 'a key holder may unlock')
+            print('unlocked|' .. select(2, CanEnter(3, id)))
+            assert(SetLocked(1, id, true))
+            assert(AddGuest(1, id, 3))
+            print('guest|' .. select(2, CanEnter(3, id)))
+            assert(RemoveGuest(1, id, 3))
+            assert(RemoveKey(1, id, 'bo'))
+            print('revoked|' .. tostring(CanEnter(2, id)))
+            print('stash|' .. GetStashId(id))
+            -- Entering puts the player in the property's bucket; exiting puts them back where they were.
+            SetPlayerRoutingBucket(1, 7)
+            print('enter|' .. table.concat({ tostring(Enter(1, id)) }, '|') .. '|' .. tostring(GetPlayerRoutingBucket(1) == b) .. '|' .. tostring(GetInside(1)))
+            print('inside|' .. #GetPlayersInside(id))
+            print('exit|' .. tostring(Exit(1)) .. '|' .. GetPlayerRoutingBucket(1) .. '|' .. tostring(GetInside(1)))
+            print('exit2|' .. tostring(select(2, Exit(1))))
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "bank1|");
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "again|");
+        for want in [
+            "bank1|55000", "again|false|already taken", "bucket|true|true", "owner|true|false|1|keys-trailer",
+            "stranger|false|locked", "nokeys|not yours|you have no key", "maxkeys|all 1 keys are out", "keyed|true|key",
+            "unlocked|unlocked", "guest|guest", "revoked|false", "stash|stash:property:keys-trailer:1", "enter|true|true|keys-trailer",
+            "inside|1", "exit|true|7|nil", "exit2|not inside",
+        ] {
+            assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
+        }
+        // The request id of a sale is stable, so a retry cannot charge twice.
+        lua.load(r#"
+            print('req|' .. BuildAcquireRequestId('buy', 'keys-trailer', 1, 'ana'))
+            local p = ParsePropertyList('{"properties":[{"id":"a b","kind":"home","price":1},{"id":"x","kind":"boat","price":1},{"id":"ok","kind":"garage","price":5,"door":[1,2,3]}]}')
+            print('parsed|' .. #p .. '|' .. p[1].id .. '|' .. p[1].door.z .. '|' .. #select(2, ParsePropertyList('nope')))
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "parsed|");
+        assert!(lines.iter().any(|l| l.contains("req|prop:buy:keys-trailer:1:ana")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("parsed|1|ok|3|1")), "{lines:#?}");
+        // Sell back: 60% of the price to the bank, and the place is for sale again with a new bucket later.
+        lua.load(r#"
+            SellBack(2, 'keys-trailer', function(ok, err) print('sell2|' .. tostring(ok) .. '|' .. tostring(err)) end)
+            SellBack(1, 'keys-trailer', function(ok, err, payout)
+                print('sell1|' .. tostring(ok) .. '|' .. tostring(payout) .. '|' .. GetProperty('keys-trailer').status .. '|' .. tostring(GetBucket('keys-trailer')))
+                GetMoney(1, 'bank', function(b) print('bank2|' .. tostring(b)) end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "bank2|");
+        assert!(lines.iter().any(|l| l.contains("sell2|false|not yours")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("sell1|true|27000|available|nil")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("bank2|82000")), "{lines:#?}");
+        assert_quiet(&core, &lines);
+        economy.shutdown();
+    }
+
+    #[test]
+    fn property_rent_charges_weekly_and_evicts_after_missed_payments() {
+        let (mut rt, mut core, mut economy) = property_world();
+        let mut lines = Vec::new();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "places, 0 held");
+        let lua = rt.test_lua("lisan-property").unwrap();
+        lua.load(r#"
+            WEEK = 336 * 60
+            T0 = 1000000
+            SetPropertyClock(T0)
+            AddMoney(2, 'bank', 2000, 'seed-bo', function() end)
+            AddMoney(3, 'bank', 5000, 'seed-cy', function()
+                Rent(2, 'gellhorn-studio', function(ok, err) print('rent2|' .. tostring(ok) .. '|' .. tostring(err)) end)
+                Rent(3, 'ambrosia-bungalow', function(ok, err) print('rent3|' .. tostring(ok) .. '|' .. tostring(err)) end)
+                Mortgage(1, 'vc-penthouse', function(ok, err) print('mort1|' .. tostring(ok) .. '|' .. tostring(err)) end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "rent3|");
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "mort1|");
+        assert!(lines.iter().any(|l| l.contains("rent2|true|nil")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("rent3|true|nil")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("mort1|false|not enough money")), "{lines:#?}");
+        // Week one is paid in advance: nothing is due before it ends.
+        lua.load(r#"
+            RunBilling(T0 + WEEK - 1)
+            SetTimeout(200, function()
+                GetMoney(3, 'bank', function(b) print('before|' .. tostring(b)) end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "before|");
+        assert!(lines.iter().any(|l| l.contains("before|2600")), "{lines:#?}");
+        // Week two: Cy can pay, Bo cannot (500 left, rent 1500).
+        lua.load(r#"
+            RunBilling(T0 + WEEK + 1)
+            SetTimeout(300, function()
+                GetMoney(3, 'bank', function(b) print('after|' .. tostring(b)) end)
+                PhoneCall(2, 'homes.mine', {}, function(d) print('bo|' .. d.properties[1].missed .. '|' .. d.properties[1].mode) end)
+                PhoneCall(3, 'homes.mine', {}, function(d) print('cy|' .. (d.properties[1].paidThrough - T0) // WEEK) end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "cy|");
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "after|");
+        assert!(lines.iter().any(|l| l.contains("after|200")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("bo|1|rent")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("cy|2")), "{lines:#?}");
+        // Three weeks unpaid: Bo is evicted even while offline; the studio is for sale again.
+        rt.player_dropped(2, "gone");
+        lua.load(r#"
+            RunBilling(T0 + 3 * WEEK + 1)
+            print('evicted|' .. GetProperty('gellhorn-studio').status .. '|' .. #GetPropertiesOf('bo') .. '|' .. GetProperty('ambrosia-bungalow').status)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "evicted|");
+        assert!(lines.iter().any(|l| l.contains("evicted|available|0|owned")), "{lines:#?}");
+        assert_quiet(&core, &lines);
+        economy.shutdown();
+    }
+
+    #[test]
+    fn property_police_enter_only_on_a_warrant_and_the_safe_checks_permission() {
+        let (mut rt, mut core, mut economy) = property_world();
+        let mut lines = Vec::new();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "places, 0 held");
+        rt.test_lua("lisan-jobs").unwrap().load("SetJob(3, 'police', 1)").exec().unwrap();
+        rt.command("duty", 3);
+        let lua = rt.test_lua("lisan-property").unwrap();
+        lua.load(r#"
+            AddMoney(1, 'bank', 100000, 'seed-ana', function()
+                AddMoney(1, 'cash', 500, 'seed-ana-cash', function()
+                    Buy(1, 'keys-trailer', function(ok, err)
+                        print('bought|' .. tostring(ok))
+                        Enter(3, 'keys-trailer', function(ok2, how) print('cop1|' .. tostring(ok2) .. '|' .. tostring(how)) end)
+                    end)
+                end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "cop1|");
+        assert!(lines.iter().any(|l| l.contains("cop1|false|locked (no active warrant on the owner)")), "{lines:#?}");
+        lua.load(r#"
+            MySQL.insert("INSERT INTO mdt_warrants (subject_account, author_account, reason, active) VALUES ('ana', 'cy', 'test', 1)", {}, function()
+                Enter(3, 'keys-trailer', function(ok, how)
+                    print('cop2|' .. tostring(ok) .. '|' .. tostring(how) .. '|' .. tostring(GetInside(3)))
+                end)
+                Enter(2, 'keys-trailer', function(ok, how) print('civ|' .. tostring(ok) .. '|' .. tostring(how)) end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "cop2|");
+        assert!(lines.iter().any(|l| l.contains("cop2|true|warrant|keys-trailer")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("civ|false|locked")), "{lines:#?}");
+        // The safe: only from inside, deposits by key holders, withdrawals by the owner only.
+        lua.load(r#"
+            SafeMove(1, 'keys-trailer', 'deposit', 'clean', 100, function(ok, err) print('outside|' .. tostring(err)) end)
+            SafeMove(3, 'keys-trailer', 'deposit', 'clean', 100, function(ok, err) print('copsafe|' .. tostring(err)) end)
+            Enter(1, 'keys-trailer')
+            SafeMove(1, 'keys-trailer', 'deposit', 'clean', 300, function(ok, err, s)
+                print('dep|' .. tostring(ok) .. '|' .. tostring(err) .. '|' .. tostring(s and s.clean))
+                SafeMove(1, 'keys-trailer', 'withdraw', 'clean', 400, function(ok2, err2) print('over|' .. tostring(err2)) end)
+                SafeMove(1, 'keys-trailer', 'withdraw', 'clean', 50, function(ok2, err2, s2)
+                    print('wd|' .. tostring(ok2) .. '|' .. tostring(err2) .. '|' .. tostring(s2 and s2.clean))
+                    GetMoney(1, 'cash', function(b) print('cash|' .. tostring(b)) end)
+                    MySQL.scalar('SELECT clean FROM property_safe WHERE property_id = ?', { 'keys-trailer' }, function(n) print('db|' .. tostring(n)) end)
+                end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "db|");
+        for want in [
+            "outside|go inside first", "copsafe|only the owner and key holders", "dep|true|nil|300",
+            "over|the safe holds $300 clean", "wd|true|nil|250", "cash|250", "db|250",
+        ] {
+            assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
+        }
+        assert_quiet(&core, &lines);
         economy.shutdown();
     }
 }
