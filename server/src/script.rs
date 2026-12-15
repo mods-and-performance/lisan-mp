@@ -57,6 +57,8 @@ pub enum Out {
 pub struct PlayerInfo {
     pub name: String,
     pub pos: Option<[f32; 3]>,
+    vehicle: Option<(u16, i8)>,
+    health: Option<i16>,
     pub endpoint: String,
     pub license: Option<String>,
 }
@@ -476,6 +478,16 @@ impl Runtime {
         )?;
         let h = host.clone();
         t.set(
+            "player_status",
+            lua.create_function(move |_, id: u16| {
+                let host = h.lock().unwrap();
+                let player = host.players.get(&id);
+                let (net, seat) = player.and_then(|p| p.vehicle).unwrap_or((0, 0));
+                Ok((net, seat, player.and_then(|p| p.health)))
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
             "player_endpoint",
             lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().players.get(&id).map(|p| p.endpoint.clone())))?,
         )?;
@@ -856,7 +868,7 @@ impl Runtime {
             .lock()
             .unwrap()
             .players
-            .insert(id, PlayerInfo { name: name.to_string(), pos: None, endpoint: endpoint.to_string(), license: license.map(str::to_string) });
+            .insert(id, PlayerInfo { name: name.to_string(), pos: None, vehicle: None, health: None, endpoint: endpoint.to_string(), license: license.map(str::to_string) });
         // FiveM: playerJoining, source the new id, argument the old (temporary) one.
         Self::dispatch(&self.host, &self.vms, "playerJoining", &luaval_args(&id.to_string()), Some(id), false, None);
     }
@@ -933,6 +945,15 @@ impl Runtime {
 
     pub fn set_outfits(&self, core: &crate::Core) {
         self.host.lock().unwrap().outfits = core.outfit_view();
+    }
+
+    pub fn set_player_status(&self, core: &crate::Core) {
+        for (&id, player) in &mut self.host.lock().unwrap().players {
+            let node = |kind| core.entities.get(&id)?.nodes.get(&kind).map(|(_, data)| data.as_slice());
+            player.vehicle = node(crate::NODE_VEHICLE).and_then(crate::read_vehicle);
+            player.health = node(crate::NODE_HEALTH).and_then(crate::read_health)
+                .and_then(|(hp, dead)| (!dead).then_some(hp));
+        }
     }
 
     pub fn set_player_pos(&mut self, id: u16, pos: Option<[f32; 3]>) {
@@ -1782,6 +1803,61 @@ mod tests {
         }
         assert!(lines.iter().any(|l| l.contains("stored|1")), "{lines:#?}");
         economy.shutdown();
+    }
+
+    #[test]
+    fn workjobs_phone_calls_reach_on_duty_jobs() {
+        let mut rt = Runtime::new(Default::default());
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("");
+        rt.attach_prompts(&core);
+        rt.attach_garage(&core);
+        let mut economy =
+            crate::economy::Economy::start(crate::db::Db::open(":memory:".into(), 16).unwrap(), &mut core).unwrap();
+        for name in ["oxmysql", "lisan-jobs", "prompts", "lisan-mdt", "lisan-workjobs", "lisan-phone"] {
+            rt.start(&load_builtin(name)).unwrap();
+        }
+        rt.player_joined(1, "Patient", "", Some("patient"));
+        rt.player_joined(2, "Medic", "", Some("medic"));
+        rt.set_player_pos(1, Some([1., 2., 3.]));
+        rt.set_player_pos(2, Some([4., 2., 3.]));
+        drain_sql(&mut rt, &mut core, &mut economy);
+        rt.test_lua("lisan-jobs").unwrap().load("assert(SetJob(2, 'ems', 0))").exec().unwrap();
+        assert!(rt.command("duty", 2));
+        rt.tick();
+        rt.test_lua("lisan-phone").unwrap().load(r#"
+            local response
+            function TriggerClientEvent(event, player, request, payload)
+                assert(event == 'lisan-phone:rpc:reply' and request == 'test')
+                response = { player = player, payload = payload }
+            end
+            local function services(player, action, id)
+                response = nil
+                local args = msgpack.pack_args('test', 'services', {action=action, id=id})
+                __vimp_dispatch('lisan-phone:rpc', args, player, true, nil)
+                assert(response and response.player == player and response.payload.ok)
+                return response.payload.data
+            end
+            assert(services(1,'ems').message:find('Dispatched'))
+            local row = services(2,'list').rows[1]
+            assert(row.label:find('911 injury'))
+            assert(services(2,'take',row.id).message:find('Assigned'))
+        "#).exec().unwrap();
+        economy.shutdown();
+    }
+
+    #[test]
+    fn workjobs_payout_caps_and_dispatch() {
+        let mut rt = Runtime::new(std::collections::HashMap::new());
+        rt.start(&load_builtin("lisan-workjobs")).unwrap();
+        let lua = rt.test_lua("lisan-workjobs").unwrap();
+        for script in [
+            include_str!("../builtin/lisan-workjobs/test.lua"),
+            include_str!("../builtin/lisan-workjobs/server.lua"),
+            include_str!("../builtin/lisan-workjobs/assertions.lua"),
+        ] {
+            lua.load(script).exec().unwrap();
+        }
     }
 
     #[test]

@@ -520,6 +520,7 @@ if IS_SERVER then
 		return id and tostring(id) or nil
 	end
 	function GetPlayerName(id) return host.player_name(tonumber(id) or 0) end
+	function GetPlayerStatus(id) return host.player_status(tonumber(id) or 0) end
 	function GetPlayerPed(id) return tonumber(id) or 0 end
 	function DoesEntityExist(ent) return host.player_pos(tonumber(ent) or 0) ~= nil end
 	function GetEntityCoords(ent)

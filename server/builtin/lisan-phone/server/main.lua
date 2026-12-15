@@ -399,6 +399,11 @@ RegisterNetEvent('lisan-phone:rpc', function(reqId, method, args)
         removeContact(src, args, reqId)
     elseif method == 'players.online' then
         listOnlinePlayers(src, reqId)
+    elseif method == 'services' then
+        if GetResourceState('lisan-workjobs') ~= 'started' then
+            return fail(reqId, 'Dispatch unavailable')
+        end
+        ok(reqId, exports['lisan-workjobs']:Services(src, args.action, args.id))
     elseif method:sub(1, 6) == 'homes.' then
         -- The Homes app: lisan-property answers (docs/PROPERTY.md).
         if GetResourceState('lisan-property') ~= 'started' then
