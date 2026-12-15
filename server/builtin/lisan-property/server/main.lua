@@ -24,6 +24,11 @@ local function doorRadius()
     if not r or r <= 0 then return 4.0 end
     return r
 end
+local function tenderRadius()
+    local r = tonumber(GetConvar('property_tender_radius', '35.0'))
+    if not r or r <= 0 then return 35.0 end
+    return r
+end
 
 local MAX_GUESTS = 20
 local RING_COOLDOWN_MS = 5000
@@ -46,6 +51,7 @@ local Buckets = {}     -- id -> routing bucket
 local ExitPrompts = {} -- id -> promptId inside the property's routing bucket
 local DoorPrompts = {} -- player -> { promptId, kind, propId, expiresAt }
 local PendingBuys = {} -- player -> { propId, expiresAt }
+local Tenders = {}     -- yacht property id -> { vid, player, account, model, name }
 local nonce = 0
 local Ready = false -- true once the owners are read back from the database
 
@@ -271,7 +277,17 @@ local function offerDoorPrompt(player, kind, propId, label, eventName, door, ttl
 end
 
 -- ---- data file --------------------------------------------------------------------------------------------------------
-local KINDS = { home = true, garage = true, business = true }
+local KINDS = {
+    home = true, garage = true, business = true,
+    yacht = true, marina = true, hangar = true, helipad = true,
+}
+
+local function modelKey(v)
+    if type(v) == 'number' then return math.tointeger(v) end
+    if type(v) ~= 'string' or v == '' then return nil end
+    local n = tonumber(v)
+    return n and math.tointeger(n) or nil
+end
 
 local function point(v)
     if type(v) ~= 'table' then return nil end
@@ -290,13 +306,14 @@ function ParsePropertyList(text)
         local why
         if not id:match('^[%w%-_]+$') then why = 'id must be letters, digits, - or _'
         elseif seen[id] then why = 'duplicate id'
-        elseif not KINDS[p.kind] then why = 'kind must be home, garage or business'
+        elseif not KINDS[p.kind] then why = 'kind must be home, garage, business, yacht, marina, hangar or helipad'
         elseif not (tonumber(p.price) and tonumber(p.price) >= 1) then why = 'price must be at least 1'
         end
         if why then
             problems[#problems + 1] = ('properties.json entry %d (%s): %s'):format(i, id, why)
         else
             seen[id] = true
+            local tenderId = type(p.tender) == 'string' and p.tender or (p.kind == 'yacht' and 'dinghy' or nil)
             list[#list + 1] = {
                 id = id,
                 name = tostring(p.name or id),
@@ -310,6 +327,9 @@ function ParsePropertyList(text)
                 rent = math.max(0, math.floor(tonumber(p.rent) or 0)),
                 maxKeys = math.max(0, math.floor(tonumber(p.maxKeys) or 2)),
                 storageSlots = math.max(0, math.floor(tonumber(p.storageSlots) or 10)),
+                tender = tenderId,
+                tenderModel = modelKey(p.tenderModel),
+                tenderSpawn = point(p.tenderSpawn),
             }
         end
     end
@@ -552,6 +572,8 @@ local function packProperty(id, viewerAccount)
         doorKnown = coords.door ~= nil, placeId = coords.placeId,
         status = status, openHouse = o ~= nil and s.openHouse or false,
         mortgageDown = math.floor(d.price * downBp() / 10000),
+        tender = d.kind == 'yacht' and d.tender or nil,
+        tenderOut = d.kind == 'yacht' and (Tenders[id] ~= nil) or nil,
     }
     if o then
         p.owner = o.ownerName
@@ -835,6 +857,168 @@ function GetBuildZone(id)
 end
 exports('GetBuildZone', GetBuildZone)
 
+-- ---- yacht tender -----------------------------------------------------------------------------------------------------
+local function clearTender(id)
+    local t = Tenders[id]
+    if not t then return false end
+    Tenders[id] = nil
+    pcall(function() exports.vimp:DeleteVehicle(t.vid) end)
+    if started('lisan-garages') then
+        pcall(function() exports['lisan-garages']:UnregisterTemporaryVehicle(t.vid) end)
+    end
+    return true, t
+end
+
+local function activeTender(id)
+    local t = Tenders[id]
+    if not t then return nil end
+    local ok, row = pcall(function() return exports.vimp:GetVehicleInfo(t.vid) end)
+    if not ok or not row or row.state ~= 'out' then
+        clearTender(id)
+        return nil
+    end
+    return t
+end
+
+local function resolveTenderModel(d)
+    if d.tenderModel then return d.tenderModel, d.tender or 'tender' end
+    if d.tender and started('lisan-garages') then
+        local ok, model, name = pcall(function() return exports['lisan-garages']:GetVehicleModel(d.tender) end)
+        if ok and model then return model, name or d.tender end
+    end
+    return nil, d.tender or 'tender'
+end
+
+local function resolveTenderSpawn(player, d, coords)
+    if d.tenderSpawn then
+        return d.tenderSpawn.x, d.tenderSpawn.y, d.tenderSpawn.z, math.rad(d.tenderSpawn.h or 0.0)
+    end
+    if coords and coords.door then
+        local h = coords.door.h or 0.0
+        local fromPlace = not d.door
+        local hRad = fromPlace and h or math.rad(h)
+        return coords.door.x - math.sin(hRad) * 6.0, coords.door.y + math.cos(hRad) * 6.0, coords.door.z, hRad
+    end
+    local ped = GetPlayerPed(player)
+    if DoesEntityExist(ped) then
+        local p = GetEntityCoords(ped)
+        if p and not (p.x == 0 and p.y == 0 and p.z == 0) then
+            return p.x + 4.0, p.y, p.z, 0.0
+        end
+    end
+    return 0.0, 0.0, 0.0, 0.0
+end
+
+local function defaultYachtFor(player, id)
+    id = tostring(id or '')
+    if id ~= '' then return id end
+    local inside = GetInside(player)
+    if inside and Props[inside] and Props[inside].kind == 'yacht' then return inside end
+    local account = playerAccount(player)
+    if not account then return '' end
+    for _, pid in ipairs(Order) do
+        local d = Props[pid]
+        if d.kind == 'yacht' and Owners[pid] and (Owners[pid].owner == account or (Keys[pid] and Keys[pid][account])) then
+            return pid
+        end
+    end
+    return ''
+end
+
+--- Active tender boat info for a yacht, or nil.
+function GetTender(id)
+    local t = activeTender(tostring(id or ''))
+    if not t then return nil end
+    return { id = t.vid, player = t.player, account = t.account, model = t.model, name = t.name }
+end
+exports('GetTender', GetTender)
+
+--- Launch a yacht's own tender boat (owner or key holder, inside the yacht or near its dock/door).
+--- Exits the yacht interior into bucket 0 first if called from inside. Returns ok, err-or-vehicleId.
+function RetrieveTender(player, id, cb)
+    cb = cb or function() end
+    player = tonumber(player) or 0
+    local account = playerAccount(player)
+    if not account then cb(false, 'unknown player') return false, 'unknown player' end
+    id = defaultYachtFor(player, id)
+    local d = Props[id]
+    if not d then cb(false, 'unknown property') return false, 'unknown property' end
+    if d.kind ~= 'yacht' then cb(false, 'only yachts have a tender boat') return false, 'only yachts have a tender boat' end
+    if not Owners[id] then cb(false, 'nobody owns this yacht') return false, 'nobody owns this yacht' end
+    if not HasKey(player, id) then cb(false, 'only the owner and key holders') return false, 'only the owner and key holders' end
+    local coords = ResolveCoords(id) or {}
+    local insideThis = GetInside(player) == id
+    if not insideThis then
+        local anchor = d.tenderSpawn or coords.door
+        if anchor then
+            local ped = GetPlayerPed(player)
+            if not DoesEntityExist(ped) then cb(false, 'too far from the yacht') return false, 'too far from the yacht' end
+            local p = GetEntityCoords(ped)
+            local dx, dy, dz = p.x - anchor.x, p.y - anchor.y, p.z - anchor.z
+            local r = tenderRadius()
+            if dx * dx + dy * dy + dz * dz > r * r then
+                cb(false, 'go to the yacht first')
+                return false, 'go to the yacht first'
+            end
+        end
+    end
+    if activeTender(id) then
+        cb(false, 'tender is already out (return it first)')
+        return false, 'tender is already out (return it first)'
+    end
+    local model, tenderName = resolveTenderModel(d)
+    if not model then
+        local msg = ('%s tender boat is not available yet (model not surveyed)'):format(d.name)
+        cb(false, msg)
+        return false, msg
+    end
+    if insideThis then Exit(player) end
+    local okGive, vid = pcall(function() return exports.vimp:GiveVehicle(player, model) end)
+    if not okGive or not vid then
+        cb(false, 'the tender could not be launched')
+        return false, 'the tender could not be launched'
+    end
+    SetVehicleNumberPlateText(vid, 'TENDER')
+    local label = ('%s Tender (%s)'):format(d.name, tenderName)
+    if started('lisan-garages') then
+        pcall(function() exports['lisan-garages']:RegisterTemporaryVehicle(vid, account, 'tender', label) end)
+    end
+    local sx, sy, sz, sh = resolveTenderSpawn(player, d, coords)
+    local okSpawn, spawned = pcall(function() return exports.vimp:SpawnVehicle(player, vid, sx, sy, sz, sh) end)
+    if not okSpawn or not spawned then
+        pcall(function() exports.vimp:DeleteVehicle(vid) end)
+        if started('lisan-garages') then
+            pcall(function() exports['lisan-garages']:UnregisterTemporaryVehicle(vid) end)
+        end
+        cb(false, 'the tender could not be launched')
+        return false, 'the tender could not be launched'
+    end
+    Tenders[id] = { vid = vid, player = player, account = account, model = model, name = label }
+    TriggerEvent('propertyTenderRetrieved', player, id, vid)
+    cb(true, nil, vid)
+    return true, vid
+end
+exports('RetrieveTender', RetrieveTender)
+
+--- Return/dock a yacht's active tender boat. Returns ok, err-or-vehicleId.
+function ReturnTender(player, id)
+    player = tonumber(player) or 0
+    local account = playerAccount(player)
+    if not account then return false, 'unknown player' end
+    id = defaultYachtFor(player, id)
+    local d = Props[id]
+    if not d then return false, 'unknown property' end
+    if d.kind ~= 'yacht' then return false, 'only yachts have a tender boat' end
+    if not Owners[id] then return false, 'nobody owns this yacht' end
+    if not HasKey(player, id) then return false, 'only the owner and key holders' end
+    local t = activeTender(id)
+    if not t then return false, 'no tender is out' end
+    clearTender(id)
+    TriggerEvent('propertyTenderReturned', player, id, t.vid)
+    return true, t.vid
+end
+exports('ReturnTender', ReturnTender)
+
 -- ---- ownership --------------------------------------------------------------------------------------------------------
 --- Money owed to an account: written down first, then paid by account (online or not). A claim whose payment fails
 --- stays in the table and is paid when the owner next joins.
@@ -868,6 +1052,7 @@ end
 local function release(id, reason)
     local o = Owners[id]
     if not o then return end
+    clearTender(id)
     for _, pid in ipairs(GetPlayersInside(id)) do
         Exit(pid)
         say(pid, ('%s is no longer available (%s).'):format(Props[id] and Props[id].name or id, reason))
@@ -1019,6 +1204,7 @@ function Transfer(player, id, target, cb)
     if Busy[id] then return cb(false, 'busy') end
     local safe = Safe[id]
     if safe and (safe.clean > 0 or safe.dirty > 0) then return cb(false, 'empty the safe first') end
+    clearTender(id)
     local s = settingsOf(id)
     s.generation = s.generation + 1
     s.locked, s.openHouse, s.crewId = true, false, nil
@@ -1405,6 +1591,10 @@ function PhoneCall(src, method, args, cb)
         result(RemoveKey(src, id, args.account))
     elseif method == 'homes.ring' then
         result(Ring(src, id))
+    elseif method == 'homes.tender' then
+        RetrieveTender(src, id, function(ok, err, vid) if ok then cb({ ok = true, vehicleId = vid }) else cb(nil, err) end end)
+    elseif method == 'homes.tender.return' then
+        result(ReturnTender(src, id))
     elseif HouseCustom and HouseCustom.phone(src, method, args, cb) then
         -- handled by house customization
     else
@@ -1531,7 +1721,8 @@ end)
 -- ---- commands ---------------------------------------------------------------------------------------------------------
 local HELP = '/property list | info <id> | buy|rent|mortgage <id> | confirm | sell|endrent <id> | transfer <id> <player> | '
     .. 'enter <id> | exit | lock|unlock <id> | key|unkey <id> <player> | guest|unguest <id> <player> | ring <id> | '
-    .. 'letin <id> <player> | openhouse|crew|keysbuild <id> on|off | store|take <item> <n> | safe | deposit|withdraw clean|dirty <n>'
+    .. 'letin <id> <player> | openhouse|crew|keysbuild <id> on|off | store|take <item> <n> | safe | deposit|withdraw clean|dirty <n> | '
+    .. 'tender [return] [yacht]'
 
 local function reportCb(src, okText)
     return function(ok, err, extra)
@@ -1625,6 +1816,19 @@ RegisterCommand('property', function(src, args)
         SafeMove(src, here, sub, args[2], args[3], reportCb(src, function(s)
             return ('Safe: %s clean, %s dirty.'):format(money(s.clean), money(s.dirty))
         end))
+    elseif sub == 'tender' then
+        if src == 0 then return print('players only') end
+        if (args[2] or ''):lower() == 'return' then
+            local ok, err = ReturnTender(src, args[3])
+            line(src, ok, err, 'Tender boat returned to the yacht.')
+        else
+            local ok, res = RetrieveTender(src, args[2])
+            line(src, ok, res, 'Tender boat launched beside the yacht.')
+        end
+    elseif sub == 'returntender' then
+        if src == 0 then return print('players only') end
+        local ok, err = ReturnTender(src, args[2])
+        line(src, ok, err, 'Tender boat returned to the yacht.')
     else
         say(src, HELP)
     end
@@ -1669,6 +1873,7 @@ end)
 
 AddEventHandler('onResourceStop', function(name)
     if name ~= RES then return end
+    for id in pairs(Tenders) do clearTender(id) end
     for pid in pairs(Inside) do Exit(pid) end
     for id in pairs(ExitPrompts) do clearExitPrompt(id) end
     for pid in pairs(DoorPrompts) do clearDoorPrompt(pid) end
@@ -1685,6 +1890,9 @@ AddEventHandler('playerDropped', function()
     Inside[src] = nil
     PendingBuys[src] = nil
     clearDoorPrompt(src)
+    for id, t in pairs(Tenders) do
+        if t.player == src then clearTender(id) end
+    end
     for _, r in pairs(Rang) do r[src] = nil end
     for _, a in pairs(Admit) do a[src] = nil end
 end)

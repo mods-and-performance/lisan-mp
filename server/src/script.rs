@@ -2029,7 +2029,7 @@ pub(crate) mod tests {
         let (mut rt, mut core, mut economy) = property_world();
         let mut lines = Vec::new();
         pump_until(&mut rt, &mut core, &mut economy, &mut lines, "places, 0 held");
-        assert!(lines.iter().any(|l| l.contains("20 places")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("28 places")), "{lines:#?}");
         let lua = rt.test_lua("lisan-property").unwrap();
         lua.load(r#"
             AddMoney(1, 'bank', 100000, 'seed-ana', function(b, e) print('seed|' .. tostring(b) .. '|' .. tostring(e)) end)

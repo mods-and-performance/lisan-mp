@@ -19,6 +19,7 @@ local function weekSeconds() return convarInt('garage_week_minutes', 336, 1) * 6
 local function maxVehicles() return convarInt('garage_max_vehicles', 20, 1) end
 local function deliveryFee() return convarInt('garage_delivery_fee', 500, 0) end
 local function impoundFee() return convarInt('garage_impound_fee', 1500, 0) end
+local function towImpoundFee() return convarInt('garage_tow_impound_fee', impoundFee(), 0) end
 local function impoundMaxFee() return convarInt('garage_impound_max_fee', 25000, 0) end
 local function testSeconds() return convarInt('garage_testdrive_seconds', 120, 10) end
 local function testDeposit() return convarInt('garage_testdrive_deposit', 1000, 0) end
@@ -34,6 +35,12 @@ local function destroyedHealth() return tonumber(GetConvar('garage_destroyed_hea
 local function defaultValue() return convarInt('garage_default_value', 20000, 0) end
 
 local REFUSE_DEFAULT = { boat = true, helicopter = true, plane = true }
+local STORAGE_KINDS = { garage = true, marina = true, hangar = true, helipad = true }
+local KIND_ALLOWED = {
+    marina = { boat = true },
+    hangar = { plane = true, helicopter = true },
+    helipad = { helicopter = true },
+}
 
 -- ---- state ------------------------------------------------------------------------------------------------------------
 local Data = { defaults = {}, garages = {}, lots = {}, lotById = {}, impound = {}, dealership = {}, shops = {}, catalog = {},
@@ -203,15 +210,28 @@ function ParseGarageData(text)
     if not ok or type(data) ~= 'table' then return nil, { 'garages.json: not JSON' } end
     local problems = {}
     local d = type(data.defaults) == 'table' and data.defaults or {}
+    local function classSet(list)
+        if type(list) ~= 'table' then return nil end
+        local set = {}
+        for _, c in ipairs(list) do set[tostring(c)] = true end
+        return set
+    end
     local function garage(g)
         g = type(g) == 'table' and g or {}
         local bays = math.max(1, math.floor(tonumber(g.bays) or tonumber(d.bays) or 2))
+        local kind = tostring(g.kind or 'garage')
+        if not STORAGE_KINDS[kind] then kind = 'garage' end
         local out = {
+            kind = kind,
+            place = type(g.place) == 'string' and g.place or nil,
             bays = bays,
             maxBays = math.max(bays, math.floor(tonumber(g.maxBays) or tonumber(d.maxBays) or bays)),
             upgradeBays = math.max(1, math.floor(tonumber(g.upgradeBays) or tonumber(d.upgradeBays) or 1)),
             upgradePrice = math.max(0, math.floor(tonumber(g.upgradePrice) or tonumber(d.upgradePrice) or 20000)),
-            exit = point(g.exit), bayPoints = {},
+            spawn = point(g.spawn),
+            exit = point(g.exit),
+            bayPoints = {},
+            allowedClasses = classSet(g.allowedClasses),
         }
         for i, b in ipairs(type(g.bayPoints) == 'table' and g.bayPoints or {}) do out.bayPoints[i] = point(b) end
         return out
@@ -223,10 +243,13 @@ function ParseGarageData(text)
         if not id:match('^[%w%-_]+$') or result.lotById[id] then
             problems[#problems + 1] = ('garages.json lot %d: bad or duplicate id'):format(i)
         else
+            local lotKind = tostring(l.kind or 'lot')
             local lot = {
-                id = id, name = tostring(l.name or id), area = tostring(l.area or ''), entry = point(l.entry),
-                exit = point(l.exit), price = math.max(0, math.floor(tonumber(l.price) or 0)),
+                id = id, kind = lotKind, place = type(l.place) == 'string' and l.place or nil,
+                name = tostring(l.name or id), area = tostring(l.area or ''), entry = point(l.entry),
+                spawn = point(l.spawn), exit = point(l.exit), price = math.max(0, math.floor(tonumber(l.price) or 0)),
                 bays = math.max(1, math.floor(tonumber(l.bays) or 1)),
+                allowedClasses = classSet(l.allowedClasses),
             }
             result.lots[#result.lots + 1] = lot
             result.lotById[id] = lot
@@ -238,7 +261,8 @@ function ParseGarageData(text)
     result.impound = { name = tostring(imp.name or 'Impound lot'), entry = point(imp.entry), exit = point(imp.exit) }
     local dl = type(data.dealership) == 'table' and data.dealership or {}
     result.dealership = { name = tostring(dl.name or 'Dealership'), showroom = point(dl.showroom),
-        testDrive = point(dl.testDrive), delivery = point(dl.delivery) }
+        testDrive = point(dl.testDrive), delivery = point(dl.delivery),
+        seaDelivery = point(dl.seaDelivery), airDelivery = point(dl.airDelivery) }
     for _, s in ipairs(type(data.shops) == 'table' and data.shops or {}) do
         if type(s) == 'table' then
             result.shops[#result.shops + 1] = { id = tostring(s.id or ''), name = tostring(s.name or 'Customs'), entry = point(s.entry) }
@@ -307,6 +331,11 @@ end
 
 local function catalogFor(model)
     return model and CarByModel[math.tointeger(model) or model] or nil
+end
+
+local function classOfModel(model)
+    local c = catalogFor(model)
+    return c and c.class or nil
 end
 
 -- ---- schema and persistence -------------------------------------------------------------------------------------------
@@ -473,6 +502,26 @@ local function newMeta(vid, account, kind, label, value)
     return m
 end
 
+--- Register a non-owned temporary vehicle (e.g. a yacht tender) so it is excluded from owned vehicles and garages.
+function RegisterTemporaryVehicle(vid, account, kind, label)
+    vid = math.tointeger(tonumber(vid))
+    if not vid or not account then return false end
+    local m = newMeta(vid, tostring(account), tostring(kind or 'temp'), tostring(label or ''), 0)
+    saveMeta(vid)
+    return m ~= nil
+end
+exports('RegisterTemporaryVehicle', RegisterTemporaryVehicle)
+
+--- Remove temporary vehicle metadata when a temporary vehicle is returned/deleted.
+function UnregisterTemporaryVehicle(vid)
+    vid = math.tointeger(tonumber(vid))
+    if not vid then return false end
+    Meta[vid] = nil
+    saveMeta(vid)
+    return true
+end
+exports('UnregisterTemporaryVehicle', UnregisterTemporaryVehicle)
+
 local function info(vid) return vimp:GetVehicleInfo(vid) end
 
 local function metaOf(vid, row)
@@ -537,7 +586,12 @@ local function ownCar(player, vid)
     local account = playerAccount(player)
     if not row or row.owner ~= account then return nil, 'not your car' end
     local m = metaOf(vid, row)
-    if m.kind ~= 'owned' then return nil, m.kind == 'test' and 'a test drive car' or 'not your car (a parked lot car)' end
+    if m.kind ~= 'owned' then
+        local why = m.kind == 'test' and 'a test drive car'
+            or m.kind == 'tender' and 'a yacht tender'
+            or 'not your car (a parked lot car)'
+        return nil, why
+    end
     return row, m
 end
 
@@ -576,7 +630,7 @@ local function ownedCount(account)
     return n
 end
 
--- ---- garages ----------------------------------------------------------------------------------------------------------
+-- ---- garages, marinas, hangars and helipads ---------------------------------------------------------------------------
 local function propertyKind(id)
     local p = Places[id]
     if p then return p.kind end
@@ -584,19 +638,107 @@ local function propertyKind(id)
     return ok and g and g.kind or nil
 end
 
+local function isStorageProperty(id)
+    local k = propertyKind(id)
+    return k ~= nil and STORAGE_KINDS[k] == true
+end
+
+--- Effective storage kind of a lot/garage id: garage, marina, hangar, or helipad.
+function GetStorageKind(gid)
+    gid = tostring(gid or '')
+    local d = Data.garages[gid]
+    if d and d.kind and STORAGE_KINDS[d.kind] then return d.kind end
+    local lot = Data.lotById[gid]
+    if lot and lot.kind then return lot.kind end
+    local pk = propertyKind(gid)
+    if pk and STORAGE_KINDS[pk] then return pk end
+    return 'garage'
+end
+exports('GetStorageKind', GetStorageKind)
+
+--- Whether a storage lot (`gid`) accepts a vehicle of class `vehicleClass` (e.g. boat, plane, helicopter, sedan).
+--- Returns ok, reason-if-refused.
+function CanStoreClass(gid, vehicleClass)
+    gid = tostring(gid or '')
+    local d = Data.garages[gid] or Data.lotById[gid]
+    local kind = GetStorageKind(gid)
+    if d and d.allowedClasses then
+        if vehicleClass and d.allowedClasses[vehicleClass] then return true end
+        return false, ('a %s cannot be stored in a %s'):format(vehicleClass or 'vehicle', kind)
+    end
+    local allow = KIND_ALLOWED[kind]
+    if allow then
+        if vehicleClass and allow[vehicleClass] then return true end
+        return false, ('a %s cannot be stored in a %s'):format(vehicleClass or 'vehicle', kind)
+    end
+    if vehicleClass and Data.refuse[vehicleClass] then
+        return false, ('a %s cannot be stored in a %s'):format(vehicleClass, kind)
+    end
+    return true
+end
+exports('CanStoreClass', CanStoreClass)
+
+local function placePointDeg(spec)
+    if type(spec) ~= 'table' or type(spec.pos) ~= 'table' then return nil end
+    local x, y, z = tonumber(spec.pos[1]), tonumber(spec.pos[2]), tonumber(spec.pos[3])
+    if not (x and y and z) then return nil end
+    return { x = x, y = y, z = z, h = math.deg(tonumber(spec.heading) or 0.0) }
+end
+
+local function resolvePlaceRaw(query)
+    if type(query) ~= 'string' or query == '' then return nil end
+    local ok, pl = pcall(function() return exports.places:Resolve(query) end)
+    if ok and type(pl) == 'table' then return pl end
+    return nil
+end
+
+--- Live coordinates for a garage, marina, hangar, helipad or lot: explicit garages.json/properties.json points
+--- first, otherwise resolved from places.json via exports.places:Resolve (null until surveyed with /place).
+function ResolveLotCoords(gid)
+    gid = tostring(gid or '')
+    local d = Data.garages[gid]
+    local lot = Data.lotById[gid]
+    local p = Places[gid]
+    local pl = (d and d.place and resolvePlaceRaw(d.place))
+        or (lot and lot.place and resolvePlaceRaw(lot.place))
+        or (p and p.place and p.place ~= '' and resolvePlaceRaw(p.place))
+        or resolvePlaceRaw(gid)
+        or resolvePlaceRaw(gid:gsub('%-', '_'))
+    local door = (p and p.door) or (lot and lot.entry) or (pl and placePointDeg(pl.door))
+    local interiorSpawn = (p and p.spawn) or (pl and placePointDeg(pl.interior_spawn))
+    local exitDoor = pl and placePointDeg(pl.exit_door)
+    local spawn = (d and (d.spawn or d.exit))
+        or (lot and (lot.spawn or lot.exit))
+        or exitDoor
+        or interiorSpawn
+        or (pl and placePointDeg(pl.door))
+    local exitPt = (d and (d.exit or d.spawn))
+        or (lot and (lot.exit or lot.spawn))
+        or exitDoor
+        or (pl and placePointDeg(pl.door))
+    return {
+        door = door,
+        interiorSpawn = interiorSpawn,
+        spawn = spawn,
+        exit = exitPt,
+        placeId = pl and pl.id or nil,
+    }
+end
+exports('ResolveLotCoords', ResolveLotCoords)
+
 local function isOwner(player, gid)
     if not started('lisan-property') then return false end
     local ok, yes = pcall(function() return exports['lisan-property']:IsOwner(player, gid) end)
     return ok and yes == true
 end
 
---- Garages (lisan-property, kind garage) a player owns, in lisan-property's order.
+--- Storage properties (garage, marina, hangar, helipad) a player owns, in lisan-property's order.
 local function garagesOf(player)
     if not started('lisan-property') then return {} end
     local ok, ids = pcall(function() return exports['lisan-property']:GetPropertiesOf(player) end)
     local out = {}
     for _, id in ipairs(ok and type(ids) == 'table' and ids or {}) do
-        if propertyKind(id) == 'garage' then out[#out + 1] = id end
+        if isStorageProperty(id) then out[#out + 1] = id end
     end
     return out
 end
@@ -633,14 +775,45 @@ local function freeBay(gid, account)
     return nil
 end
 
---- The owned garage nearest a player (doors known) with a free bay, or the first one with a free bay.
-local function nearestGarage(player, account)
+local function noStorageMessage(vehicleClass)
+    if vehicleClass == 'boat' then return 'you own no marina with a free bay' end
+    if vehicleClass == 'plane' then return 'you own no hangar with a free bay' end
+    if vehicleClass == 'helicopter' then return 'you own no helipad or hangar with a free bay' end
+    return 'you own no garage with a free bay'
+end
+
+local function kindRank(kind, vehicleClass)
+    if vehicleClass == 'helicopter' then
+        return kind == 'helipad' and 0 or 1
+    end
+    return 0
+end
+
+--- The owned compatible storage lot nearest a player (doors known) with a free bay, or the first one with a free bay.
+local function nearestGarage(player, account, vehicleClass)
+    local here = playerPos(player)
+    local best, bestRank, bestD
+    for _, gid in ipairs(garagesOf(player)) do
+        if CanStoreClass(gid, vehicleClass) and freeBay(gid, account) then
+            local coords = ResolveLotCoords(gid)
+            local d = dist(here, coords and coords.door)
+            local rank = kindRank(GetStorageKind(gid), vehicleClass)
+            if not best or d < bestD or (d == bestD and rank < bestRank) then
+                best, bestRank, bestD = gid, rank, d
+            end
+        end
+    end
+    return best
+end
+
+--- The owned compatible storage lot nearest a player (even if full; used for retrieval).
+local function nearestCompatibleLot(player, vehicleClass)
     local here = playerPos(player)
     local best, bestD
     for _, gid in ipairs(garagesOf(player)) do
-        if freeBay(gid, account) then
-            local p = Places[gid]
-            local d = dist(here, p and p.door)
+        if CanStoreClass(gid, vehicleClass) then
+            local coords = ResolveLotCoords(gid)
+            local d = dist(here, coords and coords.door)
             if not best or d < bestD then best, bestD = gid, d end
         end
     end
@@ -668,8 +841,8 @@ end
 local function bayPoint(gid, k, player)
     local d = garageDef(gid)
     if d.bayPoints[k] then return d.bayPoints[k] end
-    local p = Places[gid]
-    local base = (p and (p.spawn or p.door)) or playerPos(player) or { x = 0, y = 0, z = 0, h = 0 }
+    local coords = ResolveLotCoords(gid) or {}
+    local base = coords.interiorSpawn or coords.door or playerPos(player) or { x = 0, y = 0, z = 0, h = 0 }
     local h = math.rad(base.h or 0)
     local fx, fy = -math.sin(h), math.cos(h)   -- forward
     local rx, ry = math.cos(h), math.sin(h)    -- right
@@ -678,10 +851,9 @@ local function bayPoint(gid, k, player)
 end
 
 local function exitPoint(gid, player)
-    local d = garageDef(gid)
-    if d.exit then return d.exit end
-    local p = Places[gid]
-    local door = p and p.door
+    local coords = ResolveLotCoords(gid) or {}
+    if coords.exit then return coords.exit end
+    local door = coords.door
     if door then
         local h = math.rad(door.h or 0)
         return { x = door.x - math.sin(h) * 5, y = door.y + math.cos(h) * 5, z = door.z, h = door.h }
@@ -744,7 +916,7 @@ local function hideGarage(player, gid)
     end)
 end
 
---- Store the car a player drives in one of their garages (drive in). cb(ok, err, bay).
+--- Store the vehicle a player drives in one of their garages, marinas, hangars or helipads. cb(ok, err, bay).
 function StoreInGarage(player, gid, cb)
     cb = cb or function() end
     player = tonumber(player) or 0
@@ -757,11 +929,14 @@ function StoreInGarage(player, gid, cb)
     local row, m = ownCar(player, r.id)
     if not row then return cb(false, m) end
     if m.destroyed or m.impound then return cb(false, 'this car cannot be stored') end
-    gid = gid or nearestGarage(player, account)
-    if not gid then return cb(false, 'you own no garage with a free bay') end
-    if not isOwner(player, gid) then return cb(false, 'not your garage') end
-    local p = Places[gid]
-    if not near(player, p and p.door, storeRadius()) then return cb(false, 'drive up to the garage door first') end
+    local cls = classOfModel(row.model)
+    gid = gid or nearestGarage(player, account, cls)
+    if not gid then return cb(false, noStorageMessage(cls)) end
+    if not isOwner(player, gid) or not isStorageProperty(gid) then return cb(false, 'not your garage') end
+    local okClass, whyClass = CanStoreClass(gid, cls)
+    if not okClass then return cb(false, whyClass) end
+    local coords = ResolveLotCoords(gid)
+    if not near(player, coords and coords.door, storeRadius()) then return cb(false, 'drive up to the garage door first') end
     if not freeBay(gid, account) then return cb(false, ('%s is full'):format(placeName(gid))) end
     if not vimp:StoreVehicle(player, r.id) then return cb(false, 'the car cannot be stored right now') end
     local bay = assign(r.id, gid, account)
@@ -769,6 +944,46 @@ function StoreInGarage(player, gid, cb)
     cb(true, nil, bay)
 end
 exports('StoreInGarage', StoreInGarage)
+
+--- Retrieve a stored owned vehicle directly at its garage, marina, hangar or helipad spawn point. cb(ok, err, gid).
+function RetrieveVehicle(player, vid, gid, cb)
+    cb = cb or function() end
+    player = tonumber(player) or 0
+    local row, m = ownCar(player, vid)
+    if not row then return cb(false, m) end
+    vid = row.id
+    local account = m.account
+    if m.destroyed then return cb(false, 'the car is destroyed') end
+    if row.state == 'impounded' then return cb(false, 'the car is impounded') end
+    if row.state ~= 'stored' then return cb(false, 'the car is already out') end
+    for _, s in pairs(Shown) do
+        if s.cars[vid] then return cb(false, 'the car is in the garage you are in') end
+    end
+    local cls = classOfModel(row.model)
+    gid = gid or m.garage or nearestCompatibleLot(player, cls)
+    if not gid then return cb(false, noStorageMessage(cls)) end
+    if not isOwner(player, gid) or not isStorageProperty(gid) then return cb(false, 'not your garage') end
+    local okClass, whyClass = CanStoreClass(gid, cls)
+    if not okClass then return cb(false, whyClass) end
+    local coords = ResolveLotCoords(gid) or {}
+    if not near(player, coords.door, storeRadius()) then return cb(false, ('go to %s first'):format(placeName(gid))) end
+    local at = coords.spawn or exitPoint(gid, player)
+    if not at then return cb(false, 'no spawn point available') end
+    local prevGarage, prevBay = m.garage, m.bay
+    m.garage, m.bay = nil, nil
+    saveMeta(vid)
+    spawnAt(player, vid, at, 0, function(ok)
+        if ok then
+            TriggerEvent('garageVehicleOut', player, vid, gid)
+            cb(true, nil, gid)
+        else
+            m.garage, m.bay = prevGarage, prevBay
+            saveMeta(vid)
+            cb(false, 'the vehicle could not be brought out')
+        end
+    end)
+end
+exports('RetrieveVehicle', RetrieveVehicle)
 
 --- Choose a car to drive out (used when the owner leaves the garage on foot), or nil to take none.
 function ChooseDriveOut(player, vid)
@@ -781,12 +996,12 @@ function ChooseDriveOut(player, vid)
 end
 exports('ChooseDriveOut', ChooseDriveOut)
 
---- Buy more bays for a garage. cb(ok, err, capacity).
+--- Buy more bays for a garage, marina, hangar or helipad. cb(ok, err, capacity).
 function UpgradeGarage(player, gid, cb)
     cb = cb or function() end
     local account = playerAccount(player)
     if not account then return cb(false, 'unknown player') end
-    if not isOwner(player, gid) or propertyKind(gid) ~= 'garage' then return cb(false, 'not your garage') end
+    if not isOwner(player, gid) or not isStorageProperty(gid) then return cb(false, 'not your garage') end
     local d = garageDef(gid)
     local cap = GetCapacity(gid, account)
     if cap >= d.maxBays then return cb(false, ('already at the most bays (%d)'):format(d.maxBays)) end
@@ -819,9 +1034,12 @@ function Deliver(player, vid, gid, cb)
     for _, s in pairs(Shown) do
         if s.cars[vid] then return cb(false, 'the car is in the garage you are in') end
     end
-    gid = gid or nearestGarage(player, account)
-    if not gid then return cb(false, 'you own no garage with a free bay') end
-    if not isOwner(player, gid) then return cb(false, 'not your garage') end
+    local cls = classOfModel(row.model)
+    gid = gid or nearestGarage(player, account, cls)
+    if not gid then return cb(false, noStorageMessage(cls)) end
+    if not isOwner(player, gid) or not isStorageProperty(gid) then return cb(false, 'not your garage') end
+    local okClass, whyClass = CanStoreClass(gid, cls)
+    if not okClass then return cb(false, whyClass) end
     if m.garage == gid then return cb(false, ('already in %s'):format(placeName(gid))) end
     if not freeBay(gid, account) then return cb(false, ('%s is full'):format(placeName(gid))) end
     charge(player, deliveryFee(), 'deliver:' .. vid, function(ok, err)
@@ -841,12 +1059,15 @@ end
 exports('Deliver', Deliver)
 
 -- ---- dealership -------------------------------------------------------------------------------------------------------
---- The dealership's list as players see it.
-function GetDealership()
+--- The dealership's list as players see it (optional `classFilter`, e.g. 'boat', 'helicopter', 'plane').
+function GetDealership(classFilter)
+    local filter = type(classFilter) == 'string' and classFilter ~= '' and classFilter:lower() or nil
     local out = {}
     for _, c in ipairs(Cars) do
-        out[#out + 1] = { id = c.id, name = c.name, class = c.class, price = c.price, forSale = c.model ~= nil,
-            verified = c.verified, deposit = c.deposit or testDeposit() }
+        if not filter or c.class:lower() == filter then
+            out[#out + 1] = { id = c.id, name = c.name, class = c.class, price = c.price, forSale = c.model ~= nil,
+                verified = c.verified, deposit = c.deposit or testDeposit() }
+        end
     end
     return out
 end
@@ -860,6 +1081,14 @@ local function findCar(what)
     end
     return nil
 end
+
+--- Look up a dealership vehicle's surveyed 64-bit model key, name and class by id or name.
+function GetVehicleModel(what)
+    local c = findCar(what)
+    if not c then return nil end
+    return c.model, c.name, c.class
+end
+exports('GetVehicleModel', GetVehicleModel)
 
 --- Buy a vehicle: the bank pays, the car is saved to the buyer (keys come with ownership) and parked in their nearest
 --- garage with a free bay, or kept in storage. cb(ok, err, vehicleId).
@@ -883,12 +1112,14 @@ function BuyVehicle(player, what, cb)
         local plate = randomPlate()
         if plate then SetVehicleNumberPlateText(vid, plate) end
         local m = newMeta(vid, account, 'owned', c.name, c.price)
-        local where = Data.dealership.delivery
+        local where = c.class == 'boat' and Data.dealership.seaDelivery
+            or (c.class == 'plane' or c.class == 'helicopter') and Data.dealership.airDelivery
+            or (not Data.refuse[c.class] and Data.dealership.delivery or nil)
         if where then
             saveMeta(vid)
             spawnAt(player, vid, where, 0)
         else
-            local gid = nearestGarage(player, account)
+            local gid = nearestGarage(player, account, c.class)
             if gid then assign(vid, gid, account) else saveMeta(vid) end
         end
         TriggerEvent('garageVehicleBought', player, vid, c.id, c.price)
@@ -1008,12 +1239,19 @@ function ParkUnowned(player, lotId, cb)
     local m = r.id and Meta[r.id]
     if r.id and not (m and m.kind == 'lot' and m.account == account) then
         if m and m.kind == 'test' then return cb(false, 'a test drive car cannot be parked') end
+        if m and m.kind == 'tender' then return cb(false, 'a yacht tender cannot be parked in a lot') end
         return cb(false, 'a saved car goes in a garage (/garage store)')
     end
     local model = r.id and (info(r.id) or {}).model or r.model
     if not model or model == 0 then return cb(false, 'the server does not know this car yet: drive a little first') end
     local c = catalogFor(model)
-    if c and Data.refuse[c.class] then return cb(false, ('a %s cannot be parked in a lot'):format(c.class)) end
+    if lot.allowedClasses then
+        if not (c and lot.allowedClasses[c.class]) then
+            return cb(false, ('a %s cannot be parked in %s'):format(c and c.class or 'vehicle', lot.name))
+        end
+    elseif c and Data.refuse[c.class] then
+        return cb(false, ('a %s cannot be parked in a lot'):format(c.class))
+    end
     if lotCount(account, lot.id) >= lot.bays then return cb(false, ('your %d spots at %s are taken'):format(lot.bays, lot.name)) end
     charge(player, lot.price, 'lot:' .. lot.id, function(ok, err)
         if not ok then return cb(false, err) end
@@ -1201,11 +1439,17 @@ function Customize(player, vid, what, args, cb)
 end
 exports('Customize', Customize)
 
--- ---- impound ----------------------------------------------------------------------------------------------------------
+-- ---- impound and towing -----------------------------------------------------------------------------------------------
 local function isPoliceOnDuty(player)
     if not started('lisan-mdt') then return false end
     local ok, allowed = pcall(function() return exports['lisan-mdt']:ValidateMdtAccess(player) end)
     return ok and allowed == true
+end
+
+local function isTowOnDuty(player)
+    if not started('lisan-jobs') then return false end
+    local ok, job = pcall(function() return exports['lisan-jobs']:GetJob(player) end)
+    return ok and type(job) == 'table' and job.name == 'tow' and job.onDuty == true
 end
 
 local function findByPlate(plate)
@@ -1228,16 +1472,11 @@ local function nearestCar(player)
     return best
 end
 
---- Impound a saved car (on-duty police; officer 0 is the console). Owned cars wait at the impound lot for a fee;
---- a test drive or a lot car is seized (deleted). `target` is a plate, a vehicle id, or nil for the nearest car.
---- Returns ok, err-or-vehicleId.
-function Impound(officer, target, fee, reason)
-    officer = tonumber(officer) or 0
-    if officer ~= 0 and not isPoliceOnDuty(officer) then return false, 'on-duty police only' end
+local function doImpound(actor, target, fee, reason, defaultBy, isTow)
     local row
     if target == nil or target == '' then
-        if officer == 0 then return false, 'give a plate' end
-        row = nearestCar(officer)
+        if actor == 0 then return false, 'give a plate' end
+        row = nearestCar(actor)
         if not row then return false, ('no saved car within %d m (other cars cannot be impounded)'):format(impoundRadius()) end
     elseif math.tointeger(tonumber(target)) and info(math.tointeger(tonumber(target))) then
         row = info(math.tointeger(tonumber(target)))
@@ -1245,7 +1484,7 @@ function Impound(officer, target, fee, reason)
         row = findByPlate(target)
         if not row then return false, 'no saved car with that plate' end
     end
-    fee = math.tointeger(tonumber(fee)) or impoundFee()
+    fee = math.tointeger(tonumber(fee)) or (isTow and towImpoundFee() or impoundFee())
     if fee < 0 or fee > impoundMaxFee() then return false, ('the fee is 0 to %s'):format(money(impoundMaxFee())) end
     local m = metaOf(row.id, row)
     if m.destroyed then return false, 'the car is already a wreck' end
@@ -1257,19 +1496,43 @@ function Impound(officer, target, fee, reason)
         vimp:DeleteVehicle(row.id)
         Meta[row.id] = nil
         saveMeta(row.id)
-        TriggerEvent('garageVehicleImpounded', row.id, row.owner, 0, officer)
+        TriggerEvent('garageVehicleImpounded', row.id, row.owner, 0, actor)
+        if isTow then TriggerEvent('garageVehicleTowed', row.id, row.owner, 0, actor) end
         return true, row.id
     end
     if not vimp:ImpoundVehicle(row.id) and row.state ~= 'impounded' then return false, 'the car cannot be impounded' end
     m.garage, m.bay = nil, nil
-    m.impound = { fee = fee, reason = tostring(reason or ''):sub(1, 120), by = playerAccount(officer) or 'console', at = now() }
+    m.impound = { fee = fee, reason = tostring(reason or ''):sub(1, 120), by = playerAccount(actor) or defaultBy, at = now() }
     saveMeta(row.id)
     notify(m.account, 'Impounded', ('%s (%s) was impounded: %s fee at %s.'):format(labelOf(m, row), row.plate, money(fee),
         Data.impound.name))
-    TriggerEvent('garageVehicleImpounded', row.id, row.owner, fee, officer)
+    TriggerEvent('garageVehicleImpounded', row.id, row.owner, fee, actor)
+    if isTow then TriggerEvent('garageVehicleTowed', row.id, row.owner, fee, actor) end
     return true, row.id
 end
+
+--- Impound a saved car (on-duty police or tow; officer 0 is the console). Owned cars wait at the impound lot for a fee;
+--- a test drive, tender or lot car is seized (deleted). `target` is a plate, a vehicle id, or nil for the nearest car.
+--- Returns ok, err-or-vehicleId.
+function Impound(officer, target, fee, reason)
+    officer = tonumber(officer) or 0
+    local tow = officer ~= 0 and isTowOnDuty(officer)
+    if officer ~= 0 and not isPoliceOnDuty(officer) and not tow then return false, 'on-duty police only' end
+    return doImpound(officer, target, fee, reason, 'console', tow)
+end
 exports('Impound', Impound)
+
+--- Tow an abandoned or illegally parked saved vehicle into the garages impound with a fee (lisan-workjobs hook and
+--- on-duty tow workers). `worker` is an on-duty tow worker, on-duty police officer, or 0 (server).
+function TowImpound(worker, target, fee, reason)
+    worker = tonumber(worker) or 0
+    if worker ~= 0 and not isTowOnDuty(worker) and not isPoliceOnDuty(worker) then
+        return false, 'on-duty tow or police only'
+    end
+    local why = (type(reason) == 'string' and reason ~= '') and reason or 'Towed (abandoned)'
+    return doImpound(worker, target, fee, why, 'tow', true)
+end
+exports('TowImpound', TowImpound)
 
 --- The MDT's impound action (lisan-mdt forwards vehicles.* here). cb(data, err).
 function PoliceCall(src, method, args, cb)
@@ -1310,11 +1573,12 @@ function ReleaseImpound(player, vid, cb)
         end
         m.impound = nil
         local spot = Data.impound.exit
-        if spot and near(player, Data.impound.entry) then
+        local cls = classOfModel(row.model)
+        if spot and not Data.refuse[cls] and near(player, Data.impound.entry) then
             saveMeta(vid)
             spawnAt(player, vid, spot, 0)
         else
-            local gid = nearestGarage(player, m.account)
+            local gid = nearestGarage(player, m.account, cls)
             if gid then assign(vid, gid, m.account) else saveMeta(vid) end
         end
         TriggerEvent('garageVehicleReleased', vid, m.account)
@@ -1430,7 +1694,7 @@ function ClaimInsurance(player, vid, cb)
         SetVehicleEngineHealth(vid, 1000.0)
         SetVehicleFuelLevel(vid, 100.0)
         m.destroyed, m.destroyedInsured = false, false
-        local gid = nearestGarage(player, m.account)
+        local gid = nearestGarage(player, m.account, classOfModel(row.model))
         if gid then assign(vid, gid, m.account) else saveMeta(vid) end
         TriggerEvent('garageInsuranceClaimed', vid, m.account)
         cb(true, nil, d)
@@ -1494,8 +1758,11 @@ local function packGarages(player)
     local out = {}
     for _, gid in ipairs(garagesOf(player)) do
         local d = garageDef(gid)
-        out[#out + 1] = { id = gid, name = placeName(gid), used = #carsIn(gid), bays = GetCapacity(gid, account),
-            maxBays = d.maxBays, upgradePrice = d.upgradePrice, upgradeBays = d.upgradeBays }
+        local coords = ResolveLotCoords(gid) or {}
+        out[#out + 1] = { id = gid, name = placeName(gid), kind = GetStorageKind(gid),
+            used = #carsIn(gid), bays = GetCapacity(gid, account),
+            maxBays = d.maxBays, upgradePrice = d.upgradePrice, upgradeBays = d.upgradeBays,
+            spawnKnown = coords.spawn ~= nil }
     end
     return out
 end
@@ -1518,6 +1785,8 @@ function PhoneCall(src, method, args, cb)
             impound = Data.impound.name, deliveryFee = deliveryFee() })
     elseif method == 'garage.deliver' then
         Deliver(src, args.id, args.garage, done)
+    elseif method == 'garage.retrieve' then
+        RetrieveVehicle(src, args.id, args.garage, done)
     elseif method == 'garage.insure' then
         SetInsured(src, args.id, args.on ~= false, done)
     elseif method == 'garage.claim' then
@@ -1544,7 +1813,7 @@ local function reconcile(player)
         local m = metaOf(row.id, row)
         if Tests[player] and Tests[player].vid == row.id then
             -- still driving it
-        elseif m.kind == 'test' then
+        elseif m.kind == 'test' or m.kind == 'tender' then
             if row.state ~= 'out' then
                 vimp:DeleteVehicle(row.id)
                 Meta[row.id] = nil
@@ -1584,9 +1853,9 @@ end
 exports('Watch', watch)
 
 -- ---- commands ---------------------------------------------------------------------------------------------------------
-local HELP = '/garage list | store [garage] | out [car] | deliver <car> [garage] | upgrade <garage> | park [lot] | lot | '
+local HELP = '/garage list | store [lot] | retrieve <car> [lot] | out [car] [lot] | deliver <car> [lot] | upgrade <lot> | park [lot] | lot | '
     .. 'unpark <n> | insure <car> [off] | claim <car> | release <car> | scrap <car> | paint <0xprimary> [0xsecondary] | '
-    .. 'plate <text> | mod <name> | repair; /dealer [list] | buy <car> | test <car> | end; /impound [plate] [fee] [reason]'
+    .. 'plate <text> | mod <name> | repair; /dealer [list [class]] | buy <car> | test <car> | end; /impound [plate] [fee] [reason]; /towimpound [plate] [fee] [reason]'
 
 local function reply(src, okText)
     return function(ok, err, extra)
@@ -1610,14 +1879,21 @@ RegisterCommand('garage', function(src, args)
             say(src, ('#%d %s [%s]: %s%s'):format(v.id, v.label, v.plate, where, v.insured and ', insured' or ''))
         end
         for _, g in ipairs(packGarages(src)) do
-            say(src, ('%s: %d of %d bays used (up to %d, %s for %d more)'):format(g.name, g.used, g.bays, g.maxBays,
+            say(src, ('%s (%s): %d of %d bays used (up to %d, %s for %d more)'):format(g.name, g.kind, g.used, g.bays, g.maxBays,
                 money(g.upgradePrice), g.upgradeBays))
         end
     elseif sub == 'store' then
         StoreInGarage(src, a2, reply(src, function(bay) return ('Stored in bay %s.'):format(tostring(bay)) end))
+    elseif sub == 'retrieve' and a2 then
+        RetrieveVehicle(src, a2, args[3], reply(src, function(gid) return ('Retrieved at %s.'):format(placeName(gid)) end))
     elseif sub == 'out' then
         local s = Shown[src]
-        if not s then return say(src, 'Go into your garage first (/property enter <garage>).') end
+        if not s then
+            if a2 then
+                return RetrieveVehicle(src, a2, args[3], reply(src, function(gid) return ('Retrieved at %s.'):format(placeName(gid)) end))
+            end
+            return say(src, 'Go into your garage first (/property enter <garage>), or use /garage retrieve <id> [lot].')
+        end
         if a2 then
             local ok, err = ChooseDriveOut(src, a2)
             if not ok then return say(src, err) end
@@ -1669,7 +1945,7 @@ RegisterCommand('dealer', function(src, args)
     local sub = (args[1] or 'list'):lower()
     local what = table.concat(args, ' ', 2)
     if sub == 'list' then
-        for _, c in ipairs(GetDealership()) do
+        for _, c in ipairs(GetDealership(args[2])) do
             say(src, ('%s: %s (%s) %s%s'):format(c.id, c.name, c.class, money(c.price), c.forSale and '' or ' - not for sale yet'))
         end
     elseif sub == 'buy' and what ~= '' then
@@ -1690,6 +1966,13 @@ RegisterCommand('impound', function(src, args)
     if target == 'near' then target = nil end
     local ok, res = Impound(src, target, args[2], table.concat(args, ' ', 3))
     say(src, ok and ('Impounded car #%d.'):format(res) or ('Failed: ' .. tostring(res)))
+end, false)
+
+RegisterCommand('towimpound', function(src, args)
+    local target = args[1]
+    if target == 'near' then target = nil end
+    local ok, res = TowImpound(src, target, args[2], table.concat(args, ' ', 3))
+    say(src, ok and ('Towed vehicle #%d to impound.'):format(res) or ('Failed: ' .. tostring(res)))
 end, false)
 
 -- ---- prompts (surveyed places only) -----------------------------------------------------------------------------------
@@ -1720,7 +2003,7 @@ RegisterNetEvent('lisan-garages:prompt:shop', function() say(source, 'Customs: /
 
 -- ---- lifecycle --------------------------------------------------------------------------------------------------------
 AddEventHandler('propertyEntered', function(player, id)
-    if propertyKind(id) == 'garage' then showGarage(tonumber(player), id) end
+    if isStorageProperty(id) then showGarage(tonumber(player), id) end
 end)
 
 AddEventHandler('propertyExited', function(player, id)
@@ -1762,6 +2045,14 @@ end)
 AddEventHandler('onResourceStart', function(name)
     if name == 'lisan-property' and Ready then loadData() end
     if name == 'prompts' and Ready then addPrompts() end
+end)
+
+AddEventHandler('place:saved', function()
+    if Ready then addPrompts() end
+end)
+
+AddEventHandler('place:deleted', function()
+    if Ready then addPrompts() end
 end)
 
 AddEventHandler('onResourceStop', function(name)

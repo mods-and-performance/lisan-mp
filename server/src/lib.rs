@@ -41,6 +41,8 @@ pub mod routing;
 pub mod script;
 #[cfg(test)]
 mod garages_tests;
+#[cfg(test)]
+mod sea_air_tests;
 pub mod streets;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};

@@ -19,7 +19,9 @@ pub type Shared = Arc<Mutex<PlaceManager>>;
 /// Seed catalogue embedded from `data/interiors.json` for first-run creation of `places.json`.
 pub const SEED_JSON: &str = include_str!("../../data/interiors.json");
 
-pub const VALID_KINDS: &[&str] = &["home", "garage", "business", "store", "public"];
+pub const VALID_KINDS: &[&str] = &[
+    "home", "garage", "business", "store", "public", "yacht", "marina", "hangar", "helipad",
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DoorSpec {
@@ -65,7 +67,7 @@ pub struct Place {
     pub id: String,
     pub name: String,
     pub aliases: Vec<String>,
-    /// `"home"` | `"garage"` | `"business"` | `"store"` | `"public"`.
+    /// `"home"` | `"garage"` | `"business"` | `"store"` | `"public"` | `"yacht"` | `"marina"` | `"hangar"` | `"helipad"`.
     pub kind: String,
     /// `"verified"` | `"recorded_in_game"` | `"partial_recorded"` | `"unverified"`.
     pub confidence: String,
@@ -727,7 +729,10 @@ impl PlaceManager {
             }
             "new" => {
                 if words.len() < 4 {
-                    res.replies.push("Usage: /place new <name> <kind>  (kinds: home, garage, business, store, public)".into());
+                    res.replies.push(format!(
+                        "Usage: /place new <name> <kind>  (kinds: {})",
+                        VALID_KINDS.join(", ")
+                    ));
                     return res;
                 }
                 let kind_raw = words.last().unwrap();
