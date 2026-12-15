@@ -21,6 +21,9 @@ mod emotes;
 pub mod places;
 mod prompts;
 mod survey;
+pub mod autoplace;
+#[cfg(test)]
+mod autoplace_tests;
 #[cfg(test)]
 mod survey_tests;
 #[cfg(test)]

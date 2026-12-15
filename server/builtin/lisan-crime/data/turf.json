@@ -33,11 +33,12 @@
       "name": "Ambrosia Refinery Yard",
       "area": "Ambrosia",
       "shape": "circle",
-      "center": [-620.0, 820.0, 6.0],
+      "center": [-448.0, 1195.0, 3.0],
       "radius": 95.0,
       "cutBp": 2000,
       "captureSeconds": 300,
-      "coordsTodo": true
+      "coordsTodo": false,
+      "autoSeeded": true
     },
     {
       "id": "downtown-alleys",

@@ -78,6 +78,7 @@ struct Settings {
     bool probe = false;                      // probe=1: natives probe in the log (tests)
     bool pillarProbes = false;               // pillar_probes=1 (dev): on-demand native probes (F12 on foot)
     bool pillarProbesModel = false;          // pillar_probes_model=1 (dev): also run SET_PLAYER_MODEL probe
+    bool autoplace = false;                  // autoplace=1 (dev): unattended Ambrosia sweep -> autoplace_candidates.json
     float autotestAt[4] = {-2283.9f, -5936.5f, 2.9f, 0.0f};  // autotest_at=x,y,z,heading: the route starts here (open ground; "here": where we are)
     bool autotestTeleport = true;
     int jumpRun = 14;                        // jump_run=14: a sender that jumps running gets the game's own jump (TASK_JUMP, its run kept); 0 off
@@ -335,6 +336,7 @@ void loadSettings() {
     g_cfg.probe = iniString("probe", "0") == "1";
     g_cfg.pillarProbes = iniString("pillar_probes", "0") == "1";
     g_cfg.pillarProbesModel = iniString("pillar_probes_model", "0") == "1";
+    g_cfg.autoplace = iniString("autoplace", "0") == "1";
     g_cfg.mirror = iniString("mirror", "0") == "1";
     g_cfg.mirrorDelayMs = std::atoi(iniString("mirror_delay_ms", "1500").c_str());
     std::sscanf(iniString("mirror_offset", "2,0").c_str(), "%f,%f", &g_cfg.mirrorOffset[0], &g_cfg.mirrorOffset[1]);
@@ -476,6 +478,7 @@ void loadSettings() {
         drop(g_cfg.probe, "probe=1");
         drop(g_cfg.pillarProbes, "pillar_probes=1");
         drop(g_cfg.pillarProbesModel, "pillar_probes_model=1");
+        drop(g_cfg.autoplace, "autoplace=1");
         drop(g_cfg.record, "record=1");
         drop(g_cfg.autotest, "autotest=1");
         drop(g_cfg.observe, "observe=1");
@@ -5839,6 +5842,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "population.h"
 #include "combatsync.h"
 #include "probes.h"
+#include "autoplace_game.h"
 #include "gphone.h"
 #include "radar_game.h"
 
@@ -6771,7 +6775,15 @@ void tickBody() {
     interiors_rt::step(me, now);
     radar_rt::step(me, now);
     if (g_cfg.dev && g_cfg.pillarProbes) probes::step(me, now);
-    if (g_cfg.dev) gphone::step(me, now);  // /gphone: the game's own phone, research (docs/GAME-PHONE.md)
+    if (g_cfg.dev) {
+        static bool autoplaceArmed = false;
+        if (g_cfg.autoplace && me.valid() && !autoplaceArmed) {
+            autoplaceArmed = true;
+            autoplace::requestSweep();
+        }
+        autoplace::step(me, now);
+        gphone::step(me, now);  // /gphone: the game's own phone, research (docs/GAME-PHONE.md)
+    }
 }
 
 // What the scripts' rays may hit and what a hit is (scripts::Env::targets, scripts_target.cpp): boxes of a

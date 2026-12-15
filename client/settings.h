@@ -13,6 +13,8 @@
 // Included by vimp.cpp inside its anonymous namespace, after ui.h (it uses g_cfg, g_voice, voiceStart, ui::).
 #pragma once
 
+#include "autoplace.h"
+
 namespace settings {
 
 struct Choice { std::string value, label; };
@@ -354,6 +356,11 @@ std::vector<Opt>& opts() {
     o.push_back(number("music_volume", "Voice", "Friends' car music", "How loud other players' own music is.", &g_cfg.musicVolume,
                        numbers({0, 0.25f, 0.5f, 0.75f, 1, 1.5f}, percent)));
     voiceRows(o);
+    o.push_back(actionBtn(
+        "autoplace_sweep", "Session", "Autoplace world sweep", "Run sweep",
+        "Dev only (dev=1): teleports an Ambrosia grid, collects door-like objects and map blips into autoplace_candidates.json beside vimp.asi.",
+        [] { autoplace::requestSweep(); },
+        [] { return std::string("Autoplace sweep queued — see vimp.log"); }));
     return o;
 }
 

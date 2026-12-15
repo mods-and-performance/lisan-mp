@@ -30,7 +30,7 @@ impl Session {
     }
 }
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Task {
+pub(crate) struct Task {
     pub area: String,
     pub label: String,
     file: PathBuf,
@@ -195,7 +195,7 @@ fn scan(file: &Path, v: &V, path: &[String], tasks: &mut Vec<Task>) {
         }
     }
 }
-pub(super) fn catalogue(root: &Path, places: Option<PathBuf>) -> Result<Vec<Task>, String> {
+pub(crate) fn catalogue(root: &Path, places: Option<PathBuf>) -> Result<Vec<Task>, String> {
     let mut files: Vec<_> = places.into_iter().collect();
     for (resource, rel) in [
         ("lisan-property", "properties.json"),
@@ -220,7 +220,7 @@ pub(super) fn catalogue(root: &Path, places: Option<PathBuf>) -> Result<Vec<Task
 }
 
 impl Task {
-    pub(super) fn save(&self, ([x, y, z], h): ([f32; 3], f32)) -> Result<(), String> {
+    pub(crate) fn save(&self, ([x, y, z], h): ([f32; 3], f32)) -> Result<(), String> {
         if ![x, y, z, h].iter().all(|n| n.is_finite()) {
             return Err("Invalid pose".into());
         }
@@ -314,10 +314,10 @@ impl Task {
         if self.kind == Kind::Place {
             PlaceStore::from_json(&out)?;
         }
-        replace(file, &raw, &out).map_err(|e| e.to_string())
+        atomic_replace(file, &raw, &out).map_err(|e| e.to_string())
     }
 }
-fn replace(file: &Path, raw: &str, out: &str) -> std::io::Result<()> {
+pub(crate) fn atomic_replace(file: &Path, raw: &str, out: &str) -> std::io::Result<()> {
     let tmp = file.with_extension("json.survey.tmp");
     let mut f = fs::OpenOptions::new()
         .write(true)

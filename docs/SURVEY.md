@@ -23,6 +23,10 @@ The server captures the latest player heading in radians. Places, crime (includi
 
 The server resolves resource overrides before built-ins. Each save validates the edited JSON, preserves unrelated text, backs up the previous version beside the file as `.json.bak` and renames a temporary file into place. The backup covers **one edit**. Keep a separate copy before a long pass. Review the diff and restart the server to reload resource data. Restore a backup with the server stopped.
 
+## Autoplace (dev)
+
+With `dev=1`, set `autoplace=1` in `vimp.ini` or run **Autoplace world sweep** from the F2 menu. The client teleports an Ambrosia grid, collects door-like objects and map blips into `autoplace_candidates.json`, then `cargo run -p vimp-server --bin autoplace_assign -- <resource-root> <candidates.json> [places.json]` maps remaining null survey targets using the same atomic backup writes as `/survey`. Hand-seeded coordinates may include `"autoSeeded": true`.
+
 ## Furniture
 
 A player pose cannot verify a model. Follow [the props workflow](PROPS.md) to scan, try and label each matching model using its catalogue ID. Skip each reviewed item in the survey. Merge the labels with the existing props tool, then recheck `/survey status`. Vehicle model keys also require independent verification.
