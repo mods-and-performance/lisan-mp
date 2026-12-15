@@ -13,6 +13,10 @@
 // Included by vimp.cpp inside its anonymous namespace, after ui.h (it uses g_cfg, g_voice, voiceStart, ui::).
 #pragma once
 
+#ifndef VH_BLOCK_PAD_ALL
+#define VH_BLOCK_PAD_ALL 16  // older ViceHook SDK headers (the repo build of ViceHook.dll has it)
+#endif
+
 #include "menu_game.h"
 #include "autoplace.h"
 
@@ -622,7 +626,7 @@ void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         return;
     }
     if (isUp) {
-        if (g_closingKey && key == g_closingKey) { g_closingKey = 0; g_holdFrames = 10; }
+        if (g_closingKey && key == g_closingKey) { g_closingKey = 0; g_holdFrames = 20; }
         return;
     }
     if (g_closingKey) return;
@@ -651,14 +655,26 @@ void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         else if (key == 'R' || key == VK_GAMEPAD_LEFT_SHOULDER) g_menuX = kMenuX, g_menuY = kMenuY;
         return;
     }
+    // L1 / R1 (Q / E, Tab) always change tab, the Actions tab too; its categories: L2 / R2, [ and ], or the
+    // D-pad's left and right at the top of a category.
     if (key == 'Q' || key == VK_PRIOR || key == VK_GAMEPAD_LEFT_SHOULDER) {
-        if (g_tab == kActionsTab) actionmenu::categoryStep(-1);
-        else g_tab = (g_tab + kTabCount - 1) % kTabCount;
+        g_tab = (g_tab + kTabCount - 1) % kTabCount;
         return;
     }
     if (key == 'E' || key == VK_NEXT || key == VK_TAB || key == VK_GAMEPAD_RIGHT_SHOULDER) {
-        if (g_tab == kActionsTab) actionmenu::categoryStep(1);
-        else g_tab = (g_tab + 1) % kTabCount;
+        g_tab = (g_tab + 1) % kTabCount;
+        return;
+    }
+    if (g_tab == kActionsTab && (key == VK_GAMEPAD_LEFT_TRIGGER || key == VK_OEM_4)) {
+        actionmenu::nav().reset();
+        actionmenu::categoryStep(-1);
+        g_tabSel[g_tab] = 0;
+        return;
+    }
+    if (g_tab == kActionsTab && (key == VK_GAMEPAD_RIGHT_TRIGGER || key == VK_OEM_6)) {
+        actionmenu::nav().reset();
+        actionmenu::categoryStep(1);
+        g_tabSel[g_tab] = 0;
         return;
     }
     if (g_tab == kActionsTab && (key == VK_BACK || key == VK_DELETE)) {
@@ -673,7 +689,11 @@ void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         if (key == VK_UP || key == VK_GAMEPAD_DPAD_UP) sel = (sel + n - 1) % n;
         else if (key == VK_DOWN || key == VK_GAMEPAD_DPAD_DOWN) sel = (sel + 1) % n;
         else if (key == VK_LEFT || key == VK_GAMEPAD_DPAD_LEFT) {
-            if (!actionmenu::nav().back()) actionmenu::categoryStep(-1);
+            if (!actionmenu::nav().back()) { actionmenu::categoryStep(-1); sel = 0; }
+        } else if ((key == VK_RIGHT || key == VK_GAMEPAD_DPAD_RIGHT) && actionmenu::nav().parent().empty() &&
+                   !(rows[sel] && gamemenu::hasChildren(actionmenu::cat(), rows[sel]->id))) {
+            actionmenu::categoryStep(1);
+            sel = 0;
         } else if (key == VK_RIGHT || key == VK_GAMEPAD_DPAD_RIGHT || key == VK_RETURN || key == VK_SPACE || key == VK_GAMEPAD_A) {
             if (rows[sel]) {
                 actionmenu::activate(*rows[sel]);
@@ -718,9 +738,10 @@ void frame(uint64_t now) {
     watch(now);
     if (!g_open) {
         if (g_closingKey || g_holdFrames > 0) {
-            blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV | VH_BLOCK_PAD_ENTER);
+            // Everything, pad included: the closing Escape / Circle must not reach the game (its pause menu).
+            blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV | VH_BLOCK_PAD_ENTER | VH_BLOCK_PAD_ALL);
             // Missed the release (the window lost focus): let go once the key is up.
-            if (g_closingKey && !(GetAsyncKeyState(static_cast<int>(g_closingKey)) & 0x8000) && g_closingKey < 0xC0) { g_closingKey = 0; g_holdFrames = 10; }
+            if (g_closingKey && !(GetAsyncKeyState(static_cast<int>(g_closingKey)) & 0x8000) && g_closingKey < 0xC0) { g_closingKey = 0; g_holdFrames = 20; }
             if (!g_closingKey && --g_holdFrames <= 0) ui::g_menuOpen = false;
         }
         return;
@@ -760,7 +781,7 @@ void frame(uint64_t now) {
             kit::MenuRow row;
             row.group = actionGroup.c_str();
             row.label = r->label.c_str();
-            actionHint = r->hint.empty() ? "Server action — no typing needed." : r->hint;
+            actionHint = r->hint.empty() ? "✕ runs it. D-pad ← → or L2 R2: other categories. L1 R1: other tabs." : r->hint;
             row.hint = actionHint.c_str();
             row.value = gamemenu::hasChildren(actionmenu::cat(), r->id) ? "Open" : "Run";
             row.button = true;

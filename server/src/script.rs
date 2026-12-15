@@ -973,11 +973,14 @@ impl Runtime {
     pub fn drain_menu_picks(&mut self, core: &mut crate::Core) {
         for (id, row_id) in core.take_menu_picks() {
             if let Some(cmd) = self.menu_pick(core, id, &row_id) {
-                if let Some(rest) = cmd.strip_prefix("event:") {
-                    let _ = rest;
+                if cmd.starts_with("event:") {
                     continue;
                 }
-                self.command(&cmd, id);
+                // The server's own chat commands (/setbalance, /tp, /survey, ...) first, as if typed; then scripts'.
+                let line = if cmd.starts_with('/') { cmd.clone() } else { format!("/{cmd}") };
+                if !core.server_command(id, &line) {
+                    self.command(&cmd, id);
+                }
             }
         }
     }

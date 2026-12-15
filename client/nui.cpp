@@ -648,6 +648,7 @@ void frame() {
     static bool hadClip = false;
     static uint64_t lastGive = 0;
     static int gives = 0;
+    static uint64_t offUntil = 0;  // after the page lets go: keep the closing key (Circle -> Escape) from the game
     const bool on = g_focused;
     HWND page = reinterpret_cast<HWND>(g_helperHwnd.load());
     if (on != was) {
@@ -668,9 +669,19 @@ void frame() {
             GetWindowThreadProcessId(fg, &pid);
             if (hadClip && pid == GetCurrentProcessId() && !clipped(nullptr)) ClipCursor(&savedClip);
             logNow(("nui: focus off; " + gameView(page)).c_str());
+            offUntil = GetTickCount64() + 500;
         }
     }
-    if (!on) return;
+    if (!on) {
+        // The page window sends the pad's Circle as Escape (SendInput): its key-up, or the press itself, can land
+        // after the game has the front back and open the pause menu. Hold the game's input until it is let go.
+        bool escHeld = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0 || (GetAsyncKeyState(VK_BACK) & 0x8000) != 0;
+        if (offUntil && (GetTickCount64() < offUntil || escHeld))
+            blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV | VH_BLOCK_PAD_ENTER | VH_BLOCK_PAD_ALL);
+        else
+            offUntil = 0;
+        return;
+    }
     // The page has the keys: the game gets none of them, nor the pad, while it does (the page window reads
     // the pad itself), unless the resource keeps the game's input (SetNuiFocusKeepInput).
     if (!g_keep) blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV | VH_BLOCK_PAD_ENTER | VH_BLOCK_PAD_ALL);

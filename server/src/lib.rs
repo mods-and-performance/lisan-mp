@@ -66,6 +66,8 @@ mod sea_air_tests;
 mod phone_apps_tests;
 #[cfg(test)]
 mod client_lua_syntax_tests;
+#[cfg(test)]
+mod menu_pick_tests;
 pub mod streets;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -1200,17 +1202,34 @@ impl Core {
         }
         p.said.push_back(now);
         let name = p.name.clone();
+        if self.server_command(id, &line) {
+            return;
+        }
+        self.log.push(format!("chat: {name}: {line}"));
+        let body = blob::chat(id, &name, &line);
+        let to: Vec<u16> = self.players.iter().filter(|(_, p)| p.chat).map(|(&i, _)| i).collect();
+        for i in to {
+            self.blob_to(i, blob::KIND_CHAT, &body);
+        }
+    }
+
+    /// The server's own chat commands (/tp, /bring, /place, /survey, heist, crowd, crew, economy, pvp) for player
+    /// `id`, as if typed in chat. True when the line was one of them (the F2 menu runs picks through this first).
+    pub fn server_command(&mut self, id: u16, line: &str) -> bool {
+        let line = line.trim().to_string();
+        let now = self.now;
+        let Some(name) = self.players.get(&id).map(|p| p.name.clone()) else { return false };
         if let Some(rest) = command(&line, &["/tp", "/goto"]) {
             if self.heist.busy(id) {
                 self.chat_to(id, 0, "", "No /tp during a robbery or a chase.");
-                return;
+                return true;
             }
             self.teleport_to(id, &name, rest);
-            return;
+            return true;
         }
         if let Some(rest) = command(&line, &["/bring"]) {
             self.bring(id, &name, rest);
-            return;
+            return true;
         }
         if places::is_place_command(&line) || command(&line, &["/survey"]).is_some() {
             self.place_cmds.push(places::PendingPlaceCmd {
@@ -1218,10 +1237,10 @@ impl Core {
                 line,
                 probe: None,
             });
-            return;
+            return true;
         }
         if self.heist_command(id, &line) || self.crowd_command(id, &line) || self.crew_command(id, &line) {
-            return;
+            return true;
         }
         let key = self.pvp_key(id);
         if let Some(r) = self.pvp.command(&key, &name, &line, now) {
@@ -1233,14 +1252,9 @@ impl Core {
                     self.chat_to(i, 0, "", &other);
                 }
             }
-            return;
+            return true;
         }
-        self.log.push(format!("chat: {name}: {line}"));
-        let body = blob::chat(id, &name, &line);
-        let to: Vec<u16> = self.players.iter().filter(|(_, p)| p.chat).map(|(&i, _)| i).collect();
-        for i in to {
-            self.blob_to(i, blob::KIND_CHAT, &body);
-        }
+        false
     }
 
     /// The other player `id` means by `who`: the exact name first (any case), else the one name that starts so. None:
