@@ -179,6 +179,9 @@ target_compile_options(prompts_test PRIVATE /W4 /EHsc /utf-8)
 # interiors_test: interior catalogue JSON parser, enter/exit state machine, door locks, and /interior parser (interiors.h), no game.
 add_executable(interiors_test interiors_test.cpp)
 target_compile_options(interiors_test PRIVATE /W4 /EHsc /utf-8)
+# gphone_test: the /gphone research probe for the game's own phone (gphone.h): commands, trace windows, no game.
+add_executable(gphone_test gphone_test.cpp)
+target_compile_options(gphone_test PRIVATE /W4 /EHsc /utf-8)
 
 # phone_rules_test: which program's sound is taken, whose mute is undone (phone_rules.h), no phone and no game.
 add_executable(phone_rules_test phone_rules_test.cpp)
