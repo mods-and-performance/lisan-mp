@@ -2,6 +2,17 @@
 
 Use the [local setup](../testdata/phase-test/README.md). Replace 1 (owner) and 2 (driver) with the actual player IDs.
 
+## Headless client scripts check
+
+Before the in-game walkthrough, you can run the built-in resources against a local server with native stubs (no game):
+
+1. Build `scripts_test` (see `client/CMakeLists.txt` comments).
+2. `cargo build --release -p vimp-server`
+3. Start the server on a free loopback port, e.g.  
+   `target/release/vimp-server --bind 127.0.0.1:7811 --cfg testdata/phase-test/server.cfg`
+4. `build/client/Release/scripts_test.exe 127.0.0.1:7811 30` — exit code 0 means resources ran with no script errors.  
+   Shorter smoke test: `testdata/clientchecks/server.cfg` and ~12 seconds.
+
 ## Survey first
 
 1. Start the local server with the phase config. Run `/survey status` for counts or `/survey` for the full grouped list.

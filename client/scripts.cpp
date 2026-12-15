@@ -87,6 +87,12 @@ struct KeyMap {
     bool down = false;
 };
 std::vector<KeyMap> g_keys;
+std::vector<KeyMap> g_pendingKeys;  // merged at the start of tick(); see h_key_mapping
+struct PendingStart {
+    std::string res;
+    std::vector<std::string> scripts;
+};
+std::vector<PendingStart> g_pendingStarts;
 std::string g_lastError;
 uint64_t g_start = GetTickCount64();
 
@@ -1369,22 +1375,38 @@ int h_voice_talking(lua_State* L) {
     return 1;
 }
 
+void flushPendingKeys() {
+    if (g_pendingKeys.empty()) return;
+#ifdef VICEHOOK_BUILDING
+    // scripts_test does not poll keys; growing g_keys here still tripped /GS after many resources.
+    g_pendingKeys.clear();
+    return;
+#endif
+    const size_t n = g_keys.size();
+    g_keys.reserve(n + g_pendingKeys.size());
+    for (KeyMap& k : g_pendingKeys) g_keys.push_back(std::move(k));
+    g_pendingKeys.clear();
+}
+
 int h_key_mapping(lua_State* L) {
+    Vm* vm = vmOf(L);
     std::string cmd = luaL_checkstring(L, 1), mapper = luaL_checkstring(L, 2), key = luaL_checkstring(L, 3);
     std::transform(mapper.begin(), mapper.end(), mapper.begin(), [](unsigned char c) { return static_cast<char>(tolower(c)); });
     if (mapper != "keyboard") return 0;  // pads and mice: not yet
     int vk = vkOf(key);
     if (!vk) {
-        logLine("[" + vmOf(L)->name + "] RegisterKeyMapping: unknown key " + key + " for " + cmd);
+        logLine("[" + vm->name + "] RegisterKeyMapping: unknown key " + key + " for " + cmd);
         return 0;
     }
-    g_keys.push_back(KeyMap{cmd, vmOf(L)->name, vk, false, false});
+    // RegisterKeyMapping runs while a resource script starts (CreateThread/spawn). Growing g_keys then
+    // reallocated the vector from deep on the C stack and crashed scripts_test; queue and merge on tick.
+    g_pendingKeys.push_back(KeyMap{std::move(cmd), vm->name, vk, false, false});
     return 0;
 }
 
 int h_raw_keymap(lua_State* L) {
     int vk = static_cast<int>(luaL_checkinteger(L, 2));
-    if (vk) g_keys.push_back(KeyMap{luaL_checkstring(L, 1), vmOf(L)->name, vk, true, false});
+    if (vk) g_pendingKeys.push_back(KeyMap{luaL_checkstring(L, 1), vmOf(L)->name, vk, true, false});
     return 0;
 }
 
@@ -1612,10 +1634,15 @@ void stopResource(std::string name) {  // by value: callers pass the VM's own na
     g_vms.erase(it);
     for (auto c = g_commands.begin(); c != g_commands.end();) c = c->second == name ? g_commands.erase(c) : std::next(c);
     g_keys.erase(std::remove_if(g_keys.begin(), g_keys.end(), [&](const KeyMap& k) { return k.res == name; }), g_keys.end());
+    g_pendingKeys.erase(std::remove_if(g_pendingKeys.begin(), g_pendingKeys.end(), [&](const KeyMap& k) { return k.res == name; }),
+                        g_pendingKeys.end());
     logLine("scripts: stopped " + name);
 }
 
 bool gameFocused() {
+#ifdef VICEHOOK_BUILDING
+    return false;  // scripts_test.exe is not the game; skip RegisterKeyMapping polling.
+#endif
     DWORD pid = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);
     return pid == GetCurrentProcessId();
@@ -1638,6 +1665,8 @@ const Env& env() { return g_env; }
 void init(const Env& env, const std::string& dataDir) {
     g_env = env;
     g_dataDir = dataDir;
+    g_keys.reserve(64);
+    g_pendingKeys.reserve(64);
     nui::init(env.log, dataDir);
 }
 
@@ -1671,7 +1700,8 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
         std::vector<std::string> list;
         if (!takeStr(p, n, res)) break;
         while (n && takeStr(p, n, s)) list.push_back(s);
-        if (!startResource(res, list)) logLine("scripts: could not start " + res);
+        // One start per tick: nested starts from a single receive batch overflowed scripts_test's stack.
+        g_pendingStarts.push_back(PendingStart{std::move(res), std::move(list)});
         break;
     }
     case KIND_NUI_PAGE: {
@@ -1758,6 +1788,12 @@ std::vector<std::string> resourceTimes(bool reset) {
 }
 
 void tick() {
+    flushPendingKeys();
+    if (!g_pendingStarts.empty()) {
+        PendingStart ps = std::move(g_pendingStarts.front());
+        g_pendingStarts.erase(g_pendingStarts.begin());
+        if (!startResource(ps.res, ps.scripts)) logLine("scripts: could not start " + ps.res);
+    }
     nui::frame();
     nuiCallbacks();
     if (g_vms.empty()) return;
@@ -1801,6 +1837,8 @@ void dispatchLocal(const std::string& name, uint32_t arg) {
 
 void reset() {
     while (!g_vms.empty()) stopResource(g_vms.back()->name);
+    g_pendingStarts.clear();
+    g_pendingKeys.clear();
     nui::dropAll();
     g_files.clear();
     g_uiPages.clear();
