@@ -188,3 +188,11 @@ set vimp_heist_empty_job 3000
 Blobs of kind 11, both ways; see `proto/src/heist.rs`. A client that never says ACT_HELLO gets none (MSG_CREW goes to
 every client that shows chat). A staged heist's view is PHASE_PREP while it gets ready (`title`: what to do), and VF_DROP
 marks the place of its getaway as the drop-off; older clients show neither.
+
+## Crew wars
+
+With lisan-crime and the economy database running, use `/war id` to find your crew number. A leader can use `/war declare 2 500` to challenge crew 2 for $500 per side. The other leader has two minutes to use `/war accept` or `/war decline`. Only one challenge or match can be open server-wide. The allowed stake is $1 to $100,000.
+
+Acceptance moves both leaders' bank stakes into escrow. A failed second payment refunds the first. Over the next 15 minutes, a server-credited kill against the opposing crew earns one point and a turf capture earns three. The winning leader's original account receives both stakes, even offline. A draw returns each stake. Restarting resumes a funded war or pending settlement from SQLite. Unaccepted challenges expire on restart.
+
+Both crews receive phone and chat updates. Use `/war status` for the score and remaining time or `/war history` for the last ten results.

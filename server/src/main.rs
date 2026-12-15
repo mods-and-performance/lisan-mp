@@ -183,6 +183,7 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
         Some(r) => std::path::PathBuf::from(r),
         None => cfg_path.parent().unwrap_or(std::path::Path::new(".")).join("resources"),
     };
+    core.survey_root = root.clone();
     let loaded = resources::load(cfg, &root);
     for (name, (value, _)) in &loaded.convars {
         core.down_config(name, value);
