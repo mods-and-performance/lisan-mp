@@ -8,6 +8,8 @@
 
 #[cfg(test)]
 mod all_resources_tests;
+#[cfg(test)]
+mod phone_e2e_tests;
 
 pub mod ace;
 pub mod carry;

@@ -54,6 +54,7 @@ async function loadGarage() {
   ul.innerHTML = '';
   const res = await rpc('garage.list');
   if (!res.ok) {
+    garageData = null;
     garageMsg(res.error || 'Could not load the garage', 'err');
     bindFocusListForView('garage');
     return;
@@ -66,7 +67,7 @@ async function loadGarage() {
     items.forEach((v, i) => {
       const li = el('li');
       li.dataset.idx = String(i);
-      garageRow(li, v.label, `${v.plate}${v.insured ? ' · insured' : ''}`, garageWhere(v));
+      garageRow(li, `#${v.id} ${v.label}`, `${v.plate}${v.insured ? ' · insured' : ''}`, garageWhere(v));
       li.addEventListener('click', () => openGarageCar(v));
       ul.appendChild(li);
     });
@@ -95,6 +96,8 @@ async function loadGarage() {
 function garageCarActions(v) {
   const acts = [];
   const call = (label, method, args = {}, confirm) => acts.push({ label, method, args: { id: v.id, ...args }, confirm });
+  if (v.state === 'out') call('Park at this garage', 'garage.store');
+  if (v.state === 'garage' || v.state === 'storage') call('Retrieve at garage', 'garage.retrieve');
   if (v.state === 'impounded') call(`Pay the impound fee: $${formatMoney(v.impoundFee || 0)}`, 'garage.release', {}, true);
   if (v.state === 'destroyed' && v.claimable) call(`Claim insurance: $${formatMoney(v.deductible)}`, 'garage.claim', {}, true);
   if (v.state === 'garage' || v.state === 'storage' || v.state === 'out') {

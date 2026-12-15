@@ -73,6 +73,8 @@ function activateFocusItem() {
 }
 
 function bindFocusListForView(name) {
+  // A delayed response from a background app must not take over the controller.
+  if (!document.getElementById('view-' + name)?.classList.contains('active')) return;
   focusIndex = -1;
   const resolver = phoneFocusResolvers[name];
   focusList = resolver ? resolver() : null;
