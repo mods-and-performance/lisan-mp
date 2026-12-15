@@ -611,9 +611,31 @@ function homeActions(p) {
       for (const k of p.keys || []) call(`Take key from ${k.name}`, 'homes.key.remove', { account: k.account });
       if (p.mode === 'rent') call('End tenancy', 'homes.endrent', {}, true);
       else call(`Sell back for $${formatMoney(p.sellback)}`, 'homes.sell', {}, true);
+      call('Name home: My Place', 'homes.custom.name', { name: 'My Place' });
+      if (p.styleOptions && p.styleOptions.length) {
+        for (const s of p.styleOptions) {
+          call(`Style: ${s.label || s.id}`, 'homes.custom.style', { style: s.id });
+        }
+      }
+      call('Lighting: day', 'homes.custom.lighting', { mood: 'day' });
+      call('Lighting: evening', 'homes.custom.lighting', { mood: 'evening' });
+      call('Lighting: party', 'homes.custom.lighting', { mood: 'party' });
+      call(p.partyMode ? 'End party' : 'Party mode', 'homes.custom.party', { on: !p.partyMode, channel: 1 });
+      call('Save layout template…', 'homes.custom.template.save', { name: 'My layout' });
+      if ((p.layoutTemplates || []).length) {
+        for (const t of p.layoutTemplates.slice(0, 5)) {
+          call(`Load template: ${t.name}`, 'homes.custom.template.load', { templateId: t.id });
+          call(`Share code: ${t.name}`, 'homes.custom.template.share', { templateId: t.id });
+        }
+      }
+      if (p.doorbell && p.doorbell.visitorId) {
+        call(`Let in ${p.doorbell.visitorName}`, 'homes.custom.doorbell.letin', { visitorId: p.doorbell.visitorId });
+        call('Ignore doorbell', 'homes.custom.doorbell.ignore', { visitorId: p.doorbell.visitorId });
+      }
     }
   } else {
     call('Ring the doorbell', 'homes.ring');
+    call('Sign guest book', 'homes.custom.guestbook', { message: 'Lovely place!' });
   }
   return acts;
 }
@@ -623,6 +645,12 @@ function renderHomeInfo(p) {
   box.innerHTML = '';
   const line = text => box.appendChild(el('p', '', text));
   line(`${p.area} · ${p.kind} · ${p.storageSlots} storage slots · ${p.maxKeys} spare keys`);
+  if (p.furnitureCount != null) line(`Furniture ${p.furnitureCount}/${p.furnitureLimit || 40}`);
+  if (p.customName) line(`Known as: ${p.customName}`);
+  if (p.lightingMood) line(`Lighting: ${p.lightingMood}`);
+  if (p.interiorStyle) line(`Style: ${p.interiorStyle}`);
+  if (p.partyMode) line('Party mode on');
+  if (p.mailboxUnread) line(`Mailbox: ${p.mailboxUnread} new`);
   line(`Price $${formatMoney(p.price)} · rent $${formatMoney(p.rent)} a week`);
   if (p.owner) line(`Owner: ${p.owner}${p.locked ? ' · locked' : ' · unlocked'}`);
   if (p.mode === 'mortgage') line(`Owed $${formatMoney(p.remaining)} · $${formatMoney(p.instalment)} a week`);
@@ -1056,7 +1084,8 @@ window.addEventListener('message', e => {
       showToast(`Message from ${n.from}: ${n.preview || ''}`);
     }
     if (n.kind === 'doorbell') {
-      showToast(`${n.from} rings at ${n.title}`);
+      const act = n.actions ? ' — open Homes to respond' : '';
+      showToast(`${n.from} rings at ${n.title}${act}`);
     }
     if (n.kind === 'business') {
       showToast(`${n.title}: ${n.body || ''}`);

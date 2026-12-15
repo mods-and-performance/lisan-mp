@@ -65,6 +65,7 @@
   {"id": "vase_03", "label": "Vase 03", "category": "decor", "model": "prop_vase_03", "verified": false, "price": 70, "use": "none"},
   {"id": "wallclock_01", "label": "Wallclock 01", "category": "decor", "model": "prop_wallclock_01", "verified": false, "price": 85, "use": "none"},
   {"id": "clock_01", "label": "Clock 01", "category": "decor", "model": "prop_clock_01", "verified": false, "price": 100, "use": "none"},
+  {"id": "picture_frame_01", "label": "Picture Frame", "category": "decor", "model": "prop_picture_frame_01", "verified": false, "price": 95, "use": "art"},
   {"id": "mirror_01", "label": "Mirror 01", "category": "decor", "model": "prop_mirror_01", "verified": false, "price": 115, "use": "none"},
   {"id": "rug_01", "label": "Rug 01", "category": "decor", "model": "prop_rug_01", "verified": false, "price": 130, "use": "none"},
   {"id": "dart_bd_01", "label": "Dart Bd 01", "category": "decor", "model": "prop_dart_bd_01", "verified": false, "price": 145, "use": "none"},

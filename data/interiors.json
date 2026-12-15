@@ -73,8 +73,12 @@
       "interior_hash": null,
       "ipls": [],
       "entity_sets": [],
+      "styles": [
+        { "id": "coastal", "label": "Coastal", "entity_set": "trailer_coastal" },
+        { "id": "retro", "label": "Retro", "entity_set": "trailer_retro" }
+      ],
       "source": "community_x_post_unverified",
-      "notes": "UNVERIFIED placeholder (trailer in the Keys, referenced near default Keys spawn -2283.9,-5936.5,2.9). No ymap/ytyp or coordinates in repo yet; capture with '/interior probe' in game."
+      "notes": "UNVERIFIED placeholder (trailer in the Keys, referenced near default Keys spawn -2283.9,-5936.5,2.9). No ymap/ytyp or coordinates in repo yet; capture with '/interior probe' in game. styles[] are dev-gated until entity sets are verified in game."
     },
     {
       "id": "motel_room",

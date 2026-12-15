@@ -11,7 +11,12 @@ dependencies {
 
 server_scripts {
     '@oxmysql/lib/MySQL.lua',
+    'server/house_custom.lua',
     'server/main.lua',
+}
+
+client_scripts {
+    'client/house_custom.lua',
 }
 
 files {

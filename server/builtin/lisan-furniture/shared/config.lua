@@ -23,6 +23,7 @@ Config.UseLabels = {
     radio = 'Radio',
     gym = 'Work out',
     light = 'Light',
+    art = 'Picture',
     none = nil,
 }
 

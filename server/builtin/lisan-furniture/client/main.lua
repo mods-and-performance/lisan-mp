@@ -92,7 +92,10 @@ AddEventHandler('objects:changed', function(id, entity, owner, state)
     addPrompt(id, entity, owner, state, GetEntityModel(entity))
     local row = tracked[id]
     if row and row.use == 'light' and state then
-        TriggerEvent('lisan-furniture:light', id, state.lit == true or state.lit == 1)
+        TriggerEvent('lisan-furniture:light', id, state.lit == true or state.lit == 1, state.lp or 'warm')
+    end
+    if row and row.use == 'art' and state and state.img then
+        TriggerEvent('lisan-furniture:art', id, row.entity, tostring(state.img))
     end
     if row and (row.use == 'tv' or row.use == 'radio') and state then
         local on = state.on == true or state.on == 1
@@ -212,12 +215,48 @@ RegisterNetEvent('lisan-furniture:gym', function(gain)
     end
 end)
 
-RegisterNetEvent('lisan-furniture:light', function(objectId, lit)
+local LIGHT_RGB = {
+    warm = { 255, 210, 160 },
+    cool = { 200, 220, 255 },
+    daylight = { 255, 255, 245 },
+    candle = { 255, 170, 90 },
+    party = { 255, 80, 200 },
+}
+
+RegisterNetEvent('lisan-furniture:light', function(objectId, lit, preset)
     local row = tracked[objectId]
     local ent = row and row.entity
     if ent and ent ~= 0 and lit then
         Citizen.InvokeNative(0xBBFB173656E19306, ent)
+        local rgb = LIGHT_RGB[preset or 'warm'] or LIGHT_RGB.warm
+        -- DrawLightWithRange — guarded; behaviour unverified on VI.
+        local c = entityCoords(ent)
+        if c then
+            pcall(function()
+                DrawLightWithRange(c.x, c.y, c.z + 0.6, rgb[1] / 255, rgb[2] / 255, rgb[3] / 255, 4.0, 0.35)
+            end)
+        end
     end
+end)
+
+RegisterNetEvent('lisan-furniture:art', function(objectId, entity, imageId)
+    if not entity or entity == 0 then return end
+    -- Placeholder until lisan/p5-social gallery URLs land: show image id near the frame.
+    CreateThread(function()
+        local untilMs = GetGameTimer() + 8000
+        while GetGameTimer() < untilMs do
+            local c = entityCoords(entity)
+            if c then
+                SetTextFont(0)
+                SetTextScale(0.32, 0.32)
+                SetTextCentre(true)
+                BeginTextCommandDisplayText('STRING')
+                AddTextComponentSubstringPlayerName(('Photo #%s'):format(imageId or '?'))
+                EndTextCommandDisplayText(0.5, 0.5)
+            end
+            Wait(0)
+        end
+    end)
 end)
 
 local function distSq(ax, ay, az, bx, by, bz)
