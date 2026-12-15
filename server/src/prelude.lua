@@ -24,14 +24,28 @@ if IS_SERVER then
     function LaunderMoney(player, amount, basisPoints, request, cb)
         host.money('launder', player, 'dirty', amount, basisPoints, request, cb)
     end
+    -- By account key (a player's license key, `name:<name>`, or a script's own such as `business:<id>`): works
+    -- whether or not the owner is online. Same request-id rules and callbacks as the player functions.
+    function GetPlayerAccount(player)
+        return host.account(math.floor(tonumber(player) or 0))
+    end
     function GetAccountMoney(account, wallet, cb)
-        host.money('get', account, wallet, 0, 0, '', cb)
+        host.money_account('get', tostring(account), wallet, 0, 0, nil, nil, '', cb)
     end
     function AddAccountMoney(account, wallet, amount, request, cb)
-        host.money('add', account, wallet, amount, 0, request, cb)
+        host.money_account('add', tostring(account), wallet, amount, 0, nil, nil, request, cb)
     end
     function RemoveAccountMoney(account, wallet, amount, request, cb)
-        host.money('remove', account, wallet, amount, 0, request, cb)
+        host.money_account('remove', tostring(account), wallet, amount, 0, nil, nil, request, cb)
+    end
+    function TransferAccountMoney(account, recipient, wallet, amount, request, cb)
+        host.money_account('move', tostring(account), wallet, amount, 0, tostring(recipient), wallet, request, cb)
+    end
+    function MoveAccountMoney(account, wallet, recipient, recipientWallet, amount, request, cb)
+        host.money_account('move', tostring(account), wallet, amount, 0, tostring(recipient), recipientWallet, request, cb)
+    end
+    function LaunderAccountMoney(account, amount, basisPoints, request, cb)
+        host.money_account('launder', tostring(account), 'dirty', amount, basisPoints, nil, nil, request, cb)
     end
     function __vimp_db_call(method, query, parameters, cb, invoker)
         host.sql(method, query, parameters, cb, invoker)

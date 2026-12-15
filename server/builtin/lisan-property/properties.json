@@ -24,6 +24,22 @@
     { "id": "gellhorn-lockup", "name": "Two-car lockup", "kind": "garage", "area": "Port Gellhorn", "interior": "garage_2",
       "door": null, "spawn": null, "price": 60000, "rent": 1000, "maxKeys": 2, "storageSlots": 10 },
     { "id": "vc-garage-10", "name": "Ten-car garage", "kind": "garage", "area": "Vice City", "interior": "garage_10",
-      "door": null, "spawn": null, "price": 350000, "rent": 5000, "maxKeys": 4, "storageSlots": 20 }
+      "door": null, "spawn": null, "price": 350000, "rent": 5000, "maxKeys": 4, "storageSlots": 20 },
+    { "id": "vb-coffee", "name": "Seafront coffee shop", "kind": "business", "area": "Vice Beach", "interior": "cafe_small",
+      "door": null, "spawn": null, "price": 25000, "rent": 600, "maxKeys": 2, "storageSlots": 10 },
+    { "id": "gellhorn-laundromat", "name": "Laundromat on Main Street", "kind": "business", "area": "Port Gellhorn", "interior": "laundromat",
+      "door": null, "spawn": null, "price": 60000, "rent": 1200, "maxKeys": 2, "storageSlots": 10 },
+    { "id": "ambrosia-diner", "name": "Roadside diner", "kind": "business", "area": "Ambrosia", "interior": "diner",
+      "door": null, "spawn": null, "price": 90000, "rent": 1800, "maxKeys": 3, "storageSlots": 15 },
+    { "id": "vc-carwash", "name": "Sunshine car wash", "kind": "business", "area": "Vice City", "interior": "carwash",
+      "door": null, "spawn": null, "price": 140000, "rent": 2800, "maxKeys": 3, "storageSlots": 15 },
+    { "id": "gellhorn-bar", "name": "Harbour bar", "kind": "business", "area": "Port Gellhorn", "interior": "bar_small",
+      "door": null, "spawn": null, "price": 220000, "rent": 4400, "maxKeys": 4, "storageSlots": 20 },
+    { "id": "vc-autoshop", "name": "Auto repair shop", "kind": "business", "area": "Vice City", "interior": "garage_workshop",
+      "door": null, "spawn": null, "price": 380000, "rent": 7000, "maxKeys": 4, "storageSlots": 30 },
+    { "id": "keys-boats", "name": "Marina boat rentals", "kind": "business", "area": "Leonida Keys", "interior": "marina_office",
+      "door": null, "spawn": null, "price": 520000, "rent": 9500, "maxKeys": 5, "storageSlots": 25 },
+    { "id": "vb-club", "name": "Nightclub on the strip", "kind": "business", "area": "Vice Beach", "interior": "nightclub",
+      "door": null, "spawn": null, "price": 900000, "rent": 16000, "maxKeys": 8, "storageSlots": 40 }
   ]
 }

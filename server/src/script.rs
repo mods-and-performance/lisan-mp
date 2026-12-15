@@ -274,6 +274,20 @@ impl Runtime {
             h.money.push(call);
             Ok(())
         })?)?;
+        let money_host = host.clone();
+        let resource = res.clone();
+        t.set("money_account", lua.create_function(move |_, (verb, account, wallet, amount, arg, to, to_wallet, request, cb):
+            (String, String, String, i64, i64, Option<String>, Option<String>, String, Function)| {
+            let call = crate::economy::Call::account(&resource, &verb, account, &wallet, amount, arg, to, to_wallet, request, cb);
+            money_host.lock().unwrap().money.push(call);
+            Ok(())
+        })?)?;
+        let account_host = host.clone();
+        t.set("account", lua.create_function(move |_, id: i64| {
+            let h = account_host.lock().unwrap();
+            let Ok(id) = u16::try_from(id) else { return Ok(None) };
+            Ok(h.players.get(&id).map(|p| p.license.clone().unwrap_or_else(|| format!("name:{}", p.name))))
+        })?)?;
         t.set("resource_name", lua.create_function(move |_, ()| Ok(r.clone()))?)?;
         t.set("is_server", lua.create_function(|_, ()| Ok(true))?)?;
         t.set("now", lua.create_function(move |_, ()| Ok(start.elapsed().as_millis() as i64))?)?;
@@ -1929,7 +1943,7 @@ mod tests {
         let (mut rt, mut core, mut economy) = property_world();
         let mut lines = Vec::new();
         pump_until(&mut rt, &mut core, &mut economy, &mut lines, "places, 0 held");
-        assert!(lines.iter().any(|l| l.contains("12 places")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("20 places")), "{lines:#?}");
         let lua = rt.test_lua("lisan-property").unwrap();
         lua.load(r#"
             AddMoney(1, 'bank', 100000, 'seed-ana', function(b, e) print('seed|' .. tostring(b) .. '|' .. tostring(e)) end)
@@ -2054,14 +2068,32 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("after|200")), "{lines:#?}");
         assert!(lines.iter().any(|l| l.contains("bo|1|rent")), "{lines:#?}");
         assert!(lines.iter().any(|l| l.contains("cy|2")), "{lines:#?}");
-        // Three weeks unpaid: Bo is evicted even while offline; the studio is for sale again.
+        // Away, both are still billed by account: Cy pays week three from the bank while offline; Bo's bank cannot cover
+        // it, and three weeks unpaid evict Bo. The studio is for sale again.
+        lua.load("AddMoney(3, 'bank', 2400, 'top-cy', function(b) print('topped|' .. tostring(b)) end)").exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "topped|2600");
         rt.player_dropped(2, "gone");
+        rt.player_dropped(3, "gone");
         lua.load(r#"
             RunBilling(T0 + 3 * WEEK + 1)
-            print('evicted|' .. GetProperty('gellhorn-studio').status .. '|' .. #GetPropertiesOf('bo') .. '|' .. GetProperty('ambrosia-bungalow').status)
+            SetTimeout(300, function()
+                GetAccountMoney('cy', 'bank', function(b)
+                    print('evicted|' .. GetProperty('gellhorn-studio').status .. '|' .. #GetPropertiesOf('bo') .. '|'
+                        .. GetProperty('ambrosia-bungalow').status .. '|' .. tostring(b))
+                end)
+            end)
         "#).exec().unwrap();
         pump_until(&mut rt, &mut core, &mut economy, &mut lines, "evicted|");
-        assert!(lines.iter().any(|l| l.contains("evicted|available|0|owned")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("evicted|available|0|owned|200")), "{lines:#?}");
+        // A week Cy cannot pay while away counts as missed; it is not taken back before the third.
+        lua.load(r#"
+            RunBilling(T0 + 3 * WEEK + 2)
+            SetTimeout(300, function()
+                print('cymissed|' .. GetProperty('ambrosia-bungalow').status)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "cymissed|");
+        assert!(lines.iter().any(|l| l.contains("cymissed|owned")), "{lines:#?}");
         assert_quiet(&core, &lines);
         economy.shutdown();
     }
@@ -2184,6 +2216,231 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("bed|true")), "{lines:#?}");
         assert!(lines.iter().any(|l| l.contains("stash|true")), "{lines:#?}");
         assert!(lines.iter().any(|l| l.contains("safe|true")), "{lines:#?}");
+        economy.shutdown();
+    }
+
+    fn business_world() -> (Runtime, crate::Core, crate::economy::Economy, Vec<String>) {
+        let (mut rt, mut core, mut economy) = property_world();
+        rt.start(&load_builtin("lisan-business")).unwrap();
+        let mut lines = Vec::new();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "businesses, 0 owned");
+        assert!(lines.iter().any(|l| l.contains("8 businesses")), "{lines:#?}");
+        let lua = rt.test_lua("lisan-business").unwrap();
+        lua.load(r#"
+            DAY = 48 * 60
+            T0 = 2000000
+            SetBusinessClock(T0)
+            for _, e in ipairs({ 'businessIncome', 'businessLaundered', 'businessWagePaid', 'businessWageMissed',
+                                 'businessRestockRequested', 'businessRestockDelivered', 'businessCollected' }) do
+                AddEventHandler(e, function(a, b, c, d)
+                    if type(a) == 'table' then a = a.business .. ':' .. a.units .. ':' .. a.cost end
+                    print(('%s|%s|%s|%s|%s'):format(e, tostring(a), tostring(b), tostring(c), tostring(d)))
+                end)
+            end
+        "#).exec().unwrap();
+        (rt, core, economy, lines)
+    }
+
+    #[test]
+    fn business_income_caps_upgrades_stock_and_collect() {
+        let (mut rt, mut core, mut economy, mut lines) = business_world();
+        let lua = rt.test_lua("lisan-business").unwrap();
+        lua.load(r#"
+            AddMoney(1, 'bank', 200000, 'seed-ana', function()
+                exports['lisan-property']:Buy(1, 'vb-coffee', function(ok, err)
+                    local b = GetBusiness('vb-coffee', 1)
+                    print('bought|' .. tostring(ok) .. '|' .. tostring(err) .. '|' .. b.status .. '|' .. tostring(b.open) .. '|' .. b.stock.level)
+                end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "bought|");
+        assert!(lines.iter().any(|l| l.contains("bought|true|nil|mine|true|100")), "{lines:#?}");
+        // Nothing before a whole in-game day; then $900 a day into the till, never more than two days uncollected.
+        lua.load("RunBusinessTick(T0 + DAY - 1) RunBusinessTick(T0 + DAY)").exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "businessIncome|vb-coffee|900|900");
+        lua.load("RunBusinessTick(T0 + 5 * DAY)").exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "businessIncome|vb-coffee|900|1800");
+        lua.load(r#"
+            local b = GetBusiness('vb-coffee', 1)
+            print('capped|' .. b.till .. '|' .. b.tillCap .. '|' .. b.stock.level)
+            RunBusinessTick(T0 + 5 * DAY + 10)
+            BuyUpgrade(1, 'vb-coffee', 'income2', function(ok, err) print('up2|' .. tostring(err)) end)
+            BuyUpgrade(2, 'vb-coffee', 'income1', function(ok, err) print('upbo|' .. tostring(err)) end)
+            BuyUpgrade(1, 'vb-coffee', 'income1', function(ok, err, cost)
+                print('up1|' .. tostring(ok) .. '|' .. tostring(cost))
+                BuyUpgrade(1, 'vb-coffee', 'income1', function(ok2, err2) print('up1again|' .. tostring(err2)) end)
+                BuyUpgrade(1, 'vb-coffee', 'safe', function(ok3)
+                    print('safe|' .. tostring(ok3) .. '|' .. DailyIncome('vb-coffee') .. '|' .. TillCap('vb-coffee'))
+                    Collect(1, 'vb-coffee', 'counter', function(ok4, err4) print('counter|' .. tostring(err4)) end)
+                    Collect(1, 'vb-coffee', 'bank', function(ok5, err5, n)
+                        GetMoney(1, 'bank', function(bank) print('collected|' .. tostring(n) .. '|' .. tostring(bank) .. '|' .. GetTill('vb-coffee')) end)
+                    end)
+                end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "collected|");
+        for want in [
+            "capped|1800|1800|20", "up2|needs income1 first", "upbo|not yours", "up1|true|6000", "up1again|already bought",
+            "safe|true|1125|4500", "counter|go inside first", "collected|1800|168300|0",
+        ] {
+            assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
+        }
+        // 20 units left of the 40 a day sells: the day earns 2500 bp of the empty share and the rest pro rata.
+        // Closed, the next day earns half, and with no stock a quarter of that.
+        lua.load("RunBusinessTick(T0 + 6 * DAY)").exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "businessIncome|vb-coffee|703|703");
+        lua.load(r#"
+            assert(SetOpen(1, 'vb-coffee', false))
+            print('closed|' .. tostring(IsOpen('vb-coffee')) .. '|' .. tostring(exports['lisan-property']:CanEnter(2, 'vb-coffee')))
+            RunBusinessTick(T0 + 7 * DAY)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "businessIncome|vb-coffee|140|843");
+        assert!(lines.iter().any(|l| l.contains("closed|false|false")), "{lines:#?}");
+        // Restock: paid from the till, waits for a delivery job (event), lands on the shelf when completed.
+        lua.load(r#"
+            assert(SetOpen(1, 'vb-coffee', true))
+            print('open|' .. tostring(select(2, exports['lisan-property']:CanEnter(2, 'vb-coffee'))))
+            Restock(1, 'vb-coffee', 500, function(ok, err) print('toomuch|' .. tostring(err)) end)
+            Restock(1, 'vb-coffee', 100, function(ok, err, o)
+                print('ordered|' .. tostring(ok) .. '|' .. tostring(err) .. '|' .. GetTill('vb-coffee') .. '|' .. GetBusiness('vb-coffee', 1).stock.level)
+                print('delivered|' .. tostring(CompleteRestock(o.id)) .. '|' .. GetBusiness('vb-coffee', 1).stock.level .. '|' .. tostring(select(2, CompleteRestock(o.id))))
+                Restock(1, 'vb-coffee', 150, function(ok2, err2) print('poor|' .. tostring(err2)) end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "poor|");
+        for want in [
+            "open|open", "toomuch|room for 200 more", "businessRestockRequested|vb-coffee:100:500", "ordered|true|nil|343|0",
+            "delivered|true|100|no such open order", "poor|room for 100 more",
+        ] {
+            assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
+        }
+        lua.load("Restock(1, 'vb-coffee', 100, function(ok, err) print('broke|' .. tostring(err)) end)").exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "broke|");
+        assert!(lines.iter().any(|l| l.contains("broke|the till cannot pay $500")), "{lines:#?}");
+        assert_quiet(&core, &lines);
+        economy.shutdown();
+    }
+
+    #[test]
+    fn business_laundering_rate_fee_ledger_wages_and_close_out() {
+        let (mut rt, mut core, mut economy, mut lines) = business_world();
+        let lua = rt.test_lua("lisan-business").unwrap();
+        lua.load(r#"
+            AddMoney(1, 'bank', 100000, 'seed-ana', function()
+                AddMoney(1, 'dirty', 20000, 'seed-ana-dirty', function()
+                    exports['lisan-property']:Buy(1, 'gellhorn-laundromat', function(ok)
+                        print('bought|' .. tostring(ok))
+                        LaunderDeposit(2, 'gellhorn-laundromat', 100, function(_, e) print('bolaunder|' .. tostring(e)) end)
+                        LaunderDeposit(1, 'gellhorn-laundromat', 50000, function(_, e) print('over|' .. tostring(e)) end)
+                        LaunderDeposit(1, 'gellhorn-laundromat', 20000, function(ok2, e, w)
+                            GetMoney(1, 'dirty', function(d) print('deposited|' .. tostring(ok2) .. '|' .. tostring(w) .. '|' .. tostring(d)) end)
+                        end)
+                    end)
+                end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "deposited|");
+        for want in ["bolaunder|not yours", "over|at most $40,000 may wait ($0 waiting)", "deposited|true|20000|0"] {
+            assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
+        }
+        // $8,000 a day at a 15% fee: half a day washes $4,000 into $3,400; a long wait washes one day's worth at most.
+        lua.load("RunBusinessTick(T0 + DAY // 2)").exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "businessLaundered|gellhorn-laundromat|4000|3400|600");
+        lua.load("RunBusinessTick(T0 + 3 * DAY)").exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "businessLaundered|gellhorn-laundromat|8000|6800|1200");
+        // Income is capped apart from the laundered money: two days of $1,700 although the till holds more.
+        assert!(lines.iter().any(|l| l.contains("businessIncome|gellhorn-laundromat|3400|6800")), "{lines:#?}");
+        lua.load(r#"
+            print('till|' .. GetTill('gellhorn-laundromat') .. '|' .. GetWashing('gellhorn-laundromat'))
+            MySQL.query("SELECT player, reason, SUM(amount) AS n FROM ledger WHERE player LIKE '%business:gellhorn-laundromat' GROUP BY player, reason ORDER BY player, reason", {}, function(rows)
+                for _, r in ipairs(rows) do print(('ledger|%s|%s|%s'):format(r.player, r.reason, r.n)) end
+                print('ledger|end')
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "ledger|end");
+        for want in [
+            "till|13600|8000", "ledger|business:gellhorn-laundromat|add|3400", "ledger|business:gellhorn-laundromat|launder in|10200",
+            "ledger|dirty:business:gellhorn-laundromat|launder out|-12000", "ledger|dirty:business:gellhorn-laundromat|move in|20000",
+        ] {
+            assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
+        }
+        // Staff: Bo is hired (job business:<id> in lisan-jobs), clocks in with /duty and is paid from the till each period.
+        lua.load(r#"
+            local function e(_, err) return tostring(err) end
+            print('hire|' .. e(Hire(1, 'gellhorn-laundromat', 'Bo', 500)) .. '|' .. e(Hire(1, 'gellhorn-laundromat', 'Bo'))
+                .. '|' .. e(Hire(1, 'gellhorn-laundromat', 1)) .. '|' .. e(SetWage(1, 'gellhorn-laundromat', 'Bo', 99999)))
+            print('job|' .. exports['lisan-jobs']:GetJob(2).name)
+        "#).exec().unwrap();
+        rt.command("duty", 2);
+        lua.load(r#"
+            P = 15 * 60
+            RunBusinessPayroll(T0 + 10 * P)
+            RunBusinessPayroll(T0 + 10 * P + 1)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "businessWagePaid|gellhorn-laundromat");
+        lua.load(r#"
+            SetTimeout(200, function()
+                GetMoney(2, 'bank', function(b) print('bobank|' .. tostring(b) .. '|' .. GetTill('gellhorn-laundromat')) end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "bobank|");
+        assert!(lines.iter().any(|l| l.contains("hire|nil|already works here|you own it|wage must be 0 to $5,000")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("job|business:gellhorn-laundromat")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("bobank|500|13100")), "the same period pays once: {lines:#?}");
+        assert_eq!(lines.iter().filter(|l| l.contains("businessWagePaid|")).count(), 1, "{lines:#?}");
+        // An empty till cannot pay: the employee is told (event for scripts) and nothing moves.
+        lua.load(r#"
+            Collect(1, 'gellhorn-laundromat', 'bank', function(ok)
+                print('emptied|' .. tostring(ok))
+                RunBusinessPayroll(T0 + 11 * P)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "businessWageMissed|gellhorn-laundromat");
+        // Selling the business: staff let go, the laundering queue goes back to the owner's dirty money.
+        lua.load(r#"
+            exports['lisan-property']:SellBack(1, 'gellhorn-laundromat', function(ok)
+                SetTimeout(300, function()
+                    GetMoney(1, 'dirty', function(d)
+                        print('sold|' .. tostring(ok) .. '|' .. tostring(d) .. '|' .. exports['lisan-jobs']:GetJob(2).name .. '|' .. #GetStaff('gellhorn-laundromat')
+                            .. '|' .. GetBusiness('gellhorn-laundromat').status)
+                    end)
+                end)
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "sold|");
+        assert!(lines.iter().any(|l| l.contains("sold|true|8000|unemployed|0|available")), "{lines:#?}");
+        assert_quiet(&core, &lines);
+        economy.shutdown();
+    }
+
+    #[test]
+    fn business_definitions_and_account_money_reject_bad_input() {
+        let (mut rt, mut core, mut economy, mut lines) = business_world();
+        let lua = rt.test_lua("lisan-business").unwrap();
+        lua.load(r#"
+            local kinds = { shop = 'business', home = 'home' }
+            local list, problems = ParseBusinessList(json.encode({ businesses = {
+                { property = 'shop', income = 100, launder = { feeBp = 1000, perDay = 50 } },
+                { property = 'home', income = 100 },
+                { property = 'nowhere', income = 100 },
+                { property = 'shop', income = 100 },
+                { property = 'x', income = 0 },
+            } }), function(id) return kinds[id] or (id == 'x' and 'business' or nil) end)
+            print('parsed|' .. #list .. '|' .. #problems .. '|' .. list[1].upgrades.income1 .. '|' .. list[1].maxStaff)
+            AddAccountMoney('bank:x', 'cash', 5, 'bad', function(b, e) print('badacct|' .. tostring(e)) end)
+            AddAccountMoney('offline-ana', 'bank', 50, 'ok1', function(b, e)
+                TransferAccountMoney('offline-ana', 'offline-bo', 'bank', 20, 'ok2', function(b2, e2)
+                    GetAccountMoney('offline-bo', 'bank', function(b3) print('moved|' .. tostring(b) .. '|' .. tostring(b2) .. '|' .. tostring(b3)) end)
+                end)
+            end)
+            print('account|' .. tostring(GetPlayerAccount(1)) .. '|' .. tostring(GetPlayerAccount(77)))
+            PhoneCall(1, 'business.list', {}, function(d) print('phone|' .. #d.businesses .. '|' .. d.businesses[1].status) end)
+            PhoneCall(1, 'business.collect', { id = 'vb-coffee' }, function(d, err) print('phonecollect|' .. tostring(err)) end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "moved|");
+        for want in ["parsed|1|4|700|2", "badacct|invalid account", "moved|50|30|20", "account|ana|nil", "phone|8|available", "phonecollect|not yours"] {
+            assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
+        }
         economy.shutdown();
     }
 }
