@@ -55,6 +55,7 @@ Every RPC checks `ValidateMdtAccess`: job name `police` and on duty. The NUI nev
 |---|---|
 | `PostDispatch(code, message, location?)` | Append a call and notify on-duty police |
 | `ValidateMdtAccess(playerId)` | Permission check (tests) |
+| `HasActiveWarrant(account, cb)` | `cb(active, err)`: an active warrant on that account (police entry to properties, `docs/PROPERTY.md`) |
 
 ## Local preview
 

@@ -299,7 +299,8 @@ local function loadThread(src, args, id)
             if err then return fail(id, err) end
             MySQL.update(
                 'UPDATE phone_messages SET read_at = datetime(\'now\') WHERE recipient = ? AND sender = ? AND read_at IS NULL',
-                { account, peer }
+                { account, peer },
+                function() end
             )
             local msgs = {}
             for i = #(rows or {}), 1, -1 do
@@ -398,6 +399,16 @@ RegisterNetEvent('lisan-phone:rpc', function(reqId, method, args)
         removeContact(src, args, reqId)
     elseif method == 'players.online' then
         listOnlinePlayers(src, reqId)
+    elseif method:sub(1, 6) == 'homes.' then
+        -- The Homes app: lisan-property answers (docs/PROPERTY.md).
+        if GetResourceState('lisan-property') ~= 'started' then
+            TriggerClientEvent('lisan-phone:rpc:reply', src, reqId, { ok = false, error = 'homes are not available on this server' })
+            return
+        end
+        exports['lisan-property']:PhoneCall(src, method, args, function(data, err)
+            local payload = err and { ok = false, error = tostring(err) } or { ok = true, data = data or {} }
+            TriggerClientEvent('lisan-phone:rpc:reply', src, reqId, payload)
+        end)
     else
         fail(reqId, 'unknown method')
     end

@@ -252,6 +252,7 @@ fn handle_out(rt: &mut Runtime, core: &mut Core) {
                     core.prompt_sync_to(target as u16);
                 }
             }
+            Out::Goto { id, pos, heading, label } => core.goto_player(id, pos, heading, &label),
         }
     }
 }

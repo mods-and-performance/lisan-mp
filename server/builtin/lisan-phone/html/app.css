@@ -189,6 +189,12 @@ h3 { font-size: 0.9rem; color: var(--muted); }
 .app-icon.bank { background: linear-gradient(135deg, #2d5cff, #173888); }
 .app-icon.msg { background: linear-gradient(135deg, #00c2a8, #0a6b5c); }
 .app-icon.contacts { background: linear-gradient(135deg, #a855f7, #5b21b6); }
+.app-icon.homes { background: linear-gradient(135deg, #f59e0b, #b45309); }
+.home-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.home-row small { color: var(--muted); display: block; margin-top: 2px; }
+.home-tag { font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
+.home-tag.mine { color: var(--good); }
+#home-info p { margin: 4px 0; }
 
 .card {
   background: var(--card);

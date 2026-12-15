@@ -30,6 +30,10 @@
               <span class="app-icon contacts">☎</span>
               <span>Contacts</span>
             </button>
+            <button type="button" class="app" data-app="homes">
+              <span class="app-icon homes">⌂</span>
+              <span>Homes</span>
+            </button>
           </div>
         </section>
         <section id="view-bank" class="view">
@@ -104,6 +108,23 @@
           <ul id="online-contacts" class="list focusable" tabindex="0"></ul>
           <h3 class="section-label">Saved</h3>
           <ul id="contacts" class="list focusable" tabindex="0"></ul>
+        </section>
+        <section id="view-homes" class="view">
+          <header class="bar">
+            <button type="button" class="back" data-back>‹</button>
+            <h2>Homes</h2>
+            <button type="button" id="btn-homes-tab" class="secondary compact">Mine</button>
+          </header>
+          <p id="homes-msg" class="hint"></p>
+          <ul id="homes-list" class="list focusable" tabindex="0"></ul>
+          <div id="home-panel" class="thread-panel hidden">
+            <header class="bar small">
+              <button type="button" id="home-back" class="back">‹</button>
+              <h2 id="home-title">Home</h2>
+            </header>
+            <div id="home-info" class="card"></div>
+            <ul id="home-actions" class="list focusable" tabindex="0"></ul>
+          </div>
         </section>
       </div>
       <p class="foot">Esc or F1 to close</p>
