@@ -6773,6 +6773,7 @@ void scriptMain() {
             return v;
         };
         env.camera = camForScripts;
+        env.preview = placed::preview;
         env.targets = scriptTargets;
         scripts::init(env, g_dir);
     }

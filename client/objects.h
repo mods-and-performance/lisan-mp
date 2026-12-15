@@ -23,7 +23,56 @@ void leave(uint32_t id, Prop& p) {
     destroy(p.entity);
     p.entity = {};
 }
+// Local only. The spawner fiber owns async creation, the script fiber updates the pose.
+struct Ghost {
+    uint64_t model = 0, serial = 0, expires = 0;
+    Vector3 pos{};
+    Object entity{};
+    bool attempted = false;
+} ghost;
+void clearGhost() {
+    destroy(ghost.entity);
+    ghost = {};
+    ghost.serial = ++generation;
+}
+int preview(uint64_t model, Vector3 pos, float yaw, float* floor) {
+    if (ghost.model != model) clearGhost();
+    if (!model) return 0;
+    ghost.model = model;
+    ghost.pos = pos;
+    ghost.expires = nowMs() + 1500;
+    if (floor) {
+        Vector3 normal{};
+        float z = pos.z;
+        pos.z += 0.6f;
+        if (MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD(pos, reinterpret_cast<Any>(&z),
+                reinterpret_cast<Any>(&normal)) && std::isfinite(z)) *floor = z;
+    }
+    if (!ghost.entity.valid() || !ENTITY::DOES_ENTITY_EXIST(ghost.entity))
+        return ghost.attempted ? -1 : 0;
+    ENTITY::SET_ENTITY_COORDS_NO_OFFSET(ghost.entity, ghost.pos, FALSE, FALSE, FALSE, -1.f);
+    ENTITY::SET_ENTITY_ROTATION(ghost.entity, {0,0,yaw}, 2, FALSE);
+    return 1;
+}
+bool spawnGhost(uint64_t now) {
+    if (!ghost.model) return false;
+    if (now > ghost.expires) { clearGhost(); return false; }
+    if (ghost.attempted) return false;
+    auto job = ghost;
+    Object made{};
+    bool ok = spawnObject(job.model, job.pos, &made) && made.valid() && ENTITY::DOES_ENTITY_EXIST(made);
+    if (ghost.serial == job.serial) ghost.attempted = true;
+    if (!ok || ghost.serial != job.serial || nowMs() > ghost.expires) destroy(made);
+    else {
+        ghost.entity = made;
+        ENTITY::SET_ENTITY_COLLISION(made, FALSE, FALSE, FALSE);
+        ENTITY::FREEZE_ENTITY_POSITION(made, TRUE);
+        ENTITY::SET_ENTITY_ALPHA(made, 150, FALSE);
+    }
+    return true;
+}
 void reset() {
+    clearGhost();
     for (auto& [id, p] : props) leave(id, p);
     props.clear();
 }
@@ -70,6 +119,7 @@ void receive(const std::vector<uint8_t>& b) {
 }
 // Called from crowd::spawnerMain. Never retain an iterator across a wait.
 bool spawnNext(uint64_t now) {
+    if (spawnGhost(now)) return true;
     uint32_t id = 0;
     Prop job;
     for (auto& [key, p] : props) {

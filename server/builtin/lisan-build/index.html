@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body{font:500 clamp(14px,1.55vh,23px) Segoe UI,sans-serif;color:white;margin:0}
+main{position:absolute;left:4vw;top:12vh;width:23em;background:#101721ed;border-radius:.65em;overflow:hidden;box-shadow:0 1em 3em #0004}
+header,section,footer,aside{padding:.85em 1.15em}
+header{background:linear-gradient(115deg,#145854,#123e4c);font-weight:700;letter-spacing:.08em}
+strong{float:right;color:#a1f2ca}
+section{display:flex;justify-content:space-between;text-transform:uppercase;font-weight:700}
+article{padding:.55em 1.15em}
+article b{float:right}
+.active{color:#10221f;background:#a1f2ca}
+aside{color:#ffd38e}
+footer{border-top:1px solid #ffffff25;line-height:1.65;color:#d1dbe3;white-space:pre-line}
+</style>
+<main hidden><header></header><section></section><div></div><aside></aside><footer></footer></main>
+<script>
+const el = tag => document.querySelector(tag)
+let timer
+onmessage = ({data:d}) => {
+ if(typeof d.open!=='boolean')return
+ clearTimeout(timer)
+ el('main').hidden=!d.open&&!d.notice
+ el('header').textContent=d.open?'BUILD   /   '+d.count+' of '+d.limit:'BUILD'
+ el('section').textContent=d.open?'‹   '+d.category+'   ›':''
+ el('div').replaceChildren()
+ el('aside').textContent=d.notice||d.note||''
+ el('footer').textContent=''
+ if(!d.open){timer=setTimeout(()=>el('main').hidden=true,3200);return}
+ const cash=document.createElement('strong')
+ cash.textContent='$'+d.balance.toLocaleString()
+ el('header').prepend(cash)
+ for(const row of Array.from(d.rows)){
+  const a=document.createElement('article'),b=document.createElement('b')
+  a.className=row.active?'active':''
+  b.textContent='$'+row.price
+  a.append(b,row.label+(row.locked?' *':''))
+  el('div').append(a)
+ }
+ const placed=d.category==='placed'
+ el('footer').textContent=(d.proxy?'DEV • test prop substitutes missing models\n':'')+
+ (d.waiting?'Saving…':d.confirm?'Cross / Enter   Confirm     Circle / Backspace   Cancel':
+ d.editing?'Stick / WASD   Move     Triggers / PgUp PgDn   Height\nL1 R1 / Q E   Rotate     Square / F   Step\nTriangle / R   Snap angle     L3 / G   Floor\nCross / Enter   Place     Circle / Backspace   Back':
+ 'D-pad / Arrows   Category & item\nCross / Enter   '+(placed?'Move':'Preview')+'     Circle / Backspace   Exit\n'+
+ (placed?'R3 / Del   Sell     Select / C   Clear all':d.proxy?'':'* Awaiting model verification'))
+}
+fetch('https://'+GetParentResourceName()+'/editorMounted',{method:'POST',body:'{}'})
+</script>

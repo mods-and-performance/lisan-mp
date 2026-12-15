@@ -8,6 +8,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <Xinput.h>
+#pragma comment(lib, "Xinput9_1_0.lib")
 
 #include "nui.h"
 #include "scripts.h"
@@ -29,6 +31,9 @@ extern "C" {
 }
 
 #include "main.h"
+#ifndef VH_BLOCK_PAD_ALL
+#define VH_BLOCK_PAD_ALL 16 // Older ViceHook versions ignore this flag, as in nui.cpp.
+#endif
 #include "vehicles_lua.h"
 #include "prelude_lua.h"  // kPreludeLua: server/src/prelude.lua, made by CMake
 #include "prelude_compat_lua.h"  // kPreludeCompatLua: server/src/prelude_compat.lua
@@ -1017,6 +1022,47 @@ int h_error(lua_State* L) { reportError(vmOf(L)->name, luaL_checkstring(L, 1)); 
 
 // Keep the last event for resources that start after a prop streamed in.
 std::map<uint32_t, std::pair<std::string, std::string>> g_placed;
+bool gameFocused();
+int buildFrame(lua_State* L) {
+    const char* key = luaL_checkstring(L, 1);
+    uint64_t model = 0;
+    if (std::strlen(key) == 16 && std::strspn(key, "0123456789abcdefABCDEF") == 16)
+        model = std::strtoull(key, nullptr, 16);
+    Vector3 p{float(luaL_checknumber(L,2)), float(luaL_checknumber(L,3)), float(luaL_checknumber(L,4))};
+    float angle = float(luaL_checknumber(L,5)), floor = p.z;
+    if (!std::isfinite(p.x + p.y + p.z + angle)) return luaL_error(L, "invalid preview");
+    int status = g_env.preview ? g_env.preview(model,p,angle,lua_toboolean(L,6) ? &floor : nullptr) : -1;
+    float cam[3]{}, yaw = 0, pitch, fov, aspect;
+    if (g_env.camera) g_env.camera(cam,yaw,pitch,fov,aspect);
+    bool focused = gameFocused();
+    VhPad pad{};
+    if (focused) {
+        static const auto merged = reinterpret_cast<decltype(&getPadState)>(
+            GetProcAddress(GetModuleHandleW(L"ViceHook.dll"), "getPadState"));
+        if (merged) merged(&pad);
+        else {
+            XINPUT_STATE state{};
+            XInputGetState(0, &state);
+            static_assert(sizeof(pad) == sizeof(state.Gamepad));
+            std::memcpy(&pad, &state.Gamepad, sizeof(pad));
+        }
+        blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV | VH_BLOCK_PAD_ENTER | VH_BLOCK_PAD_ALL);
+    }
+    auto down = [&](int vk) { return focused && (GetAsyncKeyState(vk) & 0x8000) ? 1 : 0; };
+    int keys[] = {VK_UP,VK_DOWN,VK_LEFT,VK_RIGHT,'Q','E',VK_RETURN,VK_BACK,'F','R','G',VK_DELETE,'C'};
+    WORD masks[] = {1,2,4,8,256,512,4096,8192,16384,32768,64,128,32};
+    int buttons = pad.buttons;
+    for (int i=0;i<13;++i) if (down(keys[i])) buttons |= masks[i];
+    auto axis = [](int v) { return std::abs(v)>8000 ? v/32768.f : 0.f; };
+    lua_pushinteger(L,buttons);
+    lua_pushnumber(L,axis(pad.thumbLX)+down('D')-down('A'));
+    lua_pushnumber(L,axis(pad.thumbLY)+down('W')-down('S'));
+    lua_pushnumber(L,(pad.rightTrigger-pad.leftTrigger)/255.f+down(VK_PRIOR)-down(VK_NEXT));
+    lua_pushnumber(L,yaw);
+    lua_pushnumber(L,floor);
+    lua_pushinteger(L,status);
+    return 7;
+}
 int h_placed(lua_State* L) {
     size_t n;
     const char* s = luaL_checklstring(L, 1, &n);
@@ -1413,6 +1459,10 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         return 1;
     });
     lua_setglobal(L, "PlayEmote");
+    if (name == "lisan-build") {
+        lua_pushcfunction(L, buildFrame);
+        lua_setglobal(L, "BuildFrame");
+    }
     lua_newtable(L);
     lua_pushcfunction(L, l_json_encode); lua_setfield(L, -2, "encode");
     lua_pushcfunction(L, l_json_decode); lua_setfield(L, -2, "decode");
