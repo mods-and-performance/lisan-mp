@@ -204,12 +204,12 @@ RegisterCommand('workcar',function(p,a)
     end
 end,false)
 
-local function towRequest(owner,id,reason,abandoned)
+local function towRequest(owner,id,reason,abandoned,fee)
     if not id or not reason then return false end
     local v = car(owner,id,nil)
     if not v then return false end
     for _,c in pairs(calls) do if c.car == id then return false end end
-    publish('tow',owner,v.position,reason..' #'..id,{owner=owner,car=id,impound=true,abandoned=abandoned})
+    publish('tow',owner,v.position,reason..' #'..id,{owner=owner,car=id,impound=true,abandoned=abandoned,fee=fee})
     return true
 end
 exports('RequestTow',towRequest)
@@ -290,7 +290,10 @@ local function advance(p,r)
         if c.impound then
             if GetResourceState('lisan-garages') == 'started' then
                 local found,result = pcall(function()
-                    return exports['lisan-garages']:Impound(0,c.car,nil,c.label)
+                    if exports['lisan-garages'].TowImpound then
+                        return exports['lisan-garages']:TowImpound(p,c.car,c.fee,c.label)
+                    end
+                    return exports['lisan-garages']:Impound(p,c.car,c.fee,c.label)
                 end)
                 ok = found and result
             end

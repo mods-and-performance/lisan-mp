@@ -1,9 +1,9 @@
 # Property (`lisan-property`)
 
-Homes, garages and businesses to buy, rent or mortgage, each with its own copy of the interior (a routing bucket),
-keys, a guest list, a doorbell, storage and a safe. Built-in resource at `server/builtin/lisan-property`; Phase 1 of
-`docs/ROADMAP.md` (server core). It needs no client script: teleports use the server's `/tp` path and messages go to
-chat and the phone.
+Homes, yachts (floating homes), garages, marinas, hangars, helipads and businesses to buy, rent or mortgage, each with
+its own copy of the interior (a routing bucket), keys, a guest list, a doorbell, storage and a safe. Built-in resource
+at `server/builtin/lisan-property`; Phase 1 & Phase 2 of `docs/ROADMAP.md` (server core). It needs no client script:
+teleports use the server's `/tp` path and messages go to chat and the phone.
 
 ```cfg
 set vimp_db "server.sqlite"
@@ -23,7 +23,7 @@ Edited without code; read at resource start (`property_file` convar names anothe
 |---|---|
 | `id` | Letters, digits, `-` and `_`. Stable: ownership rows use it |
 | `name`, `area` | Shown in chat and on the phone |
-| `kind` | `home`, `garage` or `business` |
+| `kind` | `home`, `yacht`, `garage`, `marina`, `hangar`, `helipad` or `business` |
 | `interior` | Name in the interiors/places catalogue (`docs/PLACES.md`, `docs/INTERIORS.md`). Resolved via `exports.places:Resolve` |
 | `place` | Optional explicit place id in `places.json` (defaults to matching `id`, `id` with `_`, then `interior`) |
 | `door` | `[x, y, z, heading]` outside the door, or `null` to inherit from `places.json` |
@@ -32,11 +32,15 @@ Edited without code; read at resource start (`property_file` convar names anothe
 | `rent` | Dollars per in-game week; 0 means not for rent |
 | `maxKeys` | Spare keys beside the owner |
 | `storageSlots` | The storage size the place advertises (see open questions) |
+| `tender`, `tenderModel`, `tenderSpawn` | Optional (yachts): dealership boat id (default `dinghy`), optional 64-bit hex model key override, and `[x, y, z, heading]` water spawn point (`null` until surveyed) |
 
 Bad entries are skipped with a line in the console. Seeded: ten homes from a trailer in the Keys ($45,000) to a
-penthouse ($2,500,000), two garages and eight businesses (`lisan-business` adds income, staff and the rest to those,
-[BUSINESS.md](BUSINESS.md)). For a business, the open house flag is its open sign. **Every door and spawn is TODO**: survey them in game. While a door is
-unknown, `/property enter` leaves you where you stand and only moves you into the property's world.
+penthouse ($2,500,000), two yachts (`vc-yacht-bay`, `keys-superyacht`), two garages, two marinas (`keys-marina`,
+`vc-marina`), two hangars (`gellhorn-hangar`, `vc-hangar`), two helipads (`keys-helipad`, `vc-helipad`), and eight
+businesses (`lisan-business` adds income, staff and the rest to those, [BUSINESS.md](BUSINESS.md); `lisan-garages` adds
+vehicle storage bays and class rules to garages, marinas, hangars and helipads, [GARAGES.md](GARAGES.md)). For a
+business, the open house flag is its open sign. **Every door and spawn is TODO**: survey them in game with `/place`.
+While a door is unknown, `/property enter` leaves you where you stand and only moves you into the property's world.
 
 ## Owning
 
@@ -93,6 +97,27 @@ The owner and key holders lock and unlock. Only the owner manages keys (up to `m
 and crew access. Ringing the doorbell tells the residents who are online (chat and phone); `/property letin` takes a
 visitor who rang in the last minute straight in, or admits them for a minute.
 
+## Yachts as floating homes
+
+Properties of kind `yacht` (`vc-yacht-bay`, `keys-superyacht` in `properties.json`) resolve their boarding `door`,
+interior `spawn`, and `exit_door` live from `places.json` via `exports.places:Resolve` (surveyed in game with
+`/place new <place_id> yacht`), and work identically to houses for ownership, weekly rent/mortgage billing, routing
+buckets, keys, guests, crew access, lock/unlock, doorbell, warrant entry, build mode (`lisan-build`), placed furniture
+(`lisan-furniture`), stash, and safe.
+
+Each yacht also has its own **tender boat** (`tender` in `properties.json`, resolved against `lisan-garages`'s
+dealership model key or optional `tenderModel`):
+- **Retrieve**: the owner or a key holder runs `/property tender [yacht]` (or `RetrieveTender(player, id?)`, or phone
+  `homes.tender`) from inside the yacht or within `property_tender_radius` m of its surveyed door/tender spawn. If called
+  from inside the yacht's interior bucket, the player exits to bucket `0` automatically and the tender spawns at
+  `tenderSpawn` (or beside the yacht's boarding door) as a temporary saved vehicle (`plate = TENDER`).
+- **Non-owned lifecycle**: registered via `lisan-garages:RegisterTemporaryVehicle(..., 'tender', ...)` so it never counts
+  toward owned vehicle slots, never appears in `ListPlayerVehicles`, and cannot be parked in a lot or garage. Only one
+  tender may be active per yacht at a time.
+- **Return & cleanup**: `/property tender return [yacht]` (or `ReturnTender`) docks/removes the tender. Selling,
+  ending rent, evicting, transferring the yacht, or the launching player disconnecting automatically removes the active
+  tender.
+
 ## Storage and safe
 
 Both only from inside. The stash is the inventory `stash:property:<id>:<generation>` (`GetStashId`): owner and key
@@ -118,6 +143,7 @@ whose payment fails is put back in the safe.
 | `/property ring <id>`, `/property letin <id> <player>` | Doorbell |
 | `/property store\|take <item> <n>` | Stash of the place you are in |
 | `/property safe`, `/property deposit\|withdraw clean\|dirty <n>` | Safe of the place you are in |
+| `/property tender [yacht]`, `/property tender return [yacht]` | Launch or return a yacht's tender boat (owner or key holder) |
 
 ## Exports (server)
 
@@ -136,14 +162,16 @@ whose payment fails is put back in the safe.
 | `GiveKey`, `RemoveKey`, `AddGuest`, `RemoveGuest`, `SetLocked`, `IsLocked`, `SetOpenHouse`, `SetCrewAccess`, `SetKeysBuild`, `IsKeysBuild` | `ok, err` (build setting: owner only) |
 | `CanBuild(player, id)`, `GetBuildZone(id)` | Build mode inside the property |
 | `Ring(player, id)`, `LetIn(player, id, target)` | Doorbell |
-| `PhoneCall(src, method, args, cb)` | The phone's `homes.*` calls |
+| `RetrieveTender(player, id?, cb?)`, `ReturnTender(player, id?)`, `GetTender(id)` | Yacht tender boat |
+| `PhoneCall(src, method, args, cb)` | The phone's `homes.*` calls (including `homes.tender`, `homes.tender.return`) |
 | `GetOwnerAccount(id)`, `IsReady()` | The owner's account key; whether owners are loaded |
 | `SetOpenToPublic(id, on)` | Open house without an owner check (lisan-business's open sign) |
 | `RunBilling(at?)`, `SetPropertyClock(t)`, `BuildAcquireRequestId`, `ParsePropertyList` | Tests and admins |
 
 Events (server, `AddEventHandler`): `propertyBought(player, id, mode)`, `propertyEntered(player, id, how)`,
 `propertyExited(player, id)`, `propertyReleased(id, ownerAccount, reason)`, `propertyTransferred(id, from, to)`,
-`propertyDoorbell(id, player)`, `propertyReady()` (owners loaded).
+`propertyDoorbell(id, player)`, `propertyTenderRetrieved(player, id, vehicleId)`,
+`propertyTenderReturned(player, id, vehicleId)`, `propertyReady()` (owners loaded).
 
 ## Convars
 
@@ -158,6 +186,7 @@ Events (server, `AddEventHandler`): `propertyBought(player, id, mode)`, `propert
 | `property_max_per_player` | 5 | Places per account |
 | `property_billing_seconds` | 60 | How often billing runs |
 | `property_door_radius` | 4.0 | Max distance (m) from a known door for `Enter`, `Ring`, and door confirm-buy |
+| `property_tender_radius` | 35.0 | Max distance (m) from a known yacht door/tender spawn to launch the tender from outside |
 | `property_file` | `properties.json` | Data file in the resource |
 | `property_build_radius` | 24 | Build-mode radius around spawn/door (metres, max 50) |
 
@@ -173,12 +202,14 @@ Events (server, `AddEventHandler`): `propertyBought(player, id, mode)`, `propert
 
 ## Tests
 
-`cargo test -p vimp-server property` (in `server/src/script.rs`): buying, a second buyer refused, not enough money,
-bank balance, stable request ids, buckets (allocated, stable, distinct, freed), keys and their limit, lock, guests,
-permission refusals, enter and exit restoring the previous bucket, sell back; weekly rent charged, a missed week, rent
-charged to an offline tenant, eviction of an offline tenant after three; police entry refused without a warrant and allowed with one; safe deposit and
-withdrawal rules and the database balance. `allocated_buckets_are_stable_distinct_and_teleport_goes_out` covers the
-new natives.
+`cargo test -p vimp-server property` (in `server/src/script.rs`) and `cargo test -p vimp-server sea_air` (in
+`server/src/sea_air_tests.rs`): buying, a second buyer refused, not enough money, bank balance, stable request ids,
+buckets (allocated, stable, distinct, freed), keys and their limit, lock, guests, permission refusals, enter and exit
+restoring the previous bucket, sell back; weekly rent charged, a missed week, rent charged to an offline tenant,
+eviction of an offline tenant after three; police entry refused without a warrant and allowed with one; safe deposit and
+withdrawal rules and the database balance; yachts as floating homes (`/place` resolution, keys, build mode, furniture,
+safe, rent billing, and tender boat launch/return/cleanup). `allocated_buckets_are_stable_distinct_and_teleport_goes_out`
+covers the new natives.
 
 ## Open questions
 

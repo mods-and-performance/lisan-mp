@@ -1,17 +1,23 @@
 {
-  "_comment": "Garages and vehicle places (docs/GARAGES.md). Points are [x, y, z, heading in degrees] or null while unknown (TODO: survey in game; while null the place works from anywhere). Garage ids are lisan-property ids of kind garage. Prices in dollars.",
+  "_comment": "Garages, marinas, hangars, helipads and vehicle places (docs/GARAGES.md). Points are [x, y, z, heading in degrees] or null while unknown (TODO: survey in game with /place; while null the place works from anywhere). Storage ids match lisan-property ids of kind garage, marina, hangar or helipad. Prices in dollars.",
   "defaults": { "bays": 2, "maxBays": 4, "upgradeBays": 1, "upgradePrice": 20000 },
   "garages": {
-    "gellhorn-lockup": { "bays": 2, "maxBays": 4, "upgradeBays": 1, "upgradePrice": 15000, "bayPoints": null, "exit": null },
-    "vc-garage-10": { "bays": 10, "maxBays": 16, "upgradeBays": 2, "upgradePrice": 45000, "bayPoints": null, "exit": null }
+    "gellhorn-lockup": { "kind": "garage", "bays": 2, "maxBays": 4, "upgradeBays": 1, "upgradePrice": 15000, "bayPoints": null, "exit": null },
+    "vc-garage-10": { "kind": "garage", "bays": 10, "maxBays": 16, "upgradeBays": 2, "upgradePrice": 45000, "bayPoints": null, "exit": null },
+    "keys-marina": { "kind": "marina", "place": "keys_marina", "bays": 2, "maxBays": 4, "upgradeBays": 1, "upgradePrice": 35000, "bayPoints": null, "spawn": null, "exit": null },
+    "vc-marina": { "kind": "marina", "place": "vc_marina", "bays": 4, "maxBays": 8, "upgradeBays": 2, "upgradePrice": 60000, "bayPoints": null, "spawn": null, "exit": null },
+    "gellhorn-hangar": { "kind": "hangar", "place": "gellhorn_hangar", "bays": 2, "maxBays": 4, "upgradeBays": 1, "upgradePrice": 75000, "bayPoints": null, "spawn": null, "exit": null },
+    "vc-hangar": { "kind": "hangar", "place": "vc_hangar", "bays": 4, "maxBays": 8, "upgradeBays": 2, "upgradePrice": 120000, "bayPoints": null, "spawn": null, "exit": null },
+    "keys-helipad": { "kind": "helipad", "place": "keys_helipad", "bays": 1, "maxBays": 2, "upgradeBays": 1, "upgradePrice": 65000, "bayPoints": null, "spawn": null, "exit": null },
+    "vc-helipad": { "kind": "helipad", "place": "vc_helipad", "bays": 2, "maxBays": 4, "upgradeBays": 1, "upgradePrice": 90000, "bayPoints": null, "spawn": null, "exit": null }
   },
   "lots": [
-    { "id": "gellhorn-lot", "name": "Port Gellhorn long-term parking", "area": "Port Gellhorn", "entry": null, "exit": null, "price": 250, "bays": 3 },
-    { "id": "vc-airport-lot", "name": "Airport parking", "area": "Vice City", "entry": null, "exit": null, "price": 600, "bays": 6 }
+    { "id": "gellhorn-lot", "kind": "lot", "name": "Port Gellhorn long-term parking", "area": "Port Gellhorn", "entry": null, "exit": null, "price": 250, "bays": 3 },
+    { "id": "vc-airport-lot", "kind": "lot", "name": "Airport parking", "area": "Vice City", "entry": null, "exit": null, "price": 600, "bays": 6 }
   ],
   "lotRefuseClasses": [ "boat", "helicopter", "plane" ],
   "impound": { "name": "Vice City impound lot", "entry": null, "exit": null },
-  "dealership": { "name": "Vice City Motors", "showroom": null, "testDrive": null, "delivery": null },
+  "dealership": { "name": "Vice City Motors", "showroom": null, "testDrive": null, "delivery": null, "seaDelivery": null, "airDelivery": null },
   "shops": [
     { "id": "vc-customs", "name": "Vice City customs", "entry": null },
     { "id": "gellhorn-customs", "name": "Gellhorn body shop", "entry": null }

@@ -40,6 +40,22 @@
     { "id": "keys-boats", "name": "Marina boat rentals", "kind": "business", "area": "Leonida Keys", "interior": "marina_office",
       "door": null, "spawn": null, "price": 520000, "rent": 9500, "maxKeys": 5, "storageSlots": 25 },
     { "id": "vb-club", "name": "Nightclub on the strip", "kind": "business", "area": "Vice Beach", "interior": "nightclub",
-      "door": null, "spawn": null, "price": 900000, "rent": 16000, "maxKeys": 8, "storageSlots": 40 }
+      "door": null, "spawn": null, "price": 900000, "rent": 16000, "maxKeys": 8, "storageSlots": 40 },
+    { "id": "keys-marina", "name": "Leonida Keys Marina Slip", "kind": "marina", "area": "Leonida Keys", "place": "keys_marina", "interior": "marina_slip",
+      "door": null, "spawn": null, "price": 180000, "rent": 3200, "maxKeys": 2, "storageSlots": 15 },
+    { "id": "vc-marina", "name": "Vice Beach Yacht Basin Slip", "kind": "marina", "area": "Vice Beach", "place": "vc_marina", "interior": "marina_basin",
+      "door": null, "spawn": null, "price": 420000, "rent": 6800, "maxKeys": 3, "storageSlots": 20 },
+    { "id": "gellhorn-hangar", "name": "Port Gellhorn Airfield Hangar", "kind": "hangar", "area": "Port Gellhorn", "place": "gellhorn_hangar", "interior": "hangar_small",
+      "door": null, "spawn": null, "price": 520000, "rent": 7500, "maxKeys": 3, "storageSlots": 20 },
+    { "id": "vc-hangar", "name": "Vice City Airport Hangar", "kind": "hangar", "area": "Vice City", "place": "vc_hangar", "interior": "hangar_large",
+      "door": null, "spawn": null, "price": 850000, "rent": 12000, "maxKeys": 4, "storageSlots": 30 },
+    { "id": "keys-helipad", "name": "Keys Coast Helipad", "kind": "helipad", "area": "Leonida Keys", "place": "keys_helipad", "interior": "helipad_coast",
+      "door": null, "spawn": null, "price": 310000, "rent": 4800, "maxKeys": 2, "storageSlots": 10 },
+    { "id": "vc-helipad", "name": "Downtown Rooftop Helipad", "kind": "helipad", "area": "Vice City", "place": "vc_helipad", "interior": "helipad_rooftop",
+      "door": null, "spawn": null, "price": 480000, "rent": 7000, "maxKeys": 2, "storageSlots": 10 },
+    { "id": "vc-yacht-bay", "name": "Vice Bay Cruiser Yacht", "kind": "yacht", "area": "Vice Bay", "place": "vc_yacht_bay", "interior": "yacht_cabin",
+      "door": null, "spawn": null, "price": 1800000, "rent": 22000, "maxKeys": 6, "storageSlots": 40, "tender": "dinghy", "tenderSpawn": null },
+    { "id": "keys-superyacht", "name": "Leonida Keys Superyacht", "kind": "yacht", "area": "Leonida Keys", "place": "keys_superyacht", "interior": "yacht_luxury",
+      "door": null, "spawn": null, "price": 3500000, "rent": 40000, "maxKeys": 8, "storageSlots": 60, "tender": "squalo", "tenderSpawn": null }
   ]
 }

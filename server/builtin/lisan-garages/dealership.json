@@ -41,7 +41,19 @@
     {"id": "faggio", "name": "Faggio", "class": "motorcycle", "price": 4000, "model": null, "verified": false},
     {"id": "squalo", "name": "Squalo", "class": "boat", "price": 110000, "model": null, "verified": false},
     {"id": "dinghy", "name": "Dinghy", "class": "boat", "price": 45000, "model": null, "verified": false},
+    {"id": "seashark", "name": "Seashark", "class": "boat", "price": 18000, "model": null, "verified": false},
+    {"id": "tropic", "name": "Tropic", "class": "boat", "price": 75000, "model": null, "verified": false},
+    {"id": "jetmax", "name": "Jetmax", "class": "boat", "price": 185000, "model": null, "verified": false},
+    {"id": "marquis", "name": "Marquis", "class": "boat", "price": 320000, "model": null, "verified": false},
+    {"id": "longfin", "name": "Longfin", "class": "boat", "price": 460000, "model": null, "verified": false},
     {"id": "maverick", "name": "Maverick", "class": "helicopter", "price": 900000, "model": null, "verified": false},
-    {"id": "dodo", "name": "Dodo", "class": "plane", "price": 750000, "model": null, "verified": false}
+    {"id": "seasparrow", "name": "Sea Sparrow", "class": "helicopter", "price": 680000, "model": null, "verified": false},
+    {"id": "frogger", "name": "Frogger", "class": "helicopter", "price": 1150000, "model": null, "verified": false},
+    {"id": "supervolito", "name": "SuperVolito", "class": "helicopter", "price": 1650000, "model": null, "verified": false},
+    {"id": "dodo", "name": "Dodo", "class": "plane", "price": 750000, "model": null, "verified": false},
+    {"id": "mammatus", "name": "Mammatus", "class": "plane", "price": 440000, "model": null, "verified": false},
+    {"id": "velum", "name": "Velum", "class": "plane", "price": 520000, "model": null, "verified": false},
+    {"id": "shamal", "name": "Shamal", "class": "plane", "price": 1350000, "model": null, "verified": false},
+    {"id": "luxor", "name": "Luxor", "class": "plane", "price": 1850000, "model": null, "verified": false}
   ]
 }

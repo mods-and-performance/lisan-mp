@@ -449,6 +449,6 @@ fn garage_data_files_parse() {
         print('bad|' .. #problems)
         print('upgrade|' .. GetCapacity('nowhere', 'x'))
     "#, "upgrade|");
-    w.expect(&["data|0|10|2|true|42|4|38", "bad|3", "upgrade|2"]);
+    w.expect(&["data|0|10|2|true|54|4|50", "bad|3", "upgrade|2"]);
     w.quiet();
 }

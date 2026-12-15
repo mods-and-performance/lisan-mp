@@ -1,9 +1,10 @@
 # Garages and vehicles (`lisan-garages`)
 
-Owned garages whose bays show your saved cars, a parking lot for cars that are not yours, the dealership with test
-drives, the customs shop, impound and insurance. Built-in resource at `server/builtin/lisan-garages`; Phase 2 of
-[ROADMAP.md](ROADMAP.md) (server core). The cars are the server's saved vehicles ([VEHICLES.md](VEHICLES.md)); garages
-are lisan-property places of kind `garage` ([PROPERTY.md](PROPERTY.md)).
+Owned garages, marinas, hangars and helipads for saved cars, boats, planes and helicopters, a parking lot for cars that
+are not yours, the dealership with test drives, the customs shop, impound, towing and insurance. Built-in resource at
+`server/builtin/lisan-garages`; Phase 2 of [ROADMAP.md](ROADMAP.md) (server core). The vehicles are the server's saved
+vehicles ([VEHICLES.md](VEHICLES.md)); owned/rented storage lots are `lisan-property` places of kind `garage`, `marina`,
+`hangar` or `helipad` ([PROPERTY.md](PROPERTY.md)).
 
 ```cfg
 set vimp_db "server.sqlite"
@@ -32,21 +33,38 @@ The vehicles system knows whether a car is stored, out or impounded. This resour
 
 Test drive cars and stolen cars taken out of a lot are saved cars too, but temporary: they are never listed as yours.
 
-## Owned garages
+## Owned and rented garages, marinas, hangars and helipads
 
-A garage has `bays` (`garages.json`, per lisan-property id; `defaults` for any other garage), upgrades add
-`upgradeBays` for `upgradePrice` up to `maxBays`. Upgrades belong to the owner; when the garage is sold, taken back or
-transferred they are gone and its cars move to storage (their owner keeps them).
+A storage lot (`garage`, `marina`, `hangar`, or `helipad` in `lisan-property` and `garages.json`) can be bought, rented
+or mortgaged through `lisan-property`. Each has `bays` (`garages.json`, per property id; `defaults` for any other), and
+upgrades add `upgradeBays` for `upgradePrice` up to `maxBays`. Upgrades belong to the owner; when the place is sold,
+tenancy ends, evicted, or transferred, upgrades are cleared and stored vehicles move to `storage` (their owner keeps
+them).
 
-- **Drive in**: drive your car to the garage door and `/garage store [garage]`: it is stored in the first free bay of
-  that garage (or of your nearest garage with one). Only the owner stores; a car that is not a saved car is refused
-  (use a lot), so is one on a test drive.
-- **Inside**: `/property enter <garage>` as its owner and your cars there are spawned in their bays (real saved cars,
-  in the garage's routing bucket, never copies). Leave (`/property exit`) at the wheel of one and it goes out into the
-  world at the garage's exit; the others go back to storage. On foot, `/garage out [car]` leaves with that car (or
-  none). Bays without surveyed points stand in a row 4 m apart beside the garage spawn, door or you.
-- **Delivery**: `/garage deliver <car> [garage]` (or the phone) brings a stored car, or one that is out with nobody in
-  it, to your nearest garage with a free bay for `garage_delivery_fee`.
+**Class rules (`CanStoreClass`)** keep sea, air and land storage separate (overridable per lot with `allowedClasses` in
+`garages.json`):
+
+| Lot kind | Accepts | Refuses |
+|---|---|---|
+| `garage` | Land vehicles (and unlisted models) | `boat`, `helicopter`, `plane` (`lotRefuseClasses`) |
+| `marina` | `boat` | All non-boats |
+| `hangar` | `plane`, `helicopter` | Boats and land vehicles |
+| `helipad` | `helicopter` | Boats, planes and land vehicles |
+
+Auto-assignment on buy, delivery, impound release and insurance claim picks the nearest owned/rented compatible lot with
+a free bay (preferring a dedicated `helipad` over a `hangar` for helicopters on equal distance), else `storage`.
+
+- **Drive/pilot in**: bring your saved vehicle to the lot's door/dock and `/garage store [lot]`: stored in the first
+  free bay of that compatible lot (or your nearest compatible lot with one). Only the owner stores; unowned cars are
+  refused (use a parking lot), as are test drive cars, yacht tenders and wrong vehicle classes (e.g. a boat in a hangar).
+- **Retrieve directly**: `/garage retrieve <car> [lot]` (or `/garage out <car> [lot]` outside, or phone
+  `garage.retrieve`) spawns a stored saved vehicle at the lot's spawn point (resolved live from `garages.json` `spawn` /
+  `exit` or `places.json` via `exports.places:Resolve` once surveyed with `/place`; falls back beside you while `null`).
+- **Inside (interiors)**: `/property enter <lot>` as its owner spawns stored vehicles in their bays (real saved
+  vehicles, in the lot's routing bucket, never copies). Leave (`/property exit`) at the wheel of one and it goes out into
+  the world at the exit; the others go back to storage. On foot inside, `/garage out [car]` leaves with that vehicle.
+- **Delivery**: `/garage deliver <car> [lot]` (or the phone) brings a stored vehicle, or one that is out with nobody in
+  it, to your nearest compatible lot with a free bay for `garage_delivery_fee`.
 
 ## Parking lot (cars that are not yours)
 
@@ -62,10 +80,12 @@ returns to the lot by itself. It never becomes one of your vehicles. Police can 
 
 `dealership.json`: id, name, class, price, model (the game's 64-bit key as a hex string, or null while not surveyed),
 optional `premium` and `deposit`. The four `verified` entries are models seen in the game's own vehicle pool (their
-names are unknown); every other name is a guess from the series, **unverified** for GTA VI and listed but not for sale
-until its key is surveyed. `/dealer list`, `/dealer buy <car>`: the bank pays, the car is saved to the buyer (owners
-always have its keys), gets a random plate and goes into the nearest garage with a free bay, else storage (or out at
-`dealership.delivery` once surveyed). At most `garage_max_vehicles` per account.
+names are unknown); every other name — including the seeded sea and air classes (`boat`, `helicopter`, `plane`) — is a
+guess from the series, **unverified** for GTA VI and listed but not for sale until its key is surveyed. `/dealer list
+[class]`, `/dealer buy <car>`: the bank pays, the vehicle is saved to the buyer (owners always have its keys), gets a
+random plate and goes into the nearest compatible garage/marina/hangar/helipad with a free bay, else `storage` (or out at
+`dealership.delivery`, `dealership.seaDelivery`, or `dealership.airDelivery` once surveyed). At most
+`garage_max_vehicles` per account.
 
 **Test drive**: `/dealer test <car>` takes `deposit` (or `garage_testdrive_deposit`), brings a temporary car round
 (`dealership.testDrive`, else beside you) for `garage_testdrive_seconds`. Time up or `/dealer end`: the car is deleted,
@@ -85,13 +105,21 @@ paint uses the existing paint path (preset and colour items, [VEHICLES.md](VEHIC
 surveyed (**unverified**). Colour names have no known item hashes yet either: the client log line `look: our car` shows a
 car's preset and colours.
 
-## Impound
+## Impound and towing
 
-On-duty police (lisan-mdt access): `/impound [plate] [fee] [reason]` (no plate: the nearest saved car within
-`garage_impound_radius` m; `near` also works) or the MDT's Vehicles tab. Fee 0 to `garage_impound_max_fee`, default
-`garage_impound_fee`. An owned car leaves the world and waits at the impound lot; the owner is told (chat and phone).
-`/garage release <car>` (or the phone) pays the fee: at the impound lot (once surveyed) the car is brought out, elsewhere
-it goes to the nearest garage or storage. Cars that are not saved cars cannot be impounded by the server.
+On-duty police (`lisan-mdt` access) or on-duty tow drivers (`lisan-jobs` job `tow`): `/impound [plate] [fee] [reason]`
+(no plate: the nearest saved vehicle within `garage_impound_radius` m; `near` also works), `/towimpound [plate|near]
+[fee] [reason]`, or the MDT's Vehicles tab. Fee 0 to `garage_impound_max_fee`, defaulting to `garage_impound_fee` for
+police and `garage_tow_impound_fee` for tow impound. An owned vehicle leaves the world and waits in `/garage`
+`impounded` state; the owner is told (chat and phone). `/garage release <car>` (or the phone) pays the fee: at the
+impound lot (once surveyed, for land vehicles) the vehicle is brought out, elsewhere it goes to the nearest compatible
+storage lot or `storage`. Vehicles that are not saved vehicles cannot be impounded by the server.
+
+**Towing hookup (`lisan-workjobs`)**: when `lisan-workjobs` dispatches a tow call for an abandoned vehicle (`scanParked`
+or `RequestTow`) or police `/toworder`, and the on-duty tow worker hooks the car (`work:use`), `lisan-workjobs` calls
+`exports['lisan-garages']:TowImpound(worker, vehicleId, fee, reason)` (falling back to `Impound`). The car enters the
+garages impound state with `garage_tow_impound_fee` (or the call's custom fee), emits `garageVehicleImpounded` and
+`garageVehicleTowed`, and persists in `garage_vehicles` until the owner pays to release it.
 
 A car that was out when the server stopped comes back impounded (VEHICLES.md); with no fee or wreck on file it is
 released for free when its owner joins.
@@ -118,39 +146,42 @@ come from lisan-property's `properties.json`.
 
 | Key | |
 |---|---|
-| `defaults`, `garages.<id>` | `bays`, `maxBays`, `upgradeBays`, `upgradePrice`, `bayPoints` (one point per bay), `exit` |
-| `lots[]` | `id`, `name`, `area`, `entry`, `exit`, `price` (per parking), `bays` (spots per player) |
-| `lotRefuseClasses` | Dealership classes a lot refuses (default boat, helicopter, plane) |
+| `defaults`, `garages.<id>` | `kind` (`garage`, `marina`, `hangar`, `helipad`), `place` (optional `places.json` id), `bays`, `maxBays`, `upgradeBays`, `upgradePrice`, `bayPoints`, `spawn`, `exit`, optional `allowedClasses` |
+| `lots[]` | `id`, `kind` (default `lot`), `place`, `name`, `area`, `entry`, `spawn`, `exit`, `price` (per parking), `bays` (spots per player), optional `allowedClasses` |
+| `lotRefuseClasses` | Dealership classes a car garage or default lot refuses (default `boat`, `helicopter`, `plane`) |
 | `impound` | `name`, `entry`, `exit` |
-| `dealership` | `name`, `showroom`, `testDrive`, `delivery` |
+| `dealership` | `name`, `showroom`, `testDrive`, `delivery`, `seaDelivery`, `airDelivery` |
 | `shops[]` | `id`, `name`, `entry` |
 | `shopCatalog` | `paint`, `plate`, `repair` prices; `paints` (`name`, `primary`, `secondary` hex, `price`); `mods` (`name`, `slot`, `item` hex, `price`) |
 
-Surveyed places get a server prompt (`prompts` resource) for the lots, showroom and shops.
+Every marina, hangar and helipad spawn point is `null` until surveyed with `/place new <place_id> marina|hangar|helipad`,
+`/place door`, `/place exitdoor` (or `/place inside`), and `/place save`; `ResolveLotCoords` reads `places.json` live
+via `exports.places:Resolve`. Surveyed places get a server prompt (`prompts` resource) for the lots, showroom and shops.
 
 ## Commands
 
 | Command | |
 |---|---|
-| `/garage list` | Your vehicles and garages |
-| `/garage store [garage]`, `/garage out [car]`, `/garage deliver <car> [garage]`, `/garage upgrade <garage>` | Garages |
+| `/garage list` | Your vehicles and garages/marinas/hangars/helipads |
+| `/garage store [lot]`, `/garage retrieve <car> [lot]`, `/garage out [car] [lot]`, `/garage deliver <car> [lot]`, `/garage upgrade <lot>` | Garages, marinas, hangars, helipads |
 | `/garage park [lot]`, `/garage lot`, `/garage unpark <n>` | Lots |
 | `/garage insure <car> [off]`, `/garage claim <car>`, `/garage release <car>`, `/garage scrap <car>` | Insurance, impound |
 | `/garage paint\|plate\|mod <...>`, `/garage repair` | Customs |
-| `/dealer [list]`, `/dealer buy\|test <car>`, `/dealer end` | Dealership |
-| `/impound [plate\|near] [fee] [reason]` | Police |
+| `/dealer [list [class]]`, `/dealer buy\|test <car>`, `/dealer end` | Dealership |
+| `/impound [plate\|near] [fee] [reason]`, `/towimpound [plate\|near] [fee] [reason]` | Police and tow |
 
 ## Exports (server)
 
 | Export | |
 |---|---|
-| `ListPlayerVehicles(player)`, `GetVehicleState(id)`, `ListLot(player)`, `GetDealership()`, `GetCapacity(garage, account)` | Views |
-| `StoreInGarage(player, garage?, cb)`, `ChooseDriveOut(player, id)`, `Deliver(player, id, garage?, cb)`, `UpgradeGarage(player, garage, cb)` | Garages |
+| `ListPlayerVehicles(player)`, `GetVehicleState(id)`, `ListLot(player)`, `GetDealership(class?)`, `GetVehicleModel(idOrName)`, `GetCapacity(lot, account)`, `GetStorageKind(lot)`, `CanStoreClass(lot, class)`, `ResolveLotCoords(lot)` | Views & storage rules |
+| `StoreInGarage(player, lot?, cb)`, `RetrieveVehicle(player, id, lot?, cb)`, `ChooseDriveOut(player, id)`, `Deliver(player, id, lot?, cb)`, `UpgradeGarage(player, lot, cb)` | Garages, marinas, hangars, helipads |
 | `BuyVehicle(player, car, cb)`, `StartTestDrive(player, car, cb)`, `EndTestDrive(player, reason)` | Dealership |
 | `ParkUnowned(player, lot?, cb)`, `Unpark(player, lotCar, cb)` | Lots |
 | `Customize(player, id?, what, args, cb)` | Customs |
-| `Impound(officer, plate-or-id?, fee?, reason?)`, `ReleaseImpound(player, id, cb)`, `PoliceCall(src, method, args, cb)` | Impound (MDT) |
+| `Impound(officer, plate-or-id?, fee?, reason?)`, `TowImpound(worker, plate-or-id?, fee?, reason?)`, `ReleaseImpound(player, id, cb)`, `PoliceCall(src, method, args, cb)` | Impound & tow (MDT / workjobs) |
 | `SetInsured(player, id, on, cb)`, `ClaimInsurance(player, id, cb)`, `DestroyVehicle(id)`, `Scrap(player, id)`, `RunInsuranceBilling(at?)` | Insurance |
+| `RegisterTemporaryVehicle(vid, account, kind, label)`, `UnregisterTemporaryVehicle(vid)` | Temporary vehicles (e.g. yacht tenders) |
 | `PhoneCall(src, method, args, cb)` | The phone's `garage.*` calls |
 | `ParseGarageData(text)`, `ParseDealership(text)`, `SetDealershipText(text)`, `ReloadState(cb)`, `SetGarageClock(t)`, `Reconcile(player)`, `Watch()` | Tests and admins |
 
@@ -158,8 +189,8 @@ Callbacks are `cb(ok, err, extra)`. Events (server, `AddEventHandler`): `garageV
 `garageVehicleOut(player, id, garage)`, `garageVehicleBought(player, id, car, price)`,
 `garageTestDriveStarted(player, id, car)`, `garageTestDriveEnded(player, id, reason, depositBack)`,
 `garageLotParked(player, lotCar, lot)`, `garageLotRetrieved(player, lotCar, id)`, `garageVehicleCustomized(player, id, what)`,
-`garageVehicleImpounded(id, owner, fee, officer)`, `garageVehicleReleased(id, owner)`,
-`garageVehicleDestroyed(id, owner, insured)`, `garageInsuranceClaimed(id, owner)`.
+`garageVehicleImpounded(id, owner, fee, officer)`, `garageVehicleTowed(id, owner, fee, worker)`,
+`garageVehicleReleased(id, owner)`, `garageVehicleDestroyed(id, owner, insured)`, `garageInsuranceClaimed(id, owner)`.
 
 ## Convars
 
@@ -170,7 +201,7 @@ Callbacks are `cb(ok, err, extra)`. Events (server, `AddEventHandler`): `garageV
 | `garage_store_radius` | 25 | Metres from a surveyed garage door to store |
 | `garage_place_radius` | 15 | Metres from a surveyed lot, showroom, shop or impound lot |
 | `garage_testdrive_seconds`, `garage_testdrive_deposit` | 120, 1000 | |
-| `garage_impound_fee`, `garage_impound_max_fee`, `garage_impound_radius` | 1500, 25000, 10 | |
+| `garage_impound_fee`, `garage_tow_impound_fee`, `garage_impound_max_fee`, `garage_impound_radius` | 1500, `garage_impound_fee`, 25000, 10 | |
 | `garage_insurance_bp`, `garage_insurance_min` | 100, 150 | Weekly premium: basis points of the value, at least |
 | `garage_insurance_deductible_bp`, `garage_insurance_deductible_min` | 1000, 500 | |
 | `garage_insurance_max_missed` | 2 | Missed weeks before the insurance lapses |
@@ -197,13 +228,17 @@ APPEARANCE and paint nodes. The client gained `DeleteVehicle(handle)` for script
 
 ## Tests
 
-`cargo test -p vimp-server garage` (`server/src/garages_tests.rs`, the real economy on an in-memory database with
-oxmysql, lisan-property, lisan-jobs and lisan-mdt): bays, capacity and upgrades, delivery and its fee, drive in (refused
-when full or not a saved car), cars shown in the bays and driven out, rows read back after a reload; purchase (money,
-unsurveyed and unknown models, plate, storage), test drives (deposit back, a second refused, a wreck keeps the deposit);
-the lot (paint and plate kept, boats refused, spots per player, repaired on retrieval, parked again, never listed as
-yours); impound (police only, fee bounds, release), insurance (premium, weekly billing, offline lapse), wreck and claim,
-the MDT lookup and the phone calls. `vehicles::tests` covers impound, delete and `GetPlayerVehicle`.
+`cargo test -p vimp-server garage` (`server/src/garages_tests.rs`) and `cargo test -p vimp-server sea_air`
+(`server/src/sea_air_tests.rs`, running on the real economy, in-memory SQLite, oxmysql, places, prompts, lisan-property,
+lisan-jobs, lisan-mdt, lisan-build, lisan-furniture and lisan-workjobs): bays, capacity and upgrades, delivery and its
+fee, drive in (refused when full or not a saved car), cars shown in the bays and driven out, rows read back after a
+reload; marinas, hangars and helipads (buy/rent, sea/air dealership entries, `/place` spawn point resolution, class
+checks refusing boats in hangars/helipads/garages and planes on helipads, direct `RetrieveVehicle` and `StoreInGarage`);
+purchase (money, unsurveyed and unknown models, plate, storage), test drives (deposit back, a second refused, a wreck
+keeps the deposit); the lot (paint and plate kept, boats refused, spots per player, repaired on retrieval, parked again,
+never listed as yours); impound (police and tow workers, `lisan-workjobs` abandoned tow hookup into `/garage` impound
+with fee, fee bounds, release), insurance (premium, weekly billing, offline lapse), wreck and claim, the MDT lookup and
+the phone calls. `vehicles::tests` covers impound, delete and `GetPlayerVehicle`.
 
 ## Open questions
 
