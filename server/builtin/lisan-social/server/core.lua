@@ -84,6 +84,7 @@ end
 --- Both online, in the same routing bucket, and within `metres` of each other (server positions).
 function S.near(a, b, metres)
     if not GetPlayerName(a) or not GetPlayerName(b) then return false end
+    if not DoesEntityExist(a) or not DoesEntityExist(b) then return false end
     if S.bucket(a) ~= S.bucket(b) then return false end
     return S.dist(S.pos(a), S.pos(b)) <= metres
 end
@@ -147,10 +148,10 @@ function S.query(sql, params, cb)
 end
 
 -- Request ids for money moves: unique per resource and run, stable for one logical write.
-local reqSeq = 0
+local reqSeq, boot = 0, math.random(1,2147483646)
 function S.req(tag)
     reqSeq = reqSeq + 1
-    return ('social:%s:%d:%d'):format(tag, S.now(), reqSeq)
+    return ('social:%s:%d:%d:%d'):format(tag, S.now(), boot, reqSeq)
 end
 
 -- ---- phone RPC --------------------------------------------------------------------------------------------------------

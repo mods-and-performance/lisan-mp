@@ -1478,6 +1478,17 @@ function ListPlayerVehicles(player)
 end
 exports('ListPlayerVehicles', ListPlayerVehicles)
 
+-- A private sale releases the old bay and policy. Test drives and lot cars cannot be sold.
+exports('SellStoredVehicle', function(player, vid, buyer)
+    local dest, m = playerAccount(buyer), metaOf(vid)
+    if not Ready or not dest or not m or m.kind ~= 'owned' or m.destroyed
+        or m.account ~= playerAccount(player) or ownedCount(dest) >= maxVehicles() then return false end
+    if not vimp:TransferVehicle(player,vid,buyer) then return false end
+    newMeta(vid,dest,'owned',m.label,m.value)
+    saveMeta(vid)
+    return true
+end)
+
 local function packGarages(player)
     local account = playerAccount(player)
     local out = {}

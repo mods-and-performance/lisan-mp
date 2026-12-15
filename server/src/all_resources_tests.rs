@@ -90,6 +90,7 @@ fn phase_tour() {
             std::thread::yield_now();
         }
     };
+    wait(&mut rt, "[lisan-social] ready");
     wait(&mut rt, "places, 0 held");
     wait(&mut rt, "businesses, 0 owned");
     let prop = rt.test_lua("lisan-property").unwrap();

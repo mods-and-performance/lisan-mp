@@ -547,7 +547,7 @@ if IS_SERVER then
 	end
 	function MumbleIsPlayerMuted(id) return muted[tonumber(id) or 0] == true end
 	-- Phone calls (docs/SOCIAL.md): players in the same call (a number, 0: none) hear each other at any distance
-	-- and across routing buckets, on top of whatever else carries their voice.
+	-- and across routing buckets. Outgoing voice goes only to call participants.
 	local calls = {}
 	function SetPlayerVoiceCall(id, call)
 		id = math.tointeger(tonumber(id) or 0) or 0

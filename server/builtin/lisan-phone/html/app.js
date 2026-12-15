@@ -39,7 +39,8 @@ function setView(name) {
 
 function bindFocusListForView(name) {
   focusIndex = -1;
-  if (name === 'messages') {
+  if (name === 'social') focusList = document.getElementById('social-list');
+  else if (name === 'messages') {
     const picker = document.getElementById('picker-panel');
     const thread = document.getElementById('thread-panel');
     if (!picker.classList.contains('hidden')) focusList = document.getElementById('online-msg');
@@ -319,6 +320,7 @@ function renderChatMessages(msgs) {
     const bubble = document.createElement('div');
     bubble.className = 'bubble';
     bubble.textContent = m.body;
+    renderAttachment(bubble, m.body);
     const time = document.createElement('time');
     time.className = 'msg-time';
     time.dateTime = m.at || '';
@@ -979,6 +981,7 @@ document.querySelectorAll('.app').forEach(btn => {
   btn.addEventListener('click', () => {
     const app = btn.dataset.app;
     setView(app);
+    if (app === 'social') loadSocial(btn.dataset.social);
     if (app === 'bank') loadBank();
     if (app === 'messages') loadThreads();
     if (app === 'contacts') loadContacts();
@@ -1017,13 +1020,14 @@ document.getElementById('transfer-form').addEventListener('submit', async e => {
 document.getElementById('send-form').addEventListener('submit', async e => {
   e.preventDefault();
   if (!currentPeer) return;
-  const body = document.getElementById('send-body').value.trim();
+  const body = withAttachment(document.getElementById('send-body').value.trim());
   if (!body) return;
   const res = await rpc('messages.send', { peer: currentPeer, body });
   if (!res.ok) {
     showToast(res.error || 'Send failed');
     return;
   }
+  selectedPhoto = null;
   const el = composeInput();
   if (el) {
     el.value = '';
@@ -1083,6 +1087,7 @@ window.addEventListener('message', e => {
   }
   if (d.action === 'notify' && d.note) {
     const n = d.note;
+    socialNotice(n);
     if (n.kind === 'message') {
       showToast(`Message from ${n.from}: ${n.preview || ''}`);
     }

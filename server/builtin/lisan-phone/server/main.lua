@@ -404,6 +404,11 @@ RegisterNetEvent('lisan-phone:rpc', function(reqId, method, args)
             return fail(reqId, 'Dispatch unavailable')
         end
         ok(reqId, exports['lisan-workjobs']:Services(src, args.action, args.id))
+    elseif ({calls=true,feed=true,gallery=true,market=true,events=true,races=true})[method:match('^(%w+)%.')] then
+        if GetResourceState('lisan-social') ~= 'started' then return fail(reqId, 'Social unavailable') end
+        exports['lisan-social']:PhoneCall(src, method, args, function(data, err)
+            TriggerClientEvent('lisan-phone:rpc:reply', src, reqId, err and {ok=false,error=err} or {ok=true,data=data or {}})
+        end)
     elseif method:sub(1, 7) == 'garage.' then
         -- The Garage app: lisan-garages answers (docs/GARAGES.md).
         if GetResourceState('lisan-garages') ~= 'started' then

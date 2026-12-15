@@ -792,8 +792,10 @@ impl Core {
                 continue;
             }
             // A phone call: the other end hears us wherever they are (another bucket included).
-            if call != 0 && r.voice_call == call {
-                to.push(r.addr);
+            if call != 0 {
+                if r.voice_call == call {
+                    to.push(r.addr);
+                }
                 continue;
             }
             if r.bucket != bucket {
@@ -867,7 +869,7 @@ impl Core {
     }
 
     /// Server scripts put a player in a phone call (0: out of it). Members of one call hear each other at any
-    /// distance and across routing buckets; everyone near still hears them as usual.
+    /// distance and across routing buckets. Only members receive call audio.
     pub fn set_voice_call(&mut self, id: u16, call: u32) {
         if let Some(p) = self.players.get_mut(&id) {
             p.voice_call = call;
@@ -917,7 +919,7 @@ impl Core {
                 music_window: (0, 0),
                 voice_muted: false,
                 voice_call: 0,
-            voice_ack_at: 0,
+                voice_ack_at: 0,
                 license: key.map(|k| ident::license(&k)),
                 combat: false,
                 hits: combat::Bucket::new(combat::HIT_BURST),

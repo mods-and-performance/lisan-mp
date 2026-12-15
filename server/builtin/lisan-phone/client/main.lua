@@ -28,6 +28,10 @@ RegisterNUICallback('rpc', function(data, cb)
         return
     end
     pending[id] = cb
+    if data.method == 'gallery.snap' then
+        data.args = data.args or {}
+        data.args.heading = Citizen.InvokeNative(0x91D0AAF83DCF226A, PlayerPedId(), Citizen.ResultAsFloat())
+    end
     TriggerServerEvent('lisan-phone:rpc', id, data.method, data.args or {})
 end)
 

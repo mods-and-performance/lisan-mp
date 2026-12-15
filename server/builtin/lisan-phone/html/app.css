@@ -589,3 +589,16 @@ button.danger {
   font-size: 0.72rem;
   cursor: pointer;
 }
+#social-list { overflow-wrap: anywhere; }
+#social-list input { width: 100%; box-sizing: border-box; }
+.snapshot {
+  margin-top: 8px;
+  padding: 12px;
+  text-align: center;
+  color: #e1fcff;
+  border-radius: 10px;
+  background-color: #133b48;
+  background-image: linear-gradient(#54818b55 1px,transparent 1px),linear-gradient(90deg,#54818b55 1px,transparent 1px);
+  background-size: 28px 28px;
+}
+.snapshot div { color: #72ffd5; font-size: 28px; margin: 16px auto; width: 32px; }

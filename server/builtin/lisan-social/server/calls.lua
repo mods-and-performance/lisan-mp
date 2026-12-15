@@ -1,6 +1,5 @@
 -- Calls: phone to phone over vimp's voice. A call that is answered is a private voice link (SetPlayerVoiceCall): the
--- two hear each other at any distance and across routing buckets, while people standing near either still hear
--- that side as usual. Ring, accept or decline, hang up; every call ends up in the history.
+-- two hear each other at any distance and across routing buckets, with outgoing audio confined to the call. Ring, accept or decline, hang up; every call ends up in the history.
 local S = Social
 
 local function ringSeconds() return S.int('social_call_ring_seconds', 30, 5, 300) end
@@ -32,8 +31,8 @@ S.loaders[#S.loaders + 1] = function(done)
 end
 
 local function log(c, status)
-    S.exec('UPDATE social_calls SET status = ?, answered_at = ?, ended_at = ? WHERE id = ?',
-        { status, c.answered, S.now(), c.row })
+    S.exec('UPDATE social_calls SET status = ?, answered_at = NULLIF(?, 0), ended_at = ? WHERE id = ?',
+        { status, c.answered or 0, S.now(), c.row })
 end
 
 local function voice(c, on)
@@ -93,7 +92,7 @@ function Dial(src, target)
     S.exec('INSERT INTO social_calls (id, caller, caller_name, callee, callee_name, started_at, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
         { row, aAcc, aName, bAcc, bName, c.at, 'ringing' })
     note(c, 'ringing')
-    TriggerClientEvent('lisan-social:ring', b, aName)
+    S.say(b, aName .. ' is calling. Open Calls, /answer or /decline.')
     return c.id
 end
 exports('Dial', Dial)
@@ -152,6 +151,12 @@ AddEventHandler('playerDropped', function()
     local src = tonumber(source)
     local c = Calls[ByPlayer[src] or 0]
     if c then finish(c, c.state == 'active' and 'dropped' or (c.a == src and 'cancelled' or 'missed')) end
+end)
+
+AddEventHandler('onResourceStop',function(name)
+    if name == S.RES then
+        for _,c in pairs(Calls) do finish(c,'dropped') end
+    end
 end)
 
 -- ---- phone ------------------------------------------------------------------------------------------------------------

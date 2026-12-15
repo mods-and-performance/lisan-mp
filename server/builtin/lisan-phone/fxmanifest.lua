@@ -23,4 +23,5 @@ files {
     'html/app.css',
     'html/app.js',
     'html/garage.js',
+    'html/social.js',
 }

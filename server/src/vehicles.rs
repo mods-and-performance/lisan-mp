@@ -88,7 +88,7 @@ pub(crate) fn save(db: &Connection, c: Car) -> rusqlite::Result<Outcome> {
     tx.execute(
         "INSERT INTO vehicles(id,owner,model,plate,fuel,health,colours,mods,x,y,z,heading,state,locked)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-         ON CONFLICT(id) DO UPDATE SET plate=excluded.plate, fuel=excluded.fuel,
+         ON CONFLICT(id) DO UPDATE SET owner=excluded.owner, plate=excluded.plate, fuel=excluded.fuel,
          health=excluded.health, colours=excluded.colours, mods=excluded.mods,
          x=excluded.x, y=excluded.y, z=excluded.z, heading=excluded.heading, state=excluded.state, locked=excluded.locked",
         params![

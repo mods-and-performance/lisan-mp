@@ -18,6 +18,12 @@
         <section id="view-home" class="view active">
           <h1>Phone</h1>
           <div class="app-grid">
+            <button type="button" class="app" data-app="social" data-social="calls"><span class="app-icon msg">?</span><span>Calls</span></button>
+            <button type="button" class="app" data-app="social" data-social="feed"><span class="app-icon garage">?</span><span>Bayline</span></button>
+            <button type="button" class="app" data-app="social" data-social="gallery"><span class="app-icon business">?</span><span>Camera</span></button>
+            <button type="button" class="app" data-app="social" data-social="market"><span class="app-icon bank">?</span><span>Market</span></button>
+            <button type="button" class="app" data-app="social" data-social="events"><span class="app-icon msg">?</span><span>Events</span></button>
+            <button type="button" class="app" data-app="social" data-social="races"><span class="app-icon garage">?</span><span>Races</span></button>
             <button type="button" class="app" data-app="bank">
               <span class="app-icon bank">$</span>
               <span>Bank</span>
@@ -48,7 +54,11 @@
             </button>
           </div>
         </section>
-        <section id="view-services" class="view">
+        <section id="view-social" class="view">
+          <header class="bar"><button type="button" class="back" data-back>?</button><h2 id="social-title"></h2></header>
+          <ul class="list focusable" id="social-list"></ul>
+        </section>
+        <section id="view-services"  class="view">
           <header class="bar">
             <button type="button" class="back" data-back>&lsaquo;</button>
             <h2>Services</h2>
@@ -186,5 +196,6 @@
   </div>
   <script src="app.js"></script>
   <script src="garage.js"></script>
+  <script src="social.js"></script>
 </body>
 </html>
