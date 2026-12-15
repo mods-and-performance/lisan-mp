@@ -40,7 +40,7 @@ fn full_pass_edits_only_copies_and_survives_rescan() {
     let list = || catalogue(&root, Some(places.clone())).unwrap();
     let tasks = list();
     for needle in [
-        "testDrive",
+        "seaDelivery",
         "delivery",
         "corner 4",
         "bay 16",

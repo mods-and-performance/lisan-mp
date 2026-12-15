@@ -24,6 +24,9 @@ pub mod places;
 mod prompts;
 pub mod menu;
 mod survey;
+pub mod autoplace;
+#[cfg(test)]
+mod autoplace_tests;
 #[cfg(test)]
 mod survey_tests;
 #[cfg(test)]

@@ -174,6 +174,9 @@ target_compile_options(shared_stars_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(probes_test probes_test.cpp)
 target_compile_options(probes_test PRIVATE /W4 /EHsc /utf-8)
 
+add_executable(autoplace_test autoplace_test.cpp)
+target_compile_options(autoplace_test PRIVATE /W4 /EHsc /utf-8)
+
 add_executable(prompts_test prompts_test.cpp)
 target_compile_options(prompts_test PRIVATE /W4 /EHsc /utf-8)
 # interiors_test: interior catalogue JSON parser, enter/exit state machine, door locks, and /interior parser (interiors.h), no game.
