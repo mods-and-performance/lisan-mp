@@ -1,0 +1,320 @@
+{
+  "schema_version": 1,
+  "game_build": 1794606036,
+  "heading_units": "radians",
+  "notes": "Catalogue of enterable GTA VI interiors for build 1794606036 (Xbox Series 1.0.2.1 under larp). Only entries with confidence 'verified', 'recorded_in_game', or 'partial_recorded' have coordinates observed in this repo; all 'unverified' entries have null coordinates and await live capture with '/interior probe' or archive extraction.",
+  "interiors": [
+    {
+      "id": "gas_station_store",
+      "name": "Gas Station Store",
+      "aliases": ["gas", "store", "gas_store"],
+      "kind": "store",
+      "confidence": "recorded_in_game",
+      "door": {
+        "pos": [-1185.20, 58.60, 0.91],
+        "heading": -1.64,
+        "door_hash": null,
+        "model_key": null
+      },
+      "interior_spawn": {
+        "pos": [-1177.50, 58.00, 1.10],
+        "heading": -1.57
+      },
+      "interior_id": null,
+      "interior_name": null,
+      "interior_hash": null,
+      "ipls": [],
+      "entity_sets": [],
+      "source": "lisan/vimp-rec-building.csv",
+      "notes": "Door threshold (-1185.2, 58.6, 0.91) and interior floor (-1177.5, 58.0, 1.10) taken from a 138 s in-game walk recording into the store by the gas station (see LISAN.md). Run '/interior probe' inside to record interior_id, GET_INTERIOR_LOCATION_AND_NAMEHASH, and physical door model_key."
+    },
+    {
+      "id": "heist_test_store",
+      "name": "Robbery Test Store",
+      "aliases": ["heist_store", "robbery_store"],
+      "kind": "store",
+      "confidence": "partial_recorded",
+      "door": {
+        "pos": null,
+        "heading": 0.0,
+        "door_hash": null,
+        "model_key": null
+      },
+      "interior_spawn": {
+        "pos": [-461.50, 1188.30, 3.10],
+        "heading": 0.0
+      },
+      "interior_id": null,
+      "interior_name": null,
+      "interior_hash": null,
+      "ipls": [],
+      "entity_sets": [],
+      "source": "testdata/heist/plans.txt",
+      "notes": "Interior hit coordinate (-461.5, 1188.3, 3.1) from testdata/heist/plans.txt. Exterior door threshold, heading, interior_hash, and entity_sets are unverified; run '/interior probe' on site to complete."
+    },
+    {
+      "id": "keys_trailer",
+      "name": "Keys Trailer",
+      "aliases": ["trailer", "keys"],
+      "kind": "home",
+      "confidence": "unverified",
+      "door": {
+        "pos": null,
+        "heading": 0.0,
+        "door_hash": null,
+        "model_key": null
+      },
+      "interior_spawn": {
+        "pos": null,
+        "heading": 0.0
+      },
+      "interior_id": null,
+      "interior_name": null,
+      "interior_hash": null,
+      "ipls": [],
+      "entity_sets": [],
+      "source": "community_x_post_unverified",
+      "notes": "UNVERIFIED placeholder (trailer in the Keys, referenced near default Keys spawn -2283.9,-5936.5,2.9). No ymap/ytyp or coordinates in repo yet; capture with '/interior probe' in game."
+    },
+    {
+      "id": "motel_room",
+      "name": "Motel Room",
+      "aliases": ["motel", "suite", "motel_suite"],
+      "kind": "home",
+      "confidence": "unverified",
+      "door": {
+        "pos": null,
+        "heading": 0.0,
+        "door_hash": null,
+        "model_key": null
+      },
+      "interior_spawn": {
+        "pos": null,
+        "heading": 0.0
+      },
+      "interior_id": null,
+      "interior_name": null,
+      "interior_hash": null,
+      "ipls": [],
+      "entity_sets": [],
+      "source": "community_x_post_unverified",
+      "notes": "UNVERIFIED placeholder (motel room / suite). No coordinates or interior hash in repo yet; capture with '/interior probe' in game."
+    },
+    {
+      "id": "bayside_apartment",
+      "name": "Bayside Apartment",
+      "aliases": ["bayside", "apartment", "apt"],
+      "kind": "home",
+      "confidence": "unverified",
+      "door": {
+        "pos": null,
+        "heading": 0.0,
+        "door_hash": null,
+        "model_key": null
+      },
+      "interior_spawn": {
+        "pos": null,
+        "heading": 0.0
+      },
+      "interior_id": null,
+      "interior_name": null,
+      "interior_hash": null,
+      "ipls": [],
+      "entity_sets": [],
+      "source": "community_x_post_unverified",
+      "notes": "UNVERIFIED placeholder (Bayside Apartment). No coordinates or interior hash in repo yet; capture with '/interior probe' in game."
+    },
+    {
+      "id": "key_lento_house",
+      "name": "Key Lento House",
+      "aliases": ["key_lento", "lento"],
+      "kind": "home",
+      "confidence": "unverified",
+      "door": {
+        "pos": null,
+        "heading": 0.0,
+        "door_hash": null,
+        "model_key": null
+      },
+      "interior_spawn": {
+        "pos": null,
+        "heading": 0.0
+      },
+      "interior_id": null,
+      "interior_name": null,
+      "interior_hash": null,
+      "ipls": [],
+      "entity_sets": [],
+      "source": "community_x_post_unverified",
+      "notes": "UNVERIFIED placeholder (Key Lento House). No coordinates or interior hash in repo yet; capture with '/interior probe' in game."
+    },
+    {
+      "id": "watson_bay_house",
+      "name": "Watson Bay House",
+      "aliases": ["watson", "watson_bay"],
+      "kind": "home",
+      "confidence": "unverified",
+      "door": {
+        "pos": null,
+        "heading": 0.0,
+        "door_hash": null,
+        "model_key": null
+      },
+      "interior_spawn": {
+        "pos": null,
+        "heading": 0.0
+      },
+      "interior_id": null,
+      "interior_name": null,
+      "interior_hash": null,
+      "ipls": [],
+      "entity_sets": [],
+      "source": "community_x_post_unverified",
+      "notes": "UNVERIFIED placeholder (Watson Bay House). No coordinates or interior hash in repo yet; capture with '/interior probe' in game."
+    },
+    {
+      "id": "belville_vacation_home",
+      "name": "Belville Vacation Home",
+      "aliases": ["belville", "vacation"],
+      "kind": "home",
+      "confidence": "unverified",
+      "door": {
+        "pos": null,
+        "heading": 0.0,
+        "door_hash": null,
+        "model_key": null
+      },
+      "interior_spawn": {
+        "pos": null,
+        "heading": 0.0
+      },
+      "interior_id": null,
+      "interior_name": null,
+      "interior_hash": null,
+      "ipls": [],
+      "entity_sets": [],
+      "source": "community_x_post_unverified",
+      "notes": "UNVERIFIED placeholder (Belville vacation home). No coordinates or interior hash in repo yet; capture with '/interior probe' in game."
+    },
+    {
+      "id": "beach_house",
+      "name": "Beach House",
+      "aliases": ["beach"],
+      "kind": "home",
+      "confidence": "unverified",
+      "door": {
+        "pos": null,
+        "heading": 0.0,
+        "door_hash": null,
+        "model_key": null
+      },
+      "interior_spawn": {
+        "pos": null,
+        "heading": 0.0
+      },
+      "interior_id": null,
+      "interior_name": null,
+      "interior_hash": null,
+      "ipls": [],
+      "entity_sets": [],
+      "source": "community_x_post_unverified",
+      "notes": "UNVERIFIED placeholder (Beach House). No coordinates or interior hash in repo yet; capture with '/interior probe' in game."
+    },
+    {
+      "id": "condo",
+      "name": "Condo",
+      "aliases": ["vice_condo"],
+      "kind": "home",
+      "confidence": "unverified",
+      "door": {
+        "pos": null,
+        "heading": 0.0,
+        "door_hash": null,
+        "model_key": null
+      },
+      "interior_spawn": {
+        "pos": null,
+        "heading": 0.0
+      },
+      "interior_id": null,
+      "interior_name": null,
+      "interior_hash": null,
+      "ipls": [],
+      "entity_sets": [],
+      "source": "community_x_post_unverified",
+      "notes": "UNVERIFIED placeholder (Condo). No coordinates or interior hash in repo yet; capture with '/interior probe' in game."
+    },
+    {
+      "id": "penthouse",
+      "name": "Penthouse",
+      "aliases": ["ph"],
+      "kind": "home",
+      "confidence": "unverified",
+      "door": {
+        "pos": null,
+        "heading": 0.0,
+        "door_hash": null,
+        "model_key": null
+      },
+      "interior_spawn": {
+        "pos": null,
+        "heading": 0.0
+      },
+      "interior_id": null,
+      "interior_name": null,
+      "interior_hash": null,
+      "ipls": [],
+      "entity_sets": [],
+      "source": "community_x_post_unverified",
+      "notes": "UNVERIFIED placeholder (Penthouse). No coordinates or interior hash in repo yet; capture with '/interior probe' in game."
+    },
+    {
+      "id": "domestic_timbers_garage",
+      "name": "Domestic Timbers Garage",
+      "aliases": ["domestic_timbers", "timbers", "timbers_garage"],
+      "kind": "garage",
+      "confidence": "unverified",
+      "door": {
+        "pos": null,
+        "heading": 0.0,
+        "door_hash": null,
+        "model_key": null
+      },
+      "interior_spawn": {
+        "pos": null,
+        "heading": 0.0
+      },
+      "interior_id": null,
+      "interior_name": null,
+      "interior_hash": null,
+      "ipls": [],
+      "entity_sets": [],
+      "source": "community_x_post_unverified",
+      "notes": "UNVERIFIED placeholder (Domestic Timbers Garage). No coordinates or interior hash in repo yet; capture with '/interior probe' in game."
+    },
+    {
+      "id": "seventh_avenue_garage",
+      "name": "7th Avenue Garage",
+      "aliases": ["7th_avenue", "7th_ave", "seventh_ave"],
+      "kind": "garage",
+      "confidence": "unverified",
+      "door": {
+        "pos": null,
+        "heading": 0.0,
+        "door_hash": null,
+        "model_key": null
+      },
+      "interior_spawn": {
+        "pos": null,
+        "heading": 0.0
+      },
+      "interior_id": null,
+      "interior_name": null,
+      "interior_hash": null,
+      "ipls": [],
+      "entity_sets": [],
+      "source": "community_x_post_unverified",
+      "notes": "UNVERIFIED placeholder (7th Avenue Garage). No coordinates or interior hash in repo yet; capture with '/interior probe' in game."
+    }
+  ]
+}
