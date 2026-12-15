@@ -29,6 +29,8 @@ pub enum Action {
     Remove(i64),
     Set(i64),
     Transfer(String, i64),
+    /// To another account and wallet in one transaction: (account, wallet, amount).
+    Move(String, Wallet, i64),
     Launder(i64, i64),
     Reward(i64),
 }
@@ -121,6 +123,11 @@ pub(crate) fn execute(db: &mut Connection, id: &str, op: Operation) -> rusqlite:
                 change(&tx, id, &op.wallet.key(&to), n, "transfer in")?;
                 players.push(to);
             }
+            Move(to, to_wallet, n) if n > 0 && to_wallet.key(&to) != key => {
+                change(&tx, id, &key, -n, "move out")?;
+                change(&tx, id, &to_wallet.key(&to), n, "move in")?;
+                players.push(to);
+            }
             Launder(n, bps)
                 if n > 0 && (1..=10000).contains(&bps) && op.wallet == Wallet::Dirty =>
             {
@@ -172,7 +179,62 @@ pub(crate) struct Call {
     cb: mlua::Function,
 }
 
+/// An account key a script may name: the same keys players have (install license, `name:<name>`) or a script's own
+/// (`business:<id>`). `bank:` and `dirty:` are wallet prefixes, so an account cannot start with them.
+pub(crate) fn valid_account(a: &str) -> bool {
+    !a.trim().is_empty()
+        && a.len() <= 128
+        && !a.chars().any(char::is_control)
+        && !a.starts_with("bank:")
+        && !a.starts_with("dirty:")
+}
+
 impl Call {
+    /// A money call keyed by account instead of an online player, so offline owners can be charged or paid.
+    /// `to` names the receiving account of `move` (and `to_wallet` its wallet, default the same).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn account(
+        resource: &str,
+        verb: &str,
+        account: String,
+        kind: &str,
+        n: i64,
+        arg: i64,
+        to: Option<String>,
+        to_wallet: Option<String>,
+        id: String,
+        cb: mlua::Function,
+    ) -> Self {
+        let request = (|| {
+            if !valid_account(&account) {
+                return Err("invalid account".to_string());
+            }
+            if verb != "get" && (id.trim().is_empty() || id.len() > 160) {
+                return Err("invalid request id".into());
+            }
+            let action = match verb {
+                "get" => Action::Get,
+                "add" => Action::Add(n),
+                "remove" => Action::Remove(n),
+                "move" => {
+                    let to = to.filter(|t| valid_account(t)).ok_or("invalid recipient account")?;
+                    let w = match to_wallet.as_deref() {
+                        None | Some("") => wallet(kind)?,
+                        Some(w) => wallet(w)?,
+                    };
+                    Action::Move(to, w, n)
+                }
+                "launder" => Action::Launder(n, arg),
+                _ => return Err("invalid operation".into()),
+            };
+            Ok(Request {
+                id: format!("lua:{}:{resource}:{id}", resource.len()),
+                op: Op::Economy(Operation { player: account, wallet: wallet(kind)?, action }),
+            })
+        })();
+        Self { request, cb }
+    }
+
     pub(crate) fn new(
         resource: &str,
         verb: &str,
@@ -589,5 +651,21 @@ mod tests {
         }
         assert!(run(&mut db, "5", "a", Bank, Transfer("b".into(), 6)).is_err());
         assert_eq!(run(&mut db, "", "b", Bank, Get), Ok(5));
+    }
+    #[test]
+    fn move_crosses_wallets_atomically_and_rejects_the_same_key() {
+        use Action::*;
+        use Wallet::*;
+        let mut db = Db::open(":memory:".into(), 4).unwrap();
+        assert_eq!(run(&mut db, "1", "business:x", Cash, Add(100)), Ok(100));
+        for _ in 0..2 {
+            assert_eq!(run(&mut db, "2", "business:x", Cash, Move("owner".into(), Bank, 60)), Ok(40));
+        }
+        assert_eq!(run(&mut db, "", "owner", Bank, Get), Ok(60));
+        assert!(run(&mut db, "3", "business:x", Cash, Move("owner".into(), Bank, 41)).is_err());
+        assert!(run(&mut db, "4", "owner", Bank, Move("owner".into(), Bank, 1)).is_err());
+        assert_eq!(run(&mut db, "", "business:x", Cash, Get), Ok(40));
+        assert!(valid_account("business:x") && valid_account("name:Ana"));
+        assert!(!valid_account("bank:x") && !valid_account("dirty:x") && !valid_account(" ") && !valid_account("a\nb"));
     }
 }

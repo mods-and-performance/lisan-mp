@@ -34,6 +34,10 @@
               <span class="app-icon homes">⌂</span>
               <span>Homes</span>
             </button>
+            <button type="button" class="app" data-app="business">
+              <span class="app-icon business">▣</span>
+              <span>Business</span>
+            </button>
           </div>
         </section>
         <section id="view-bank" class="view">
@@ -124,6 +128,23 @@
             </header>
             <div id="home-info" class="card"></div>
             <ul id="home-actions" class="list focusable" tabindex="0"></ul>
+          </div>
+        </section>
+        <section id="view-business" class="view">
+          <header class="bar">
+            <button type="button" class="back" data-back>‹</button>
+            <h2>Business</h2>
+            <button type="button" id="btn-biz-tab" class="secondary compact">Market</button>
+          </header>
+          <p id="biz-msg" class="hint"></p>
+          <ul id="biz-list" class="list focusable" tabindex="0"></ul>
+          <div id="biz-panel" class="thread-panel hidden">
+            <header class="bar small">
+              <button type="button" id="biz-back" class="back">‹</button>
+              <h2 id="biz-title">Business</h2>
+            </header>
+            <div id="biz-info" class="card"></div>
+            <ul id="biz-actions" class="list focusable" tabindex="0"></ul>
           </div>
         </section>
       </div>

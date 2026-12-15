@@ -54,3 +54,24 @@ A committed ID skips subsequent writes and returns the current source wallet bal
 `duplicate=true`. For laundering the source wallet is dirty money. Failures return
 `nil, error, false`. Retry a busy queue with the same ID. Chain dependent operations in
 callbacks. SQLite runs on the worker and callbacks run during a later server tick.
+
+### By account (offline players, businesses)
+
+The functions above resolve an online player. These take an **account key** instead, so a script can charge or pay
+someone who is away, or keep money of its own (lisan-business keeps a till under `business:<id>`):
+
+~~~lua
+local account = GetPlayerAccount(12)            -- the player's key (license, or name:<name>); nil if not online
+GetAccountMoney(account, 'bank', done)
+AddAccountMoney(account, 'bank', 500, 'rent-refund-17', done)
+RemoveAccountMoney(account, 'bank', 1500, 'rent-week-3', done)
+TransferAccountMoney(account, 'business:vb-club', 'cash', 70, 'tip-88', done)          -- same wallet both sides
+MoveAccountMoney('business:vb-club', 'cash', account, 'bank', 900, 'wage-12-404', done) -- any wallet to any wallet
+LaunderAccountMoney('business:vb-club', 1000, 8000, 'wash-9', done)                    -- its dirty -> its cash
+~~~
+
+Same rules as the player functions: positive whole amounts, a stable request id per write (committed ids return
+`duplicate=true` without writing again), one SQLite transaction per call, the callback gets the **source** wallet's
+balance. An account key is 1 to 128 bytes without control characters and may not start with `bank:` or `dirty:` (those
+are wallet prefixes), else the callback gets `invalid account`. A move writes two ledger rows under one request id
+(`move out`, `move in`); it cannot move to the very same wallet.

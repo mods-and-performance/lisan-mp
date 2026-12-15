@@ -54,6 +54,8 @@ Table `player_jobs` stores `account` (license without prefix, or `name:<name>`),
 | `GetPlayersWithJob(jobName, onDutyOnly?)` | List of server ids |
 | `ValidateSetJob(job, grade)` | Validation helper (tests) |
 | `BuildPaycheckRequestId(account, period)` | Paycheck idempotency helper (tests) |
+| `RegisterJob(name, label, grades?)` | Add a job at runtime (lisan-business: `business:<id>`, salary 0: the business pays). Memory only; the owner registers again when lisan-jobs restarts |
+| `UnregisterJob(name)` | Remove a runtime job |
 
 ## Events
 

@@ -44,6 +44,16 @@ Saved per account in `phone_contacts`. Adding a contact resolves an online playe
 
 Needs `lisan-property` started (otherwise the app says homes are not available). **Market** lists every place with its price or owner; **Mine** lists what you own, rent or hold a key to. Pick one for its details and actions: buy, rent or mortgage (press twice to confirm), lock or unlock, open house, crew access, give or take keys (picked from the online list), sell back or end a tenancy, ring a doorbell. Arrow keys and Enter work on both lists; Esc goes back. The phone forwards `homes.*` calls to `exports['lisan-property']:PhoneCall`, which checks everything on the server ([PROPERTY.md](PROPERTY.md)).
 
+### Business
+
+Needs `lisan-business` started. **Mine** lists the businesses you own or work at; **Market** lists all of them with
+their daily income. An owned one shows the till, the income held against its cap, laundering and stock, and offers as
+list rows: collect the till to the bank, open or close, each upgrade that can be bought, launder preset amounts of dirty
+money ($1,000, $5,000, $20,000, as far as the queue has room), order stock (a day's sales, half the shelf, or fill it),
+hire someone from the online list at the default wage, and per employee raise or lower the wage by $50 or let them go.
+Money moves ask "Press again". Arrows, Enter and Esc as in Homes. `business.*` calls go to
+`exports['lisan-business']:PhoneCall` ([BUSINESS.md](BUSINESS.md)).
+
 ## Security model
 
 - All money changes go through economy natives on the **server** only.

@@ -409,6 +409,16 @@ RegisterNetEvent('lisan-phone:rpc', function(reqId, method, args)
             local payload = err and { ok = false, error = tostring(err) } or { ok = true, data = data or {} }
             TriggerClientEvent('lisan-phone:rpc:reply', src, reqId, payload)
         end)
+    elseif method:sub(1, 9) == 'business.' then
+        -- The Business app: lisan-business answers (docs/BUSINESS.md).
+        if GetResourceState('lisan-business') ~= 'started' then
+            TriggerClientEvent('lisan-phone:rpc:reply', src, reqId, { ok = false, error = 'businesses are not available on this server' })
+            return
+        end
+        exports['lisan-business']:PhoneCall(src, method, args, function(data, err)
+            local payload = err and { ok = false, error = tostring(err) } or { ok = true, data = data or {} }
+            TriggerClientEvent('lisan-phone:rpc:reply', src, reqId, payload)
+        end)
     else
         fail(reqId, 'unknown method')
     end

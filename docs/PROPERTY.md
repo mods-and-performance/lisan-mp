@@ -33,7 +33,8 @@ Edited without code; read at resource start (`property_file` convar names anothe
 | `storageSlots` | The storage size the place advertises (see open questions) |
 
 Bad entries are skipped with a line in the console. Seeded: ten homes from a trailer in the Keys ($45,000) to a
-penthouse ($2,500,000), and two garages. **Every door and spawn is TODO**: survey them in game. While a door is
+penthouse ($2,500,000), two garages and eight businesses (`lisan-business` adds income, staff and the rest to those,
+[BUSINESS.md](BUSINESS.md)). For a business, the open house flag is its open sign. **Every door and spawn is TODO**: survey them in game. While a door is
 unknown, `/property enter` leaves you where you stand and only moves you into the property's world.
 
 ## Owning
@@ -49,19 +50,19 @@ ledger request id `prop:<mode>:<id>:<generation>:<account>` (`generation` counts
 a retry after an uncertain answer is a duplicate, never a second charge. Memory decides at once (a place in the middle of
 a payment refuses a second buyer) and the database follows.
 
-**Billing** runs every `property_billing_seconds`. For each rented or mortgaged place whose paid week has ended:
-- owner online: the oldest unpaid week is charged (request id per week, so retries are safe). Success moves the paid date
-  a week on; failure counts the weeks unpaid;
-- owner offline: the weeks unpaid are counted (economy natives take online players only, so nobody is charged while away).
-
-At `property_max_missed` weeks unpaid the place is taken back (evicted or repossessed), online or not.
+**Billing** runs every `property_billing_seconds`. For each rented or mortgaged place whose paid week has ended, the
+oldest unpaid week is charged to the owner's bank **by account** (`RemoveAccountMoney`, `docs/ECONOMY.md`), online or
+away, with a request id per week, so retries are safe. Success moves the paid date a week on; failure counts the weeks
+unpaid. At `property_max_missed` weeks unpaid that the bank could not cover, the place is taken back (evicted or
+repossessed). Owners who are online are told in chat.
 
 **Sell back** (owned or mortgaged): `property_sellback_bp` of the price, less what is still owed, to the bank. Refused
 if the mortgage owed is more than that. **End tenancy**: the rent stops; no refund for the week paid. **Transfer**: a
 fully owned place to another online player, with the safe empty; keys, guests and settings are cleared.
 
 When a place goes back to the market everyone inside is put out, keys, guests and settings are cleared, the safe's money
-is paid to the old owner (now if online, else when they next join: `property_claims`), and the stash stays with that
+is paid to the old owner by account (online or not; a payment that fails stays in `property_claims` and is paid when
+they next join), and the stash stays with that
 owner's generation (a new owner gets a fresh one).
 
 ## Instances
@@ -124,11 +125,13 @@ whose payment fails is put back in the safe.
 | `GiveKey`, `RemoveKey`, `AddGuest`, `RemoveGuest`, `SetLocked`, `IsLocked`, `SetOpenHouse`, `SetCrewAccess` | `ok, err` |
 | `Ring(player, id)`, `LetIn(player, id, target)` | Doorbell |
 | `PhoneCall(src, method, args, cb)` | The phone's `homes.*` calls |
+| `GetOwnerAccount(id)`, `IsReady()` | The owner's account key; whether owners are loaded |
+| `SetOpenToPublic(id, on)` | Open house without an owner check (lisan-business's open sign) |
 | `RunBilling(at?)`, `SetPropertyClock(t)`, `BuildAcquireRequestId`, `ParsePropertyList` | Tests and admins |
 
 Events (server, `AddEventHandler`): `propertyBought(player, id, mode)`, `propertyEntered(player, id, how)`,
 `propertyExited(player, id)`, `propertyReleased(id, ownerAccount, reason)`, `propertyTransferred(id, from, to)`,
-`propertyDoorbell(id, player)`.
+`propertyDoorbell(id, player)`, `propertyReady()` (owners loaded).
 
 ## Convars
 
@@ -158,16 +161,14 @@ Events (server, `AddEventHandler`): `propertyBought(player, id, mode)`, `propert
 
 `cargo test -p vimp-server property` (in `server/src/script.rs`): buying, a second buyer refused, not enough money,
 bank balance, stable request ids, buckets (allocated, stable, distinct, freed), keys and their limit, lock, guests,
-permission refusals, enter and exit restoring the previous bucket, sell back; weekly rent charged, a missed week, eviction
-of an offline tenant after three; police entry refused without a warrant and allowed with one; safe deposit and
+permission refusals, enter and exit restoring the previous bucket, sell back; weekly rent charged, a missed week, rent
+charged to an offline tenant, eviction of an offline tenant after three; police entry refused without a warrant and allowed with one; safe deposit and
 withdrawal rules and the database balance. `allocated_buckets_are_stable_distinct_and_teleport_goes_out` covers the
 new natives.
 
 ## Open questions
 
 - Coordinates: every door and spawn needs surveying in game, and spawns wait for the interiors catalogue.
-- Offline charging: economy natives need an online player, so rent is never charged while the owner is away (only counted).
-  An account-keyed money native would let billing charge offline owners.
 - `storageSlots` is advertised only: the inventory gives every stash 100 kg and has no per-stash size or slot count yet.
 - Co-ownership: one owner per place now ("max owners" read as spare keys). Roommates hold keys.
 - Old stashes stay in the database after a place changes hands; return them to the old owner, or clear them?

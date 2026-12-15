@@ -47,6 +47,9 @@ function bindFocusListForView(name) {
     else focusList = document.getElementById('threads');
   } else if (name === 'contacts') {
     focusList = document.getElementById('online-contacts');
+  } else if (name === 'business') {
+    const panel = document.getElementById('biz-panel');
+    focusList = document.getElementById(panel.classList.contains('hidden') ? 'biz-list' : 'biz-actions');
   } else if (name === 'homes') {
     const panel = document.getElementById('home-panel');
     focusList = document.getElementById(panel.classList.contains('hidden') ? 'homes-list' : 'home-actions');
@@ -723,6 +726,226 @@ document.getElementById('btn-homes-tab').addEventListener('click', () => {
   loadHomes();
 });
 
+// ---- Business (lisan-business) -------------------------------------------------------------------------------------
+// Controller-friendly like Homes: every action is a list row (arrows + Enter); amounts are preset steps, money moves
+// ask "Press again" first.
+let bizTab = 'mine';
+let bizCurrent = null;
+let bizConfirm = null;
+let bizStaff = null; // the employee whose actions are shown
+
+function bizMsg(text, cls = '') {
+  const e = document.getElementById('biz-msg');
+  e.className = `hint ${cls}`;
+  e.textContent = text || '';
+}
+
+function bizTag(b) {
+  if (b.status === 'available') return { text: `$${formatMoney(b.price)}`, cls: '' };
+  if (b.status === 'mine') return { text: `till $${formatMoney(b.till)}`, cls: 'mine' };
+  if (b.status === 'staff') return { text: 'you work here', cls: 'mine' };
+  return { text: b.open ? 'open' : 'closed', cls: '' };
+}
+
+async function loadBusinesses() {
+  document.getElementById('biz-panel').classList.add('hidden');
+  bizStaff = null;
+  document.getElementById('btn-biz-tab').textContent = bizTab === 'market' ? 'Mine' : 'Market';
+  const ul = document.getElementById('biz-list');
+  ul.innerHTML = '';
+  const res = await rpc(bizTab === 'market' ? 'business.list' : 'business.mine');
+  if (!res.ok) {
+    bizMsg(res.error || 'Could not load businesses', 'err');
+    bindFocusListForView('business');
+    return;
+  }
+  const list = res.data.businesses || [];
+  if (!list.length) ul.appendChild(el('li', 'static', bizTab === 'market' ? 'Nothing listed' : 'No businesses yet: see Market'));
+  list.forEach((b, i) => {
+    const li = el('li');
+    li.dataset.idx = String(i);
+    const row = el('div', 'home-row');
+    const left = el('div');
+    left.appendChild(el('strong', '', b.name));
+    left.appendChild(el('small', '', `${b.label} · ${b.area} · $${formatMoney(b.dailyIncome)}/day`));
+    const t = bizTag(b);
+    row.appendChild(left);
+    row.appendChild(el('span', `home-tag ${t.cls}`, t.text));
+    li.appendChild(row);
+    li.addEventListener('click', () => openBusiness(b));
+    ul.appendChild(li);
+  });
+  bindFocusListForView('business');
+}
+
+function bizActions(b) {
+  const acts = [];
+  const call = (label, method, args = {}, confirm) => acts.push({ label, method, args: { id: b.id, ...args }, confirm });
+  if (bizStaff) {
+    const s = bizStaff;
+    call(`Raise ${s.name}'s wage to $${formatMoney(s.wage + 50)}`, 'business.wage', { account: s.account, wage: s.wage + 50 });
+    if (s.wage >= 50) call(`Lower it to $${formatMoney(s.wage - 50)}`, 'business.wage', { account: s.account, wage: s.wage - 50 });
+    call(`Let ${s.name} go`, 'business.fire', { account: s.account }, true);
+    acts.push({ label: 'Back', back: true });
+    return acts;
+  }
+  if (b.status === 'available') {
+    call(`Buy for $${formatMoney(b.price)}`, 'business.buy', {}, true);
+    if (b.rent > 0) call(`Rent for $${formatMoney(b.rent)} a week`, 'business.rent', {}, true);
+    call(`Mortgage: $${formatMoney(b.mortgageDown)} down`, 'business.mortgage', {}, true);
+    return acts;
+  }
+  if (b.status !== 'mine') return acts;
+  if (b.till > 0) call(`Collect the till: $${formatMoney(b.till)} to the bank`, 'business.collect', { where: 'bank' });
+  call(b.open ? 'Close the doors' : 'Open for business', 'business.open', { on: !b.open });
+  for (const u of b.upgrades || []) {
+    if (u.available) call(`Upgrade: ${u.label} ($${formatMoney(u.cost)})`, 'business.upgrade', { name: u.name }, true);
+  }
+  if (b.launder) {
+    const room = Math.max(0, (b.launderMax || 0) - (b.washing || 0));
+    for (const n of [1000, 5000, 20000]) {
+      if (n <= room) call(`Launder $${formatMoney(n)} dirty (${b.launder.feeBp / 100}% fee)`, 'business.launder', { amount: n }, true);
+    }
+  }
+  if (b.stock) {
+    const room = b.stock.max - b.stock.level - (b.pendingUnits || 0);
+    const steps = [...new Set([b.stock.perDay, Math.floor(b.stock.max / 2), room])].filter(n => n > 0 && n <= room);
+    for (const n of steps) call(`Order ${n} stock ($${formatMoney(n * b.stock.unitCost)} from the till)`, 'business.restock', { units: n }, true);
+  }
+  if ((b.staff || []).length < b.maxStaff) acts.push({ label: `Hire someone ($${formatMoney(b.wage)} a shift)…`, pick: true });
+  for (const s of b.staff || []) {
+    acts.push({ label: `${s.name}: $${formatMoney(s.wage)} · ${s.onDuty ? 'on duty' : s.online ? 'off duty' : 'away'}`, staff: s });
+  }
+  return acts;
+}
+
+function renderBizInfo(b) {
+  const box = document.getElementById('biz-info');
+  box.innerHTML = '';
+  const line = text => box.appendChild(el('p', '', text));
+  line(`${b.label} · ${b.area} · ${b.open ? 'open' : 'closed'}`);
+  line(`Income $${formatMoney(b.dailyIncome)} a game day · price $${formatMoney(b.price)}`);
+  if (b.owner && b.status !== 'mine') line(`Owner: ${b.owner}`);
+  if (b.status === 'mine') {
+    line(`Till $${formatMoney(b.till)} · income held $${formatMoney(b.held)} of $${formatMoney(b.tillCap)}`);
+    if (b.mode === 'rent' || b.mode === 'mortgage') line(`${b.mode} · $${formatMoney(b.instalment)} a week${b.missed ? ` · ${b.missed} missed` : ''}`);
+  }
+  if (b.status === 'staff') line(`Your wage: $${formatMoney(b.myWage)} a shift · /duty to clock in`);
+  if (b.launder) line(`Launders $${formatMoney(b.launder.perDay)} a day · ${b.launder.feeBp / 100}% fee${b.washing ? ` · $${formatMoney(b.washing)} waiting` : ''}`);
+  if (b.stock) line(`Stock ${b.stock.level}/${b.stock.max}${b.pendingUnits ? ` (+${b.pendingUnits} on order)` : ''} · sells ${b.stock.perDay} a day`);
+}
+
+function renderBizActions(b, acts) {
+  const ul = document.getElementById('biz-actions');
+  ul.innerHTML = '';
+  if (!acts.length) ul.appendChild(el('li', 'static', 'Nothing to do here'));
+  acts.forEach((a, i) => {
+    const li = el('li', '', bizConfirm === i ? `Press again: ${a.label}` : a.label);
+    li.dataset.idx = String(i);
+    li.addEventListener('click', () => runBizAction(b, acts, i));
+    ul.appendChild(li);
+  });
+  bindFocusListForView('business');
+}
+
+function openBusiness(b) {
+  bizCurrent = b;
+  bizConfirm = null;
+  bizMsg('');
+  document.getElementById('biz-title').textContent = b.name;
+  document.getElementById('biz-panel').classList.remove('hidden');
+  renderBizInfo(b);
+  renderBizActions(b, bizActions(b));
+}
+
+async function pickEmployee(b) {
+  const ul = document.getElementById('biz-actions');
+  ul.innerHTML = '';
+  const { players, error } = await fetchOnlinePlayers();
+  if (error || !players.length) {
+    ul.appendChild(el('li', 'static', error || 'No one else online'));
+    return;
+  }
+  players.forEach((pl, i) => {
+    const li = el('li', '', `Hire ${pl.name} (#${pl.id}) at $${formatMoney(b.wage)}`);
+    li.dataset.idx = String(i);
+    li.addEventListener('click', async () => {
+      const res = await rpc('business.hire', { id: b.id, to: pl.id, wage: b.wage });
+      bizMsg(res.ok ? `${pl.name} hired` : res.error, res.ok ? 'ok' : 'err');
+      refreshBusiness(b.id);
+    });
+    ul.appendChild(li);
+  });
+  bindFocusListForView('business');
+}
+
+async function refreshBusiness(id) {
+  const res = await rpc(bizTab === 'market' ? 'business.list' : 'business.mine');
+  const b = res.ok && (res.data.businesses || []).find(x => x.id === id);
+  if (b) {
+    if (bizStaff) bizStaff = (b.staff || []).find(s => s.account === bizStaff.account) || null;
+    openBusiness(b);
+  } else {
+    bizTab = 'mine';
+    loadBusinesses();
+  }
+}
+
+async function runBizAction(b, acts, i) {
+  const a = acts[i];
+  if (a.pick) return pickEmployee(b);
+  if (a.staff) {
+    bizStaff = a.staff;
+    bizConfirm = null;
+    return renderBizActions(b, bizActions(b));
+  }
+  if (a.back) {
+    bizStaff = null;
+    bizConfirm = null;
+    return renderBizActions(b, bizActions(b));
+  }
+  if (a.confirm && bizConfirm !== i) {
+    bizConfirm = i;
+    renderBizActions(b, acts);
+    focusIndex = i;
+    refreshListFocus();
+    return;
+  }
+  bizConfirm = null;
+  bizMsg('Working…');
+  const res = await rpc(a.method, a.args);
+  if (!res.ok) {
+    bizMsg(res.error || 'Failed', 'err');
+    renderBizActions(b, acts);
+    return;
+  }
+  const d = res.data || {};
+  let text = 'Done';
+  if (d.amount !== undefined) text = `Collected $${formatMoney(d.amount)}`;
+  else if (d.washing !== undefined) text = `$${formatMoney(d.washing)} waiting to be laundered`;
+  else if (d.order) text = `Order #${d.order.id} placed: awaiting delivery`;
+  else if (d.cost !== undefined) text = `Upgrade bought for $${formatMoney(d.cost)}`;
+  bizMsg(text, 'ok');
+  if (a.method === 'business.fire') bizStaff = null;
+  if (a.method === 'business.buy' || a.method === 'business.rent' || a.method === 'business.mortgage') bizTab = 'mine';
+  refreshBusiness(b.id);
+}
+
+function closeBizPanel() {
+  document.getElementById('biz-panel').classList.add('hidden');
+  bizCurrent = null;
+  bizConfirm = null;
+  bizStaff = null;
+  bindFocusListForView('business');
+}
+
+document.getElementById('biz-back').addEventListener('click', () => closeBizPanel());
+document.getElementById('btn-biz-tab').addEventListener('click', () => {
+  bizTab = bizTab === 'market' ? 'mine' : 'market';
+  bizMsg('');
+  loadBusinesses();
+});
+
 document.querySelectorAll('.app').forEach(btn => {
   btn.addEventListener('click', () => {
     const app = btn.dataset.app;
@@ -731,6 +954,7 @@ document.querySelectorAll('.app').forEach(btn => {
     if (app === 'messages') loadThreads();
     if (app === 'contacts') loadContacts();
     if (app === 'homes') loadHomes();
+    if (app === 'business') loadBusinesses();
   });
 });
 
@@ -834,6 +1058,9 @@ window.addEventListener('message', e => {
     if (n.kind === 'doorbell') {
       showToast(`${n.from} rings at ${n.title}`);
     }
+    if (n.kind === 'business') {
+      showToast(`${n.title}: ${n.body || ''}`);
+    }
     if (n.kind === 'property') {
       showToast(`${n.title}: ${n.body || ''}`);
     }
@@ -854,6 +1081,16 @@ document.addEventListener('keydown', e => {
     }
     if (!document.getElementById('home-panel').classList.contains('hidden')) {
       closeHomePanel();
+      return;
+    }
+    if (!document.getElementById('biz-panel').classList.contains('hidden')) {
+      if (bizStaff) {
+        bizStaff = null;
+        bizConfirm = null;
+        renderBizActions(bizCurrent, bizActions(bizCurrent));
+        return;
+      }
+      closeBizPanel();
       return;
     }
     const picker = document.getElementById('picker-panel');

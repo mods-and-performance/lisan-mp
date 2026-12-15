@@ -66,6 +66,27 @@ function ValidateSetJob(jobName, grade)
 end
 exports('ValidateSetJob', ValidateSetJob)
 
+--- Add a job at runtime (another resource's, e.g. lisan-business's `business:<id>`), so /duty and GetPlayersWithJob
+--- work for it. grades: { [0] = { label, salary } , ... }; salary is what lisan-jobs pays itself (0: the owner pays).
+--- Kept in memory only: the registering resource registers again when lisan-jobs restarts.
+function RegisterJob(name, label, grades)
+    name = tostring(name or '')
+    if name == '' or Config.Jobs[name] and not Config.Jobs[name].dynamic then return false, 'job exists' end
+    if type(grades) ~= 'table' or not grades[0] then grades = { [0] = { label = 'Staff', salary = 0 } } end
+    Config.Jobs[name] = { label = tostring(label or name), grades = grades, dynamic = true }
+    return true
+end
+exports('RegisterJob', RegisterJob)
+
+--- Remove a job added with RegisterJob. Players who hold it keep the name until their job is set again.
+function UnregisterJob(name)
+    local j = Config.Jobs[tostring(name or '')]
+    if not j or not j.dynamic then return false end
+    Config.Jobs[tostring(name)] = nil
+    return true
+end
+exports('UnregisterJob', UnregisterJob)
+
 local function packJob(id, row)
     local job = row.job
     local grade = row.grade

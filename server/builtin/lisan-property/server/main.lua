@@ -38,6 +38,11 @@ local Rang = {}     -- id -> { [player] = ms }
 local Admit = {}    -- id -> { [player] = until ms }
 local Buckets = {}  -- id -> routing bucket
 local nonce = 0
+local Ready = false -- true once the owners are read back from the database
+
+--- Whether the owners are loaded (other resources wait for it before reconciling with GetOwnerAccount).
+function IsReady() return Ready end
+exports('IsReady', IsReady)
 
 local clockOverride
 local function now() return clockOverride or os.time() end
@@ -551,17 +556,16 @@ end
 exports('Exit', Exit)
 
 -- ---- ownership --------------------------------------------------------------------------------------------------------
+--- Money owed to an account: written down first, then paid by account (online or not). A claim whose payment fails
+--- stays in the table and is paid when the owner next joins.
 local function addClaim(account, wallet, amount, reason)
     if amount <= 0 then return end
-    local pid = onlineByAccount(account)
     MySQL.insert('INSERT INTO property_claims (account, wallet, amount, reason) VALUES (?, ?, ?, ?)',
         { account, wallet, amount, reason }, function(rowId, err)
             if err then return print('claim: ' .. err) end
-            if pid then
-                AddMoney(pid, wallet, amount, ('prop:claim:%s'):format(rowId), function(_, e)
-                    if not e then MySQL.update('DELETE FROM property_claims WHERE id = ?', { rowId }, logErr('write')) end
-                end)
-            end
+            AddAccountMoney(account, wallet, amount, ('prop:claim:%s'):format(rowId), function(_, e)
+                if not e then MySQL.update('DELETE FROM property_claims WHERE id = ?', { rowId }, logErr('write')) end
+            end)
         end)
 end
 
@@ -749,19 +753,25 @@ end
 exports('Transfer', Transfer)
 
 -- ---- billing ----------------------------------------------------------------------------------------------------------
+--- Charge the oldest unpaid week by account, so an owner who is away pays too; `pid` (online or nil) is told.
 local function chargePeriod(id, o, pid, at, week)
     local amount = o.mode == 'rent' and o.instalment or math.min(o.instalment, o.remaining)
     local period = math.floor((o.paidThrough - o.acquiredAt) / week)
     local req = ('prop:%s:%s:%d:%s:%d'):format(o.mode, id, settingsOf(id).generation, o.owner, period)
     local owner, paidThrough = o.owner, o.paidThrough
     Busy[id] = true
-    RemoveMoney(pid, 'bank', amount, req, function(_, e)
+    RemoveAccountMoney(o.owner, 'bank', amount, req, function(_, e)
         Busy[id] = nil
+        pid = onlineByAccount(owner)
         local cur = Owners[id]
         if not cur or cur.owner ~= owner or cur.paidThrough ~= paidThrough then return end
         if e then
             cur.missed = math.floor((at - cur.paidThrough) / week) + 1
             saveOwner(id)
+            if not pid then
+                if cur.missed >= maxMissed() then release(id, cur.mode == 'rent' and 'evicted' or 'repossessed') end
+                return
+            end
             if cur.missed >= maxMissed() then
                 say(pid, ('%s: %d payments missed, it was taken back.'):format(Props[id].name, cur.missed))
                 release(id, cur.mode == 'rent' and 'evicted' or 'repossessed')
@@ -777,33 +787,23 @@ local function chargePeriod(id, o, pid, at, week)
             cur.remaining = math.max(0, cur.remaining - amount)
             if cur.remaining == 0 then
                 cur.mode, cur.paidThrough, cur.instalment = 'owned', nil, 0
-                say(pid, ('%s is paid off. It is yours.'):format(Props[id].name))
+                if pid then say(pid, ('%s is paid off. It is yours.'):format(Props[id].name)) end
             end
         end
         saveOwner(id)
     end)
 end
 
---- One pass of rent and mortgage collection at time `at` (seconds; default now). An owner who is online is charged
---- for the oldest unpaid week; whoever has `property_max_missed` weeks unpaid (online or not) loses the property.
---- Exported so tests (and admins) can run it at a chosen time.
+--- One pass of rent and mortgage collection at time `at` (seconds; default now). Every owner, online or not, is
+--- charged by account for the oldest unpaid week; whoever has `property_max_missed` weeks unpaid that the bank cannot
+--- cover loses the property. Exported so tests (and admins) can run it at a chosen time.
 function RunBilling(at)
     at = tonumber(at) or now()
     local week = weekSeconds()
     for _, id in ipairs(Order) do
         local o = Owners[id]
         if o and (o.mode == 'rent' or o.mode == 'mortgage') and o.paidThrough and at >= o.paidThrough and not Busy[id] then
-            local pid = onlineByAccount(o.owner)
-            if pid then
-                chargePeriod(id, o, pid, at, week)
-            else
-                local missed = math.floor((at - o.paidThrough) / week) + 1
-                if missed ~= o.missed then
-                    o.missed = missed
-                    saveOwner(id)
-                end
-                if missed >= maxMissed() then release(id, o.mode == 'rent' and 'evicted' or 'repossessed') end
-            end
+            chargePeriod(id, o, onlineByAccount(o.owner), at, week)
         end
     end
 end
@@ -889,6 +889,24 @@ function SetLocked(player, id, locked)
     return true
 end
 exports('SetLocked', SetLocked)
+
+--- Open to the public (a business's open sign, lisan-business): anyone may walk in, as during an open house.
+--- For trusted resources: no owner check.
+function SetOpenToPublic(id, on)
+    id = tostring(id or '')
+    if not Owners[id] then return false, 'nobody owns it' end
+    settingsOf(id).openHouse = on and true or false
+    saveSettings(id)
+    return true
+end
+exports('SetOpenToPublic', SetOpenToPublic)
+
+--- The account key of the owner, or nil (for resources that bill or pay owners by account).
+function GetOwnerAccount(id)
+    local o = Owners[tostring(id or '')]
+    return o and o.owner or nil
+end
+exports('GetOwnerAccount', GetOwnerAccount)
 
 function IsLocked(id)
     return settingsOf(tostring(id or '')).locked
@@ -1211,7 +1229,9 @@ AddEventHandler('onResourceStart', function(name)
     loadDefinitions()
     ensureSchema()
     loadState(function()
+        Ready = true
         print(('%d places, %d held'):format(#Order, count(Owners)))
+        TriggerEvent('propertyReady')
     end)
 end)
 
