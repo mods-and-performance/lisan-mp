@@ -18,6 +18,9 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <fstream>
+#include <sstream>
+#include <iomanip>
 #include <algorithm>
 #include <atomic>
 #include <mutex>
@@ -929,6 +932,7 @@ void sendBlob(uint8_t kind, const std::vector<uint8_t>& body) {
 }
 #include "emotes.h"
 #include "objects.h"
+namespace harvest { void reset(); }
 namespace ui { void onChat(const std::vector<uint8_t>& body); }
 namespace heist { void onBlob(const std::vector<uint8_t>& body); }
 namespace prompts { void onBlob(const std::vector<uint8_t>& body); }
@@ -1209,7 +1213,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             crowd::newSession();
             crowd::askStreets();
             // A new session: the server sends the resources again once we say we run scripts.
-            placed::reset();
+            harvest::reset(); placed::reset();
             scripts::reset();
             g_blob.clear();
             g_blobKind = 0;
@@ -2503,8 +2507,7 @@ uintptr_t resolveEntity(const void* handle) {
 }
 // The 64-bit model key of any entity, read the way GET_ENTITY_MODEL does it in this build (checked in game on
 // 2026-12-10: 482 vehicles, 109 models, our ped's key found). 0 if the entity does not resolve.
-uint64_t modelKeyOf(Entity ent) {
-    uintptr_t e = resolveEntity(&ent);
+uint64_t poolModelKey(uintptr_t e) {
     uint64_t dyn = 0, mi = 0, key = 0;
     uint32_t idx = 0;
     if (!e || !readU64(e + 0x20, dyn) || !dyn || !readU32(dyn + 0x5C, idx)) return 0;
@@ -2512,6 +2515,8 @@ uint64_t modelKeyOf(Entity ent) {
     if (!mi || !readU64(mi + 0x60, key)) return 0;
     return key;
 }
+
+uint64_t modelKeyOf(Entity ent) { return poolModelKey(resolveEntity(&ent)); }
 
 // The model of a car we are in, to send: GET_ENTITY_MODEL, checked with IS_MODEL_A_VEHICLE; if that gives no
 // vehicle model, the key read from the entity itself.
@@ -4016,6 +4021,7 @@ namespace csync { bool g_revivePrompt = false; }
 #include "heist.h"
 #include "prompts.h"
 #include "interiors_game.h"
+#include "props.h"
 
 // No jacking a friend: getting into the driver's seat of a car another player drives (the game would pull them out,
 // "if he's on my team I don't want to rob him", 2026-12-11) turns into getting in beside them. Every player is a
@@ -4618,6 +4624,10 @@ namespace chauffeur { void heard(std::string line); }
 namespace gphone { bool command(const std::string& line, bool dev, Ped me, uint64_t now); }
 // A line we typed, to the server (KIND_CHAT); it comes back to us with everyone else's copy.
 void ui::sendChat(const std::string& line) {
+    if (line == "/props" || line.rfind("/props ", 0) == 0) {
+        if (g_cfg.dev) harvest::command(line.substr(6));
+        return;
+    }
     if (g_cfg.dev && (line == "/testprop" || line == "/testprop remove")) {
         sendBlob(24, {static_cast<uint8_t>(line == "/testprop")});
         return;
@@ -6476,7 +6486,7 @@ void goOffline(Ped me) {
     clothes::newSession();
     garage::reset();
     emotes::reset();
-    placed::reset();
+    harvest::reset(); placed::reset();
     g_online = false;
     csync::leaveCombat();
     prompts::reset();
@@ -6494,7 +6504,7 @@ void goOnline() {
         ui::notice("Multiplayer", "could not find " + g_cfg.server, kit::kDanger);
         return;
     }
-    placed::reset();
+    harvest::reset(); placed::reset();
     csync::leaveCombat();
     g_myId = -1;
     g_refused.clear();
@@ -6549,6 +6559,7 @@ void tickBody() {
     combatLab(me, now);
     crewLab(me, now);
     scripts::tick();
+    if (g_cfg.dev) harvest::tick(me, now);
     voiceFrame(me, now, gameInFront());
 
     // The server dropped us (a long stall: a ped being made waits up to 300 frames) or restarted: join again.
