@@ -5,8 +5,6 @@ const toastEl = document.getElementById('toast');
 let toastTimer;
 let currentPeer = null;
 let seq = 0;
-let focusList = null;
-let focusIndex = -1;
 let oskShift = false;
 let oskKeyIndex = -1;
 let threadTitleName = '';
@@ -35,46 +33,6 @@ function setView(name) {
   const el = document.getElementById(`view-${name}`);
   if (el) el.classList.add('active');
   bindFocusListForView(name);
-}
-
-function bindFocusListForView(name) {
-  focusIndex = -1;
-  if (name === 'social') focusList = document.getElementById('social-list');
-  else if (name === 'messages') {
-    const picker = document.getElementById('picker-panel');
-    const thread = document.getElementById('thread-panel');
-    if (!picker.classList.contains('hidden')) focusList = document.getElementById('online-msg');
-    else if (!thread.classList.contains('hidden')) focusList = null;
-    else focusList = document.getElementById('threads');
-  } else if (name === 'contacts') {
-    focusList = document.getElementById('online-contacts');
-  } else if (name === 'business') {
-    const panel = document.getElementById('biz-panel');
-    focusList = document.getElementById(panel.classList.contains('hidden') ? 'biz-list' : 'biz-actions');
-  } else if (name === 'services') {
-    focusList = document.getElementById('service-list');
-  } else if (name === 'homes') {
-    const panel = document.getElementById('home-panel');
-    focusList = document.getElementById(panel.classList.contains('hidden') ? 'homes-list' : 'home-actions');
-  } else if (name === 'garage' && typeof garageFocusList === 'function') {
-    focusList = garageFocusList();
-  } else {
-    focusList = null;
-  }
-  refreshListFocus();
-}
-
-function refreshListFocus() {
-  if (!focusList) return;
-  const items = focusList.querySelectorAll('li[data-idx]');
-  items.forEach((el, i) => el.classList.toggle('selected', i === focusIndex));
-  if (focusIndex >= 0 && items[focusIndex]) items[focusIndex].scrollIntoView({ block: 'nearest' });
-}
-
-function activateFocusItem() {
-  if (!focusList || focusIndex < 0) return;
-  const el = focusList.querySelector(`li[data-idx="${focusIndex}"]`);
-  if (el) el.click();
 }
 
 function isTextField(el) {
@@ -366,26 +324,28 @@ function renderOnlineRow(p, idx, actions) {
   return li;
 }
 
-async function loadBank() {
-  const res = await rpc('bank.balances');
+let bankXferTo = null;
+
+function renderBankBalances(wallets, err) {
   const box = document.getElementById('balances');
   box.innerHTML = '';
-  if (!res.ok) {
-    box.textContent = res.error || 'Could not load balances';
+  if (err) {
+    box.textContent = err;
     return;
   }
-  const w = res.data.wallets || {};
+  const w = wallets || {};
   for (const key of ['cash', 'bank', 'dirty']) {
     const div = document.createElement('div');
     div.className = 'balance';
     div.innerHTML = `<span>${key}</span><strong>$${formatMoney(w[key])}</strong>`;
     box.appendChild(div);
   }
-  const hist = await rpc('bank.history');
+}
+
+function renderBankLedger(entries) {
   const list = document.getElementById('ledger');
   list.innerHTML = '';
-  if (!hist.ok) return;
-  for (const row of hist.data.entries || []) {
+  for (const row of entries || []) {
     const li = document.createElement('li');
     li.className = 'static';
     const sign = row.amount >= 0 ? '+' : '';
@@ -394,6 +354,93 @@ async function loadBank() {
       <small style="color:var(--muted);display:block;margin-top:4px">${row.reason || ''}</small></div>`;
     list.appendChild(li);
   }
+}
+
+async function loadBank() {
+  bankXferTo = null;
+  document.getElementById('bank-msg').textContent = '';
+  const res = await rpc('bank.balances');
+  renderBankBalances(res.ok ? res.data.wallets : null, res.ok ? '' : res.error || 'Could not load balances');
+  const hist = await rpc('bank.history');
+  renderBankLedger(hist.ok ? hist.data.entries : []);
+  renderBankMenu();
+}
+
+function renderBankMenu() {
+  const ul = document.getElementById('bank-list');
+  ul.innerHTML = '';
+  let i = 0;
+  const row = (label, run) => {
+    const li = el('li', '', label);
+    li.dataset.idx = String(i++);
+    li.addEventListener('click', run);
+    ul.appendChild(li);
+  };
+  row('Refresh balances', () => loadBank());
+  row('Transfer to someone online…', () => bankPickPayee());
+  row('Recent activity (below)', () => {
+    document.getElementById('ledger').scrollIntoView({ block: 'nearest' });
+    showToast('Scroll for ledger entries');
+  });
+  bindFocusListForView('bank');
+}
+
+async function bankPickPayee() {
+  const ul = document.getElementById('bank-list');
+  ul.innerHTML = '';
+  let i = 0;
+  const row = (label, run) => {
+    const li = el('li', '', label);
+    li.dataset.idx = String(i++);
+    li.addEventListener('click', run);
+    ul.appendChild(li);
+  };
+  row('« Back', () => renderBankMenu());
+  const { players, error } = await fetchOnlinePlayers();
+  if (error) {
+    row(error, () => renderBankMenu());
+    bindFocusListForView('bank');
+    return;
+  }
+  if (!players.length) row('No one else online', () => renderBankMenu());
+  for (const p of players) {
+    row(`Send to ${p.name} (#${p.id})`, () => bankPickAmount(p));
+  }
+  bindFocusListForView('bank');
+}
+
+function bankPickAmount(p) {
+  bankXferTo = p;
+  const ul = document.getElementById('bank-list');
+  ul.innerHTML = '';
+  let i = 0;
+  const row = (label, run) => {
+    const li = el('li', '', label);
+    li.dataset.idx = String(i++);
+    li.addEventListener('click', run);
+    ul.appendChild(li);
+  };
+  row('« Back', () => bankPickPayee());
+  for (const amount of [100, 500, 1000, 5000, 25000]) {
+    row(`Send $${formatMoney(amount)}`, () => bankSend(amount));
+  }
+  bindFocusListForView('bank');
+}
+
+async function bankSend(amount) {
+  const msg = document.getElementById('bank-msg');
+  msg.className = 'hint';
+  msg.textContent = 'Sending…';
+  const res = await rpc('bank.transfer', { to: String(bankXferTo.id), amount });
+  if (!res.ok) {
+    msg.textContent = res.error || 'Transfer failed';
+    msg.classList.add('err');
+    return;
+  }
+  msg.textContent = `Sent $${formatMoney(amount)}. Bank balance $${formatMoney(res.data.balance)}`;
+  msg.classList.add('ok');
+  bankXferTo = null;
+  loadBank();
 }
 
 async function loadThreads() {
@@ -478,71 +525,88 @@ async function openThread(peer, name) {
   focusCompose();
 }
 
-async function loadOnlineContacts() {
-  const ul = document.getElementById('online-contacts');
-  ul.innerHTML = '';
-  const { players, error } = await fetchOnlinePlayers();
-  if (error) {
-    ul.innerHTML = `<li class="static">${error}</li>`;
-    return;
-  }
-  if (!players.length) {
-    ul.innerHTML = '<li class="static">No one else online</li>';
-    return;
-  }
-  players.forEach((p, i) => {
-    const li = renderOnlineRow(
-      p,
-      i,
-      `<button type="button" class="primary compact action" data-act="msg">Message</button>
-       <button type="button" class="secondary compact action" data-act="add">Add</button>`,
-    );
-    li.querySelector('[data-act="msg"]').addEventListener('click', e => {
-      e.stopPropagation();
-      setView('messages');
-      openThread(p.peer, p.name);
-    });
-    li.querySelector('[data-act="add"]').addEventListener('click', e => {
-      e.stopPropagation();
-      const form = document.getElementById('contact-form');
-      form.elements.label.value = p.name;
-      form.elements.to.value = String(p.id);
-      form.elements.peer.value = p.peer;
-      form.elements.label.focus();
-      showToast(`Saving contact for ${p.name} — edit label and tap Save`);
-    });
-    ul.appendChild(li);
-  });
-}
+let contactDraft = { label: '', to: '', peer: '' };
 
 async function loadContacts() {
-  await loadOnlineContacts();
-  const res = await rpc('contacts.list');
-  const ul = document.getElementById('contacts');
+  document.getElementById('contact-msg').textContent = '';
+  const ul = document.getElementById('contacts-list');
   ul.innerHTML = '';
-  if (!res.ok) {
-    ul.innerHTML = `<li class="static">${res.error}</li>`;
-    return;
-  }
-  const list = res.data.contacts || [];
-  if (!list.length) {
-    ul.innerHTML = '<li class="static">No saved contacts</li>';
-    return;
-  }
-  list.forEach((c, i) => {
-    const li = document.createElement('li');
-    li.className = 'static';
-    li.dataset.idx = String(i);
-    li.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-      <div><strong>${c.label}</strong><br/><small style="color:var(--muted)">${c.name || c.peer}</small></div>
-      <button type="button" class="danger action" data-peer="${c.peer}">Remove</button></div>`;
-    li.querySelector('button').addEventListener('click', async e => {
-      e.stopPropagation();
+  let idx = 0;
+  const row = (label, run) => {
+    const li = el('li', '', label);
+    li.dataset.idx = String(idx++);
+    li.addEventListener('click', run);
+    ul.appendChild(li);
+    return li;
+  };
+  const fieldRow = (label, key) => {
+    const input = el('input');
+    input.placeholder = label;
+    input.value = contactDraft[key] || '';
+    input.setAttribute('aria-label', label);
+    input.addEventListener('input', () => { contactDraft[key] = input.value; });
+    const li = row('', () => input.focus());
+    li.append(input);
+    input.addEventListener('keydown', e => {
+      if (['Enter', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
+        e.stopPropagation();
+        e.preventDefault();
+        input.blur();
+        const pos = Number(li.dataset.idx) + (e.key === 'ArrowUp' ? -1 : 1);
+        focusIndex = pos;
+        refreshListFocus();
+      }
+    });
+  };
+  fieldRow('Label (e.g. Work)', 'label');
+  fieldRow('Player ID or name', 'to');
+  row('Save contact', async () => {
+    const msg = document.getElementById('contact-msg');
+    msg.className = 'hint';
+    const args = { label: contactDraft.label, to: contactDraft.to };
+    if (contactDraft.peer) args.peer = contactDraft.peer;
+    const res = await rpc('contacts.add', args);
+    if (!res.ok) {
+      msg.textContent = res.error || 'Could not save';
+      msg.classList.add('err');
+      return;
+    }
+    msg.textContent = 'Saved';
+    msg.classList.add('ok');
+    contactDraft = { label: '', to: '', peer: '' };
+    loadContacts();
+  });
+  row('Refresh list', () => loadContacts());
+  const { players, error } = await fetchOnlinePlayers();
+  if (!error && players.length) {
+    row('— Online —', () => {});
+    for (const p of players) {
+      row(`Message ${p.name} (#${p.id})`, () => {
+        setView('messages');
+        openThread(p.peer, p.name);
+      });
+      row(`Add ${p.name} to contacts`, () => {
+        contactDraft = { label: p.name, to: String(p.id), peer: p.peer };
+        loadContacts();
+        showToast(`Label prefilled for ${p.name} — tap Save contact`);
+      });
+    }
+  } else if (error) row(error, () => {});
+  const res = await rpc('contacts.list');
+  const list = res.ok ? res.data.contacts || [] : [];
+  if (list.length) row('— Saved —', () => {});
+  else row('No saved contacts yet', () => {});
+  for (const c of list) {
+    row(`${c.label} · ${c.name || c.peer}`, () => {
+      setView('messages');
+      openThread(c.peer, c.label);
+    });
+    row(`Remove ${c.label}`, async () => {
       await rpc('contacts.remove', { peer: c.peer });
       loadContacts();
     });
-    ul.appendChild(li);
-  });
+  }
+  bindFocusListForView('contacts');
 }
 
 
@@ -724,8 +788,8 @@ async function runHomeAction(p, acts, i) {
   if (a.confirm && homeConfirm !== i) {
     homeConfirm = i;
     renderHomeActions(p, acts);
-    focusIndex = i;
-    refreshListFocus();
+    const hi = document.querySelector(`#home-actions li[data-idx="${i}"]`);
+    if (hi) focusListRow(hi);
     return;
   }
   homeConfirm = null;
@@ -941,8 +1005,8 @@ async function runBizAction(b, acts, i) {
   if (a.confirm && bizConfirm !== i) {
     bizConfirm = i;
     renderBizActions(b, acts);
-    focusIndex = i;
-    refreshListFocus();
+    const bi = document.querySelector(`#biz-actions li[data-idx="${i}"]`);
+    if (bi) focusListRow(bi);
     return;
   }
   bizConfirm = null;
@@ -1028,23 +1092,6 @@ document.getElementById('picker-back').addEventListener('click', () => {
   bindFocusListForView('messages');
 });
 
-document.getElementById('transfer-form').addEventListener('submit', async e => {
-  e.preventDefault();
-  const fd = new FormData(e.target);
-  const msg = document.getElementById('transfer-msg');
-  msg.className = 'hint';
-  const res = await rpc('bank.transfer', { to: fd.get('to'), amount: fd.get('amount') });
-  if (!res.ok) {
-    msg.textContent = res.error || 'Transfer failed';
-    msg.classList.add('err');
-    return;
-  }
-  msg.textContent = `Sent. Balance: $${formatMoney(res.data.balance)}`;
-  msg.classList.add('ok');
-  e.target.reset();
-  loadBank();
-});
-
 document.getElementById('send-form').addEventListener('submit', async e => {
   e.preventDefault();
   if (!currentPeer) return;
@@ -1075,27 +1122,6 @@ if (sendBodyEl) {
   });
 }
 
-document.getElementById('contact-form').addEventListener('submit', async e => {
-  e.preventDefault();
-  const fd = new FormData(e.target);
-  const msg = document.getElementById('contact-msg');
-  msg.className = 'hint';
-  const args = { label: fd.get('label'), to: fd.get('to') };
-  const peer = (fd.get('peer') || '').toString().trim();
-  if (peer) args.peer = peer;
-  const res = await rpc('contacts.add', args);
-  if (!res.ok) {
-    msg.textContent = res.error || 'Could not save';
-    msg.classList.add('err');
-    return;
-  }
-  msg.textContent = 'Saved';
-  msg.classList.add('ok');
-  e.target.reset();
-  e.target.elements.peer.value = '';
-  loadContacts();
-});
-
 function updateClock() {
   const d = new Date();
   const h = d.getHours().toString().padStart(2, '0');
@@ -1121,6 +1147,7 @@ window.addEventListener('message', e => {
     if (d.app === 'bank') loadBank();
     if (d.app === 'messages') loadThreads();
     if (d.app === 'contacts') loadContacts();
+    if (d.app === 'business') loadBusinesses();
     if (d.app === 'homes') {
       const opts = d.opts || {};
       homesTab = 'market';
@@ -1155,6 +1182,13 @@ document.addEventListener('keydown', e => {
     if (document.getElementById('view-social').classList.contains('active')) {
       setView('home');
       return;
+    }
+    if (document.getElementById('view-bank').classList.contains('active')) {
+      const backRow = document.querySelector('#bank-list li[data-idx]');
+      if (backRow && backRow.textContent.startsWith('«')) {
+        backRow.click();
+        return;
+      }
     }
     if (isOskVisible()) {
       setComposeOsk(false);
@@ -1191,24 +1225,29 @@ document.addEventListener('keydown', e => {
   const active = document.activeElement;
   const inField = isTextField(active);
   if (handleOskArrowKey(e)) return;
-  const listKeys = focusList && !inField && !isOskVisible();
-  if (listKeys && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-    const items = focusList.querySelectorAll('li[data-idx]');
-    if (!items.length) return;
-    e.preventDefault();
-    if (e.key === 'ArrowDown') focusIndex = Math.min(items.length - 1, focusIndex + 1);
-    else focusIndex = Math.max(0, focusIndex <= 0 ? 0 : focusIndex - 1);
-    if (focusIndex < 0) focusIndex = 0;
-    refreshListFocus();
-  }
-  if (e.key === 'Enter' && listKeys && focusList && !focusList.contains(active)) {
-    const items = focusList.querySelectorAll('li[data-idx]');
-    if (items.length) {
-      e.preventDefault();
-      if (focusIndex < 0) focusIndex = 0;
-      activateFocusItem();
-    }
-  }
+  if (phoneNavHandleArrows(e, active, inField, isOskVisible())) return;
+  phoneNavHandleEnter(e, active, inField, isOskVisible());
+});
+
+registerPhoneFocus('home', () => document.getElementById('app-grid'));
+registerPhoneFocus('social', () => document.getElementById('social-list'));
+registerPhoneFocus('messages', () => {
+  const picker = document.getElementById('picker-panel');
+  const thread = document.getElementById('thread-panel');
+  if (!picker.classList.contains('hidden')) return document.getElementById('online-msg');
+  if (!thread.classList.contains('hidden')) return null;
+  return document.getElementById('threads');
+});
+registerPhoneFocus('contacts', () => document.getElementById('contacts-list'));
+registerPhoneFocus('bank', () => document.getElementById('bank-list'));
+registerPhoneFocus('business', () => {
+  const panel = document.getElementById('biz-panel');
+  return document.getElementById(panel.classList.contains('hidden') ? 'biz-list' : 'biz-actions');
+});
+registerPhoneFocus('services', () => document.getElementById('service-list'));
+registerPhoneFocus('homes', () => {
+  const panel = document.getElementById('home-panel');
+  return document.getElementById(panel.classList.contains('hidden') ? 'homes-list' : 'home-actions');
 });
 
 bindComposeOsk();

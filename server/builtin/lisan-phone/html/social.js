@@ -66,8 +66,8 @@ async function loadSocial(page, filter = {}) {
         e.stopPropagation();
         e.preventDefault();
         input.blur();
-        focusIndex = Number(li.dataset.idx) + (e.key === 'ArrowUp' ? -1 : 1);
-        refreshListFocus();
+        const sibling = li.parentElement.children[Number(li.dataset.idx) + (e.key === 'ArrowUp' ? -1 : 1)];
+        if (sibling && sibling.dataset.idx !== undefined) focusListRow(sibling);
       }
     };
     return input;

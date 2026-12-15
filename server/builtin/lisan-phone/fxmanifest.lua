@@ -21,6 +21,7 @@ ui_page 'html/index.html'
 files {
     'html/index.html',
     'html/app.css',
+    'html/nav.js',
     'html/app.js',
     'html/garage.js',
     'html/social.js',

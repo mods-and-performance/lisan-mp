@@ -153,11 +153,30 @@ h3 { font-size: 0.9rem; color: var(--muted); }
   cursor: pointer;
 }
 
+.view-home {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 8px;
+}
+
+.bar-home h2 {
+  flex: 1;
+  text-align: center;
+  margin: 0;
+}
+
+.app-grid-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin-top: 4px;
+  padding-right: 2px;
+}
+
 .app-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 10px;
-  margin-top: 24px;
 }
 
 .app {
@@ -176,6 +195,20 @@ h3 { font-size: 0.9rem; color: var(--muted); }
 
 .app:hover { transform: translateY(-2px); background: #252a3a; }
 
+.app.nav-focus {
+  outline: 2px solid rgba(79, 140, 255, 0.85);
+  outline-offset: 2px;
+  transform: translateY(-2px);
+  background: #252a3a;
+}
+
+.back.nav-focus,
+button.primary.nav-focus,
+button.secondary.nav-focus {
+  outline: 2px solid rgba(79, 140, 255, 0.85);
+  outline-offset: 2px;
+}
+
 .app-icon {
   width: 44px;
   height: 44px;
@@ -189,9 +222,31 @@ h3 { font-size: 0.9rem; color: var(--muted); }
 .app-icon.bank { background: linear-gradient(135deg, #2d5cff, #173888); }
 .app-icon.msg { background: linear-gradient(135deg, #00c2a8, #0a6b5c); }
 .app-icon.contacts { background: linear-gradient(135deg, #a855f7, #5b21b6); }
+.app-icon.services { background: linear-gradient(135deg, #ef4444, #991b1b); }
 .app-icon.homes { background: linear-gradient(135deg, #f59e0b, #b45309); }
 .app-icon.business { background: linear-gradient(135deg, #22c55e, #166534); }
 .app-icon.garage { background: linear-gradient(135deg, #38bdf8, #1d4ed8); }
+.app-icon.calls { background: linear-gradient(135deg, #14b8a6, #0f766e); }
+.app-icon.social { background: linear-gradient(135deg, #ec4899, #9d174d); }
+.app-icon.camera { background: linear-gradient(135deg, #6366f1, #4338ca); }
+.app-icon.market { background: linear-gradient(135deg, #eab308, #a16207); }
+.app-icon.events { background: linear-gradient(135deg, #f97316, #c2410c); }
+.app-icon.races { background: linear-gradient(135deg, #06b6d4, #0e7490); }
+
+.view-chat.view.active {
+  padding: 0;
+}
+
+.view-chat > header.bar {
+  padding: 10px 12px;
+  margin: 0;
+  border-bottom: 1px solid #222833;
+  background: rgba(15, 17, 23, 0.92);
+}
+
+.view-chat > .list.threads {
+  padding: 12px;
+}
 .home-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .home-row small { color: var(--muted); display: block; margin-top: 2px; }
 .home-tag { font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
