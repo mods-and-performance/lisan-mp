@@ -24,9 +24,10 @@ Edited without code; read at resource start (`property_file` convar names anothe
 | `id` | Letters, digits, `-` and `_`. Stable: ownership rows use it |
 | `name`, `area` | Shown in chat and on the phone |
 | `kind` | `home`, `garage` or `business` |
-| `interior` | Name in the interiors catalogue (`docs/INTERIORS.md`, Phase 0). A string only, for now |
-| `door` | `[x, y, z, heading]` outside the door, or `null` while unknown |
-| `spawn` | `[x, y, z, heading]` inside, or `null`: the door is used until interiors land |
+| `interior` | Name in the interiors/places catalogue (`docs/PLACES.md`, `docs/INTERIORS.md`). Resolved via `exports.places:Resolve` |
+| `place` | Optional explicit place id in `places.json` (defaults to matching `id`, `id` with `_`, then `interior`) |
+| `door` | `[x, y, z, heading]` outside the door, or `null` to inherit from `places.json` |
+| `spawn` | `[x, y, z, heading]` inside, or `null` to inherit `interior_spawn` from `places.json` |
 | `price` | Dollars, at least 1 |
 | `rent` | Dollars per in-game week; 0 means not for rent |
 | `maxKeys` | Spare keys beside the owner |
@@ -64,12 +65,21 @@ When a place goes back to the market everyone inside is put out, keys, guests an
 is paid to the old owner (now if online, else when they next join: `property_claims`), and the stash stays with that
 owner's generation (a new owner gets a fresh one).
 
-## Instances
+## Instances and places doors
 
 Each held place has one routing bucket, allocated by the server (`AllocateRoutingBucket('property:<id>')`, 1000 and
 up, never one another resource holds or anyone stands in) with no crowd (population off, lockdown `relaxed`). Entering
-remembers your bucket, moves you into the place's (owner and visitors share it) and to the spawn; exiting returns you to
-the bucket you came from and to the door. The bucket is freed when the place is released.
+remembers your bucket, moves you into the place's (owner and visitors share it) and enters the place's inside spawn via
+`exports.places:Enter` (the client `interiors_rt::enter` path so the interior loads and pins, with `/tp` fallback when
+no place interior spawn exists); exiting returns you to the bucket you came from and back to the door via
+`exports.places:Exit`. The bucket is freed when the place is released.
+
+Door and inside exit prompts from `places.json` (`place:enterRequested` / `place:exitRequested`, plus a bucket-scoped
+inside exit prompt when `exit_door` is defined) are handled by `lisan-property`:
+- **Allowed** (`CanEnter` or on-duty police with an active MDT warrant): enters the property bucket at the place's inside spawn.
+- **Locked / not allowed**: shows `"Locked"` and offers a temporary `"Ring doorbell"` prompt at the door (calling `Ring`).
+- **Unowned (for sale)**: shows `"View / Buy <name> $<price>"`, opens the phone Homes app on that property (`lisan-phone:openApp`), and arms a temporary door confirm prompt / `/property confirm` to buy.
+- **Distance check**: when a property has a known `door` (from `properties.json` or `places.json`), `Enter`, `Ring`, and door confirm-buy require the player to be within `property_door_radius` metres (default `4.0`).
 
 ## Who may enter
 
@@ -142,6 +152,7 @@ Events (server, `AddEventHandler`): `propertyBought(player, id, mode)`, `propert
 | `property_mortgage_interest_bp` | 1000 | Interest on the financed part, total |
 | `property_max_per_player` | 5 | Places per account |
 | `property_billing_seconds` | 60 | How often billing runs |
+| `property_door_radius` | 4.0 | Max distance (m) from a known door for `Enter`, `Ring`, and door confirm-buy |
 | `property_file` | `properties.json` | Data file in the resource |
 
 ## Tables
@@ -165,11 +176,9 @@ new natives.
 
 ## Open questions
 
-- Coordinates: every door and spawn needs surveying in game, and spawns wait for the interiors catalogue.
+- Coordinates: doors and spawns are resolved live from `places.json` (`exports.places:Resolve`), with `/place` surveying in game (`docs/PLACES.md`).
 - Offline charging: economy natives need an online player, so rent is never charged while the owner is away (only counted).
   An account-keyed money native would let billing charge offline owners.
 - `storageSlots` is advertised only: the inventory gives every stash 100 kg and has no per-stash size or slot count yet.
 - Co-ownership: one owner per place now ("max owners" read as spare keys). Roommates hold keys.
 - Old stashes stay in the database after a place changes hands; return them to the old owner, or clear them?
-- The door teleport shows the client's `/tp` notice; a property-specific notice needs a client script.
-- Being near the door is not checked (doors are unknown); once they are, Enter and Ring should require it.

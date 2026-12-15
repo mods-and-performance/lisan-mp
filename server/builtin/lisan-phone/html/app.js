@@ -826,6 +826,22 @@ window.addEventListener('message', e => {
     phone.setAttribute('aria-hidden', d.open ? 'false' : 'true');
     if (d.open) setView('home');
   }
+  if (d.action === 'openApp' && d.app) {
+    phone.classList.add('open');
+    phone.classList.remove('hidden');
+    phone.setAttribute('aria-hidden', 'false');
+    setView(d.app);
+    if (d.app === 'bank') loadBank();
+    if (d.app === 'messages') loadThreads();
+    if (d.app === 'contacts') loadContacts();
+    if (d.app === 'homes') {
+      const opts = d.opts || {};
+      homesTab = 'market';
+      loadHomes().then(() => {
+        if (opts.propertyId) refreshHome(opts.propertyId);
+      });
+    }
+  }
   if (d.action === 'notify' && d.note) {
     const n = d.note;
     if (n.kind === 'message') {

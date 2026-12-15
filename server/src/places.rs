@@ -1215,9 +1215,14 @@ pub(crate) fn install(lua: &Lua, host: &Table, state: Arc<Mutex<Host>>) -> mlua:
     let st = state.clone();
     t.set(
         "Exit",
-        lua.create_function(move |_, player: u16| {
+        lua.create_function(move |_, (player, query): (u16, Option<String>)| {
             let mut h = st.lock().unwrap();
-            h.out.push(Out::PlaceExit { player });
+            let place_id = query.and_then(|q| {
+                h.places
+                    .as_ref()
+                    .and_then(|p| p.lock().unwrap().store.resolve(&q).map(|pl| pl.id))
+            });
+            h.out.push(Out::PlaceExit { player, place_id });
             Ok(true)
         })?,
     )?;

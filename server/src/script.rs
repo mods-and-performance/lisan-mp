@@ -42,8 +42,8 @@ pub enum Out {
     PromptSync { target: i32 },
     /// Tell a player to enter a place (`KIND_PLACE` `PLACE_MSG_ENTER`).
     PlaceEnter { player: u16, place_id: String },
-    /// Tell a player to exit their current interior (`KIND_PLACE` `PLACE_MSG_EXIT`).
-    PlaceExit { player: u16 },
+    /// Tell a player to exit their current interior (`KIND_PLACE` `PLACE_MSG_EXIT`, with optional place_id fallback).
+    PlaceExit { player: u16, place_id: Option<String> },
     /// Rebuild door prompts and resend `KIND_PLACE` + `KIND_PROMPT` sync to all players.
     PlaceSyncAll,
     Outfit(u16, Vec<u8>),
@@ -2119,6 +2119,174 @@ mod tests {
         ] {
             assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
         }
+        assert_quiet(&core, &lines);
+        economy.shutdown();
+    }
+
+    #[test]
+    fn property_places_doors_enter_exit_locked_ring_unowned_and_distance() {
+        let mut rt = Runtime::new(std::collections::HashMap::new());
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("");
+        // Give keys_trailer and a public cafe real coordinates in the server place store.
+        {
+            let mut mgr = core.places.lock().unwrap();
+            let kt = mgr.store.find_mut("keys_trailer").expect("keys_trailer seed");
+            kt.door.pos = Some([100.0, 200.0, 5.0]);
+            kt.door.heading = 1.0;
+            kt.interior_spawn.pos = Some([300.0, 400.0, 15.0]);
+            kt.interior_spawn.heading = 1.5;
+            kt.exit_door.pos = Some([298.0, 400.0, 15.0]);
+            kt.exit_door.heading = -1.5;
+            let mut cafe = crate::places::Place::new("test_cafe".into(), "Test Cafe".into(), "public".into());
+            cafe.door.pos = Some([10.0, 20.0, 3.0]);
+            cafe.interior_spawn.pos = Some([12.0, 22.0, 3.0]);
+            mgr.store.upsert(cafe);
+            let mut prompts = core.prompts.lock().unwrap();
+            mgr.rebuild_door_prompts(&mut prompts);
+        }
+        rt.attach_places(&core);
+        rt.attach_prompts(&core);
+        let mut economy = crate::economy::Economy::start(crate::db::Db::open(":memory:".into(), 16).unwrap(), &mut core).unwrap();
+        rt.player_joined(1, "Ana", "", Some("ana"));
+        rt.player_joined(2, "Bo", "", Some("bo"));
+        rt.start(&load_builtin("oxmysql")).unwrap();
+        rt.start(&load_builtin("prompts")).unwrap();
+        rt.start(&load_builtin("lisan-phone")).unwrap();
+        rt.start(&load_builtin("lisan-jobs")).unwrap();
+        rt.start(&load_builtin("lisan-mdt")).unwrap();
+        rt.start(&load_builtin("lisan-property")).unwrap();
+        let mut lines = Vec::new();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "places, 0 held");
+
+        // 1. Coordinates resolved from places store (by keys_trailer matching keys-trailer).
+        let lua = rt.test_lua("lisan-property").unwrap();
+        lua.load(r#"
+            AddEventHandler('propertyDoorbell', function(id, pid)
+                print('bell|' .. id .. '|' .. tostring(pid))
+            end)
+            local c = ResolveCoords('keys-trailer')
+            local p = GetProperty('keys-trailer')
+            print(('resolved|%s|%.0f|%.0f|%.0f|%s'):format(
+                tostring(c and c.placeId),
+                c and c.door and c.door.x or -1,
+                c and c.spawn and c.spawn.x or -1,
+                c and c.exitDoor and c.exitDoor.x or -1,
+                tostring(p and p.doorKnown)
+            ))
+            AddMoney(1, 'bank', 100000, 'seed-ana-door', function(b) print('seed|' .. tostring(b)) end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "seed|100000");
+        assert!(lines.iter().any(|l| l.contains("resolved|keys_trailer|100|300|298|true")), "{lines:#?}");
+
+        // 2. Unowned property: place:enterRequested shows View / Buy + opens phone Homes app + arms confirm.
+        rt.set_player_pos(1, Some([100.5, 200.0, 5.0]));
+        rt.take_out();
+        let args_enter_1 = crate::places::enter_event_args("keys_trailer", 1, "Keys Trailer");
+        rt.dispatch_counted("place:enterRequested", &args_enter_1, Some(1));
+        let out = rt.take_out();
+        assert!(
+            out.iter().any(|o| matches!(o, Out::ClientEvent { target: 1, name, .. } if name == "lisan-phone:openApp")),
+            "expected lisan-phone:openApp on unowned door: {out:#?}"
+        );
+        assert!(
+            out.iter().any(|o| matches!(o, Out::ClientEvent { target: 1, name, args }
+                if name == "chat:addMessage" && String::from_utf8_lossy(args).contains("View / Buy Trailer on Grassy Key $45,000"))),
+            "expected View / Buy message: {out:#?}"
+        );
+        // Moving far away blocks confirm-buy; moving back to door completes purchase via /property confirm.
+        rt.set_player_pos(1, Some([500.0, 500.0, 5.0]));
+        rt.command("property confirm", 1);
+        let out_far = rt.take_out();
+        assert!(
+            out_far.iter().any(|o| matches!(o, Out::ClientEvent { target: 1, name, args }
+                if name == "chat:addMessage" && String::from_utf8_lossy(args).contains("too far from the door"))),
+            "expected distance check on confirm buy: {out_far:#?}"
+        );
+        rt.set_player_pos(1, Some([100.5, 200.0, 5.0]));
+        rt.command("property confirm", 1);
+        // Wait for async Buy bank charge to settle.
+        lua.load(r#"
+            SetTimeout(200, function()
+                print('owned|' .. tostring(IsOwner(1, 'keys-trailer')) .. '|' .. tostring(GetProperty('keys-trailer').status))
+            end)
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "owned|true|owned");
+
+        // 3. Distance-to-door checks on Enter and Ring.
+        rt.set_player_pos(1, Some([999.0, 999.0, 5.0]));
+        rt.set_player_pos(2, Some([999.0, 999.0, 5.0]));
+        lua.load(r#"
+            local ok1, e1 = Enter(1, 'keys-trailer')
+            local ok2, e2 = Ring(2, 'keys-trailer')
+            print('far|' .. tostring(ok1) .. '|' .. tostring(e1) .. '|' .. tostring(ok2) .. '|' .. tostring(e2))
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "far|false|too far from the door|false|too far from the door");
+
+        // 4. Owned & locked: stranger at door sees Locked + Ring doorbell prompt, and ringing calls Ring export.
+        rt.set_player_pos(2, Some([100.2, 200.1, 5.0]));
+        rt.take_out();
+        let args_enter_2 = crate::places::enter_event_args("keys_trailer", 2, "Keys Trailer");
+        rt.dispatch_counted("place:enterRequested", &args_enter_2, Some(2));
+        let out_locked = rt.take_out();
+        assert!(
+            out_locked.iter().any(|o| matches!(o, Out::ClientEvent { target: 2, name, args }
+                if name == "chat:addMessage" && String::from_utf8_lossy(args).contains("Locked") && String::from_utf8_lossy(args).contains("Ring doorbell"))),
+            "expected Locked + Ring doorbell offer: {out_locked:#?}"
+        );
+        assert!(
+            !out_locked.iter().any(|o| matches!(o, Out::PlaceEnter { player: 2, .. })),
+            "stranger must not enter locked property"
+        );
+        // Trigger the offered Ring doorbell prompt.
+        rt.net_event(2, "lisan-property:ringPrompt", &[0x90]);
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "bell|keys-trailer|2");
+
+        // 5. Owner at door: place:enterRequested enters property bucket + emits Out::PlaceEnter (interiors_rt::enter path).
+        rt.set_player_pos(1, Some([100.2, 200.0, 5.0]));
+        rt.take_out();
+        rt.dispatch_counted("place:enterRequested", &args_enter_1, Some(1));
+        let out_enter = rt.take_out();
+        assert!(
+            out_enter.iter().any(|o| matches!(o, Out::PlaceEnter { player: 1, place_id } if place_id == "keys_trailer")),
+            "expected Out::PlaceEnter for keys_trailer: {out_enter:#?}"
+        );
+        lua.load(r#"
+            print('inprop|' .. tostring(GetInside(1)) .. '|' .. tostring(GetPlayerRoutingBucket(1) == GetBucket('keys-trailer')))
+        "#).exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "inprop|keys-trailer|true");
+
+        // Verify an exit prompt was registered in the property's routing bucket.
+        let prop_bucket = lua.load("return GetBucket('keys-trailer')").eval::<u32>().unwrap();
+        let exit_sync = core.prompts.lock().unwrap().sync_body(1, prop_bucket);
+        let (_, exit_rows) = vimp_proto::blob::read_prompt_sync(&exit_sync).unwrap();
+        assert!(
+            exit_rows.iter().any(|r| r.event == "lisan-property:exitPrompt" && r.label.contains("Exit")),
+            "expected inside exit prompt in property bucket {prop_bucket}: {exit_rows:#?}"
+        );
+
+        // 6. place:exitRequested exits back to bucket 0 and emits Out::PlaceExit.
+        rt.take_out();
+        let args_exit_1 = crate::places::enter_event_args("keys_trailer", 1, "Keys Trailer");
+        rt.dispatch_counted("place:exitRequested", &args_exit_1, Some(1));
+        let out_exit = rt.take_out();
+        assert!(
+            out_exit.iter().any(|o| matches!(o, Out::PlaceExit { player: 1, place_id: Some(ref pid) } if pid == "keys_trailer")),
+            "expected Out::PlaceExit for keys_trailer: {out_exit:#?}"
+        );
+        lua.load("print('outprop|' .. tostring(GetInside(1)) .. '|' .. GetPlayerRoutingBucket(1))").exec().unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "outprop|nil|0");
+
+        // 7. Public places not in lisan-property still auto-enter cleanly.
+        rt.take_out();
+        let args_cafe = crate::places::enter_event_args("test_cafe", 2, "Test Cafe");
+        rt.dispatch_counted("place:enterRequested", &args_cafe, Some(2));
+        let out_cafe = rt.take_out();
+        assert!(
+            out_cafe.iter().any(|o| matches!(o, Out::PlaceEnter { player: 2, place_id } if place_id == "test_cafe")),
+            "expected public place auto-enter fallback: {out_cafe:#?}"
+        );
+
         assert_quiet(&core, &lines);
         economy.shutdown();
     }

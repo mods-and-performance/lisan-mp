@@ -19,24 +19,33 @@ local function downBp() return math.min(10000, convarInt('property_mortgage_down
 local function mortgageWeeks() return convarInt('property_mortgage_weeks', 10, 1) end
 local function interestBp() return convarInt('property_mortgage_interest_bp', 1000, 0) end
 local function maxPerPlayer() return convarInt('property_max_per_player', 5, 1) end
+local function doorRadius()
+    local r = tonumber(GetConvar('property_door_radius', '4.0'))
+    if not r or r <= 0 then return 4.0 end
+    return r
+end
 
 local MAX_GUESTS = 20
 local RING_COOLDOWN_MS = 5000
 local ADMIT_MS = 60000
+local DOOR_OFFER_MS = 30000
 
 -- ---- state ------------------------------------------------------------------------------------------------------------
-local Props = {}    -- id -> definition (properties.json)
-local Order = {}    -- ids in file order
-local Owners = {}   -- id -> { owner, ownerName, mode, price, acquiredAt, paidThrough, missed, remaining, instalment }
-local Settings = {} -- id -> { generation, locked, openHouse, crewId }
-local Keys = {}     -- id -> { [account] = name }
-local Guests = {}   -- id -> { [account] = name }
-local Safe = {}     -- id -> { clean, dirty }
-local Inside = {}   -- player -> { id, prev }
-local Busy = {}     -- id -> true while a money operation on it is in flight
-local Rang = {}     -- id -> { [player] = ms }
-local Admit = {}    -- id -> { [player] = until ms }
-local Buckets = {}  -- id -> routing bucket
+local Props = {}       -- id -> definition (properties.json)
+local Order = {}       -- ids in file order
+local Owners = {}      -- id -> { owner, ownerName, mode, price, acquiredAt, paidThrough, missed, remaining, instalment }
+local Settings = {}    -- id -> { generation, locked, openHouse, crewId }
+local Keys = {}        -- id -> { [account] = name }
+local Guests = {}      -- id -> { [account] = name }
+local Safe = {}        -- id -> { clean, dirty }
+local Inside = {}      -- player -> { id, prev, usedPlace, placeId }
+local Busy = {}        -- id -> true while a money operation on it is in flight
+local Rang = {}        -- id -> { [player] = ms }
+local Admit = {}       -- id -> { [player] = until ms }
+local Buckets = {}     -- id -> routing bucket
+local ExitPrompts = {} -- id -> promptId inside the property's routing bucket
+local DoorPrompts = {} -- player -> { promptId, kind, propId, expiresAt }
+local PendingBuys = {} -- player -> { propId, expiresAt }
 local nonce = 0
 
 local clockOverride
@@ -87,6 +96,174 @@ local function moneyErr(e)
 end
 
 local function started(res) return GetResourceState(res) == 'started' end
+local function money(n) return ('$%s'):format(tostring(math.floor(n or 0)):reverse():gsub('(%d%d%d)', '%1,'):reverse():gsub('^,', '')) end
+
+-- ---- places & prompt helpers ------------------------------------------------------------------------------------------
+local function placePoint(spec)
+    if type(spec) ~= 'table' or type(spec.pos) ~= 'table' then return nil end
+    local x, y, z = tonumber(spec.pos[1]), tonumber(spec.pos[2]), tonumber(spec.pos[3])
+    if not (x and y and z) then return nil end
+    return { x = x, y = y, z = z, h = tonumber(spec.heading) or 0.0 }
+end
+
+local function resolvePlaceRaw(query)
+    if type(query) ~= 'string' or query == '' then return nil end
+    local ok, pl = pcall(function() return exports.places:Resolve(query) end)
+    if ok and type(pl) == 'table' then return pl end
+    return nil
+end
+
+--- Effective coordinates for a property: prefers explicit properties.json door/spawn when set,
+--- otherwise resolves from the server places store (`exports.places:Resolve`) by place/property/interior id.
+function ResolveCoords(id)
+    local d = Props[tostring(id or '')]
+    if not d then return nil end
+    local byPlace = (d.place ~= '' and resolvePlaceRaw(d.place))
+        or resolvePlaceRaw(d.id)
+        or resolvePlaceRaw(d.id:gsub('%-', '_'))
+    local byInterior = (d.interior ~= '' and resolvePlaceRaw(d.interior)) or nil
+    local door = d.door or (byPlace and placePoint(byPlace.door)) or (byInterior and placePoint(byInterior.door))
+    local spawn = d.spawn or (byPlace and placePoint(byPlace.interior_spawn)) or (byInterior and placePoint(byInterior.interior_spawn))
+    local exitDoor = (byPlace and placePoint(byPlace.exit_door)) or (byInterior and placePoint(byInterior.exit_door))
+    local enterPlaceId = nil
+    if byPlace and placePoint(byPlace.interior_spawn) then
+        enterPlaceId = byPlace.id
+    elseif byInterior and placePoint(byInterior.interior_spawn) then
+        enterPlaceId = byInterior.id
+    elseif byPlace then
+        enterPlaceId = byPlace.id
+    elseif byInterior then
+        enterPlaceId = byInterior.id
+    end
+    return {
+        door = door,
+        spawn = spawn,
+        exitDoor = exitDoor,
+        placeId = enterPlaceId,
+    }
+end
+exports('ResolveCoords', ResolveCoords)
+
+local function findPropertyByPlace(placeId)
+    if type(placeId) ~= 'string' or placeId == '' then return nil end
+    if Props[placeId] then return placeId end
+    local hyphen = placeId:gsub('_', '-')
+    if Props[hyphen] then return hyphen end
+    local low = placeId:lower()
+    local lowNorm = low:gsub('%-', '_')
+    local byInterior
+    for _, id in ipairs(Order) do
+        local d = Props[id]
+        if d.place ~= '' and (d.place:lower() == low or d.place:lower():gsub('%-', '_') == lowNorm) then
+            return id
+        end
+        if id:lower():gsub('%-', '_') == lowNorm then
+            return id
+        end
+        if not byInterior and d.interior ~= '' and (d.interior:lower() == low or d.interior:lower():gsub('%-', '_') == lowNorm) then
+            byInterior = id
+        end
+    end
+    return byInterior
+end
+
+local function isNearDoor(player, id)
+    local coords = ResolveCoords(id)
+    local door = coords and coords.door
+    if not door then return true end
+    local ped = GetPlayerPed(player)
+    if not DoesEntityExist(ped) then return false, 'too far from the door' end
+    local p = GetEntityCoords(ped)
+    local dx, dy, dz = p.x - door.x, p.y - door.y, p.z - door.z
+    local r = doorRadius()
+    if dx * dx + dy * dy + dz * dz > r * r then
+        return false, 'too far from the door'
+    end
+    return true
+end
+
+local function addPromptFor(target, spec)
+    if started('prompts') then
+        local ok, id = pcall(function() return exports.prompts:AddFor(target, spec) end)
+        if ok and id and id > 0 then return id end
+    end
+    if type(__vimp_prompts_add_for) == 'function' then
+        local ok, id = pcall(__vimp_prompts_add_for, target, spec)
+        if ok and id and id > 0 then return id end
+    end
+    return nil
+end
+
+local function removePrompt(pid)
+    if not pid or pid == 0 then return end
+    if started('prompts') then
+        pcall(function() exports.prompts:Remove(pid) end)
+    elseif type(__vimp_prompts_remove) == 'function' then
+        pcall(__vimp_prompts_remove, pid)
+    end
+end
+
+local function clearExitPrompt(id)
+    local pid = ExitPrompts[id]
+    if pid then
+        ExitPrompts[id] = nil
+        removePrompt(pid)
+    end
+end
+
+local function ensureExitPrompt(id)
+    clearExitPrompt(id)
+    local b = Buckets[id]
+    local d = Props[id]
+    if not b or not d then return end
+    local coords = ResolveCoords(id)
+    local ex = coords and coords.exitDoor
+    if not ex then return end
+    local pid = addPromptFor(-1, {
+        coords = { ex.x, ex.y, ex.z },
+        radius = 2.0,
+        bucket = b,
+        label = 'Exit ' .. d.name,
+        hold = 0.6,
+        marker = true,
+        blip = false,
+        event = 'lisan-property:exitPrompt',
+    })
+    if pid then ExitPrompts[id] = pid end
+end
+
+local function clearDoorPrompt(player)
+    local cur = DoorPrompts[player]
+    if cur then
+        DoorPrompts[player] = nil
+        removePrompt(cur.promptId)
+    end
+end
+
+local function offerDoorPrompt(player, kind, propId, label, eventName, door, ttlMs)
+    clearDoorPrompt(player)
+    if not door then return end
+    local ttl = ttlMs or DOOR_OFFER_MS
+    local pid = addPromptFor(player, {
+        coords = { door.x, door.y, door.z },
+        radius = 2.5,
+        bucket = GetPlayerRoutingBucket(player),
+        label = label,
+        hold = 0.6,
+        marker = false,
+        blip = false,
+        event = eventName,
+    })
+    if not pid then return end
+    local expires = GetGameTimer() + ttl
+    DoorPrompts[player] = { promptId = pid, kind = kind, propId = propId, expiresAt = expires }
+    SetTimeout(ttl, function()
+        local cur = DoorPrompts[player]
+        if cur and cur.promptId == pid then
+            clearDoorPrompt(player)
+        end
+    end)
+end
 
 -- ---- data file --------------------------------------------------------------------------------------------------------
 local KINDS = { home = true, garage = true, business = true }
@@ -120,6 +297,7 @@ function ParsePropertyList(text)
                 name = tostring(p.name or id),
                 kind = p.kind,
                 area = tostring(p.area or ''),
+                place = tostring(p.place or ''),
                 interior = tostring(p.interior or ''),
                 door = point(p.door),
                 spawn = point(p.spawn),
@@ -157,6 +335,7 @@ local function bucketFor(id)
 end
 
 local function freeBucket(id)
+    clearExitPrompt(id)
     local b = Buckets[id]
     if not b then return end
     Buckets[id] = nil
@@ -344,10 +523,12 @@ local function packProperty(id, viewerAccount)
         if viewerAccount and o.owner == viewerAccount then status = 'mine'
         elseif viewerAccount and Keys[id] and Keys[id][viewerAccount] then status = 'key' end
     end
+    local coords = ResolveCoords(id) or {}
     local p = {
         id = id, name = d.name, kind = d.kind, area = d.area, interior = d.interior,
         price = d.price, rent = d.rent, maxKeys = d.maxKeys, storageSlots = d.storageSlots,
-        doorKnown = d.door ~= nil, status = status, openHouse = o ~= nil and s.openHouse or false,
+        doorKnown = coords.door ~= nil, placeId = coords.placeId,
+        status = status, openHouse = o ~= nil and s.openHouse or false,
         mortgageDown = math.floor(d.price * downBp() / 10000),
     }
     if o then
@@ -490,11 +671,22 @@ end
 
 local function doEnter(player, id, how)
     local d = Props[id]
+    local coords = ResolveCoords(id) or {}
     local prev = Inside[player] and Inside[player].prev or GetPlayerRoutingBucket(player)
-    Inside[player] = { id = id, prev = prev }
-    -- Until the interiors work lands the spawn is a placeholder: the door, in the property's own world.
-    placeAt(player, d.spawn or d.door, d.name)
-    SetPlayerRoutingBucket(player, bucketFor(id))
+    local b = bucketFor(id)
+    ensureExitPrompt(id)
+    clearDoorPrompt(player)
+    PendingBuys[player] = nil
+    SetPlayerRoutingBucket(player, b)
+    local usedPlace = false
+    if coords.placeId and coords.spawn then
+        local ok, entered = pcall(function() return exports.places:Enter(player, coords.placeId) end)
+        usedPlace = ok and entered == true
+    end
+    if not usedPlace then
+        placeAt(player, coords.spawn or coords.door, d.name)
+    end
+    Inside[player] = { id = id, prev = prev, usedPlace = usedPlace, placeId = coords.placeId }
     TriggerEvent('propertyEntered', player, id, how)
     return true, how
 end
@@ -507,6 +699,10 @@ function Enter(player, id, cb)
     cb = cb or function() end
     local cur = Inside[player]
     if cur and cur.id == id then cb(false, 'already inside') return false, 'already inside' end
+    if Props[id] then
+        local near, why = isNearDoor(player, id)
+        if not near then cb(false, why) return false, why end
+    end
     local ok, how = CanEnter(player, id)
     if ok then
         doEnter(player, id, how)
@@ -527,6 +723,11 @@ function Enter(player, id, cb)
             cb(false, 'gone')
             return
         end
+        local near, why = isNearDoor(player, id)
+        if not near then
+            cb(false, why)
+            return
+        end
         doEnter(player, id, 'warrant')
         notifyResidents(id, { kind = 'property', title = 'Police entry', body = Props[id].name },
             ('Police entered %s on a warrant.'):format(Props[id].name))
@@ -543,8 +744,14 @@ function Exit(player)
     if not i then return false, 'not inside' end
     Inside[player] = nil
     local d = Props[i.id]
+    local coords = d and ResolveCoords(i.id) or {}
     SetPlayerRoutingBucket(player, i.prev or 0)
-    if d then placeAt(player, d.door, d.name) end
+    if i.usedPlace then
+        local ok = pcall(function() return exports.places:Exit(player, i.placeId) end)
+        if not ok and d then placeAt(player, coords.door, d.name) end
+    elseif d then
+        placeAt(player, coords.door, d.name)
+    end
     TriggerEvent('propertyExited', player, i.id)
     return true
 end
@@ -928,6 +1135,8 @@ function Ring(player, id)
     id = tostring(id or '')
     if not Props[id] then return false, 'unknown property' end
     if not Owners[id] then return false, 'nobody lives there' end
+    local near, why = isNearDoor(player, id)
+    if not near then return false, why end
     Rang[id] = Rang[id] or {}
     local t = GetGameTimer()
     if Rang[id][player] and t - Rang[id][player] < RING_COOLDOWN_MS then return false, 'wait a moment' end
@@ -1106,10 +1315,123 @@ function PhoneCall(src, method, args, cb)
 end
 exports('PhoneCall', PhoneCall)
 
--- ---- commands ---------------------------------------------------------------------------------------------------------
-local function money(n) return ('$%s'):format(tostring(math.floor(n or 0)):reverse():gsub('(%d%d%d)', '%1,'):reverse():gsub('^,', '')) end
+-- ---- places door hooks ------------------------------------------------------------------------------------------------
+local function confirmPendingBuy(player)
+    local offer = PendingBuys[player]
+    if not offer or offer.expiresAt < GetGameTimer() then
+        PendingBuys[player] = nil
+        clearDoorPrompt(player)
+        say(player, 'No pending property purchase to confirm.')
+        return false, 'no pending buy'
+    end
+    local id = offer.propId
+    local near, why = isNearDoor(player, id)
+    if not near then
+        say(player, 'Cannot buy: ' .. tostring(why))
+        return false, why
+    end
+    PendingBuys[player] = nil
+    clearDoorPrompt(player)
+    Buy(player, id, function(ok, err)
+        if ok then
+            say(player, ('%s is yours.'):format(Props[id] and Props[id].name or id))
+        else
+            say(player, 'Failed: ' .. tostring(err))
+        end
+    end)
+    return true
+end
 
-local HELP = '/property list | info <id> | buy|rent|mortgage <id> | sell|endrent <id> | transfer <id> <player> | '
+AddEventHandler('place:enterRequested', function(placeId, playerId, placeName)
+    playerId = tonumber(playerId) or 0
+    placeId = tostring(placeId or '')
+    if playerId == 0 or not GetPlayerName(playerId) then return end
+    local propId = findPropertyByPlace(placeId)
+    if not propId then
+        local pl = resolvePlaceRaw(placeId)
+        if pl and pl.kind == 'public' then
+            pcall(function() exports.places:Enter(playerId, pl.id) end)
+        else
+            say(playerId, ('%s is private.'):format(tostring(placeName or placeId)))
+        end
+        return
+    end
+    local d = Props[propId]
+    local coords = ResolveCoords(propId) or {}
+    if not Owners[propId] then
+        local promptLabel = ('View / Buy %s %s'):format(d.name, money(d.price))
+        PendingBuys[playerId] = { propId = propId, expiresAt = GetGameTimer() + DOOR_OFFER_MS }
+        say(playerId, ('%s — open Homes on your phone or confirm with /property confirm (or hold the door prompt again).'):format(promptLabel))
+        TriggerClientEvent('lisan-phone:notify', playerId, { kind = 'property', title = promptLabel, body = 'Open Homes or /property confirm to buy' })
+        if started('lisan-phone') then
+            TriggerClientEvent('lisan-phone:openApp', playerId, 'homes', { propertyId = propId })
+        end
+        offerDoorPrompt(playerId, 'buy', propId, promptLabel, 'lisan-property:buyPrompt', coords.door, DOOR_OFFER_MS)
+        return
+    end
+    Enter(playerId, propId, function(ok, how)
+        if ok then
+            say(playerId, ('Inside %s (%s).'):format(d.name, how))
+            return
+        end
+        if how == 'already inside' or how == 'too far from the door' then
+            say(playerId, 'Cannot enter: ' .. tostring(how))
+            return
+        end
+        say(playerId, ('Locked: %s. Hold to Ring doorbell or use /property ring %s.'):format(d.name, propId))
+        TriggerClientEvent('lisan-phone:notify', playerId, { kind = 'property', title = 'Locked', body = d.name .. ' — Ring doorbell' })
+        offerDoorPrompt(playerId, 'ring', propId, 'Ring doorbell — ' .. d.name, 'lisan-property:ringPrompt', coords.door, 15000)
+    end)
+end)
+
+AddEventHandler('place:exitRequested', function(placeId, playerId, _placeName)
+    playerId = tonumber(playerId) or 0
+    if playerId == 0 or not GetPlayerName(playerId) then return end
+    if GetInside(playerId) then
+        Exit(playerId)
+    else
+        pcall(function() exports.places:Exit(playerId, placeId) end)
+    end
+end)
+
+AddEventHandler('place:saved', function(_placeId)
+    for id in pairs(Owners) do
+        ensureExitPrompt(id)
+    end
+end)
+
+AddEventHandler('place:deleted', function(_placeId)
+    for id in pairs(Owners) do
+        ensureExitPrompt(id)
+    end
+end)
+
+RegisterNetEvent('lisan-property:exitPrompt', function()
+    local src = source
+    if GetInside(src) then
+        Exit(src)
+    end
+end)
+
+RegisterNetEvent('lisan-property:ringPrompt', function()
+    local src = source
+    local dp = DoorPrompts[src]
+    if not dp or dp.kind ~= 'ring' then return end
+    clearDoorPrompt(src)
+    local ok, err = Ring(src, dp.propId)
+    say(src, ok and 'Ding dong.' or ('Failed: ' .. tostring(err)))
+end)
+
+RegisterNetEvent('lisan-property:buyPrompt', function()
+    local src = source
+    local dp = DoorPrompts[src]
+    if not dp or dp.kind ~= 'buy' then return end
+    PendingBuys[src] = { propId = dp.propId, expiresAt = GetGameTimer() + DOOR_OFFER_MS }
+    confirmPendingBuy(src)
+end)
+
+-- ---- commands ---------------------------------------------------------------------------------------------------------
+local HELP = '/property list | info <id> | buy|rent|mortgage <id> | confirm | sell|endrent <id> | transfer <id> <player> | '
     .. 'enter <id> | exit | lock|unlock <id> | key|unkey <id> <player> | guest|unguest <id> <player> | ring <id> | '
     .. 'letin <id> <player> | openhouse|crew <id> on|off | store|take <item> <n> | safe | deposit|withdraw clean|dirty <n>'
 
@@ -1146,6 +1468,9 @@ RegisterCommand('property', function(src, args)
             say(src, ('Held by %s (%s). Locked: %s. Missed: %d. Owed: %s.'):format(
                 tostring(p.owner), p.mode, tostring(p.locked), p.missed or 0, money(p.remaining)))
         end
+    elseif sub == 'confirm' then
+        if src == 0 then return print('players only') end
+        confirmPendingBuy(src)
     elseif (sub == 'buy' or sub == 'rent' or sub == 'mortgage') and id then
         acquire(src, id, sub, reportCb(src, function()
             local o = Owners[id]
@@ -1218,6 +1543,9 @@ end)
 AddEventHandler('onResourceStop', function(name)
     if name ~= RES then return end
     for pid in pairs(Inside) do Exit(pid) end
+    for id in pairs(ExitPrompts) do clearExitPrompt(id) end
+    for pid in pairs(DoorPrompts) do clearDoorPrompt(pid) end
+    PendingBuys = {}
 end)
 
 AddEventHandler('playerJoining', function()
@@ -1228,6 +1556,8 @@ end)
 AddEventHandler('playerDropped', function()
     local src = source
     Inside[src] = nil
+    PendingBuys[src] = nil
+    clearDoorPrompt(src)
     for _, r in pairs(Rang) do r[src] = nil end
     for _, a in pairs(Admit) do a[src] = nil end
 end)
