@@ -7,6 +7,19 @@
 
 namespace sharedstars {
 
+// Interior checks run every 500 ms. Allow a delayed wanted level or robbery
+// view to arrive after leaving, and require sustained zero before clearing.
+struct Pursuit {
+    uint64_t until = 0;
+
+    bool update(uint64_t now, bool eligible, bool active, int stars) {
+        if (!eligible) until = 0;
+        else if (active || (until && stars > 0)) until = now + 5000;
+        else if (now >= until) until = 0;
+        return now < until;
+    }
+};
+
 constexpr int kTries = 5;
 constexpr uint64_t kAgainMs = 1000;
 

@@ -13,6 +13,18 @@ void check(const char* what, bool ok) {
 }
 
 int main() {
+    Pursuit p;
+    check("quiet outside", !p.update(0, true, false, 0));
+    check("unrelated stars do not start a robbery", !p.update(100, true, false, 1));
+    check("enter building", p.update(500, true, true, 0));
+    check("leave before dispatch", p.update(2500, true, false, 0));
+    check("late wanted level", p.update(4000, true, false, 2));
+    check("brief zero after leaving", p.update(6000, true, false, 0));
+    check("pursuit continues outdoors", p.update(8000, true, false, 1));
+    check("lost police", !p.update(13000, true, false, 0));
+    check("robber outside", p.update(14000, true, true, 0));
+    check("arrest overrides grace", !p.update(14100, false, true, 2));
+    check("release clears grace", !p.update(14200, true, false, 0));
     State s;
     see(s, 2);
     check("a star of our own is ours", s.earned == 2);
