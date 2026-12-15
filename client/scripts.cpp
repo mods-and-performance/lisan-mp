@@ -1585,7 +1585,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     return true;
 }
 
-void stopResource(const std::string& name) {
+void stopResource(std::string name) {  // by value: callers pass the VM's own name, which dies with the VM
     auto it = std::find_if(g_vms.begin(), g_vms.end(), [&](auto& v) { return v->name == name; });
     if (it == g_vms.end()) return;
     std::string arg = packOneString(name);

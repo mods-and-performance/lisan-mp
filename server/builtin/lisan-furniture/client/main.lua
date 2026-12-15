@@ -330,7 +330,7 @@ end)
 
 RegisterNUICallback('act', function(data, cb)
     if not panel then cb({}) return end
-    local requestId = ('fur:%d:%d'):format(GetGameTimer(), math.random(1, 1_000_000))
+    local requestId = ('fur:%d:%d'):format(GetGameTimer(), math.random(1, 1000000))
     if panel.kind == 'storage' then
         TriggerServerEvent('lisan-furniture:stash', panel.data, data.action, data.item, requestId)
     elseif panel.kind == 'safe' then

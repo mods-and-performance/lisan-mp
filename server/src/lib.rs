@@ -54,6 +54,8 @@ mod garages_tests;
 mod sea_air_tests;
 #[cfg(test)]
 mod phone_apps_tests;
+#[cfg(test)]
+mod client_lua_syntax_tests;
 pub mod streets;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
