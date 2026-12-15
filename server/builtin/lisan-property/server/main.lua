@@ -505,8 +505,14 @@ local function placeAt(player, p, label)
     if p then TeleportPlayer(player, p.x, p.y, p.z, p.h, label) end
 end
 
+-- Unsurveyed homes leave players in place. Keep a stable test area until restart.
+local devAnchors = {}
 local function doEnter(player, id, how)
     local d = Props[id]
+    if not d.spawn and not d.door and not devAnchors[id] and GetConvarInt('dev', 0) == 1
+        and IsOwner(player, id) and DoesEntityExist(GetPlayerPed(player)) then
+        devAnchors[id] = GetEntityCoords(GetPlayerPed(player))
+    end
     local prev = Inside[player] and Inside[player].prev or GetPlayerRoutingBucket(player)
     Inside[player] = { id = id, prev = prev }
     -- Until the interiors work lands the spawn is a placeholder: the door, in the property's own world.
@@ -602,7 +608,7 @@ function GetBuildZone(id)
     id = tostring(id or '')
     if not Owners[id] then return nil end
     local d = Props[id]
-  local anchor = d.spawn or d.door or { x = 0, y = 0, z = 0, h = 0 }
+    local anchor = d.spawn or d.door or devAnchors[id] or { x = 0, y = 0, z = 0, h = 0 }
     return {
         owner = 'property:' .. id,
         x = anchor.x, y = anchor.y, z = anchor.z,

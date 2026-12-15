@@ -7,7 +7,7 @@ function request(action, car, item) {
   if (pending) return;
   const id = Date.now() + '-' + ++seq;
   pending = id;
-  statusLine.textContent = 'Updating…';
+  statusLine.textContent = 'Updatingâ€¦';
   post('request', {id, action, car, item});
   setTimeout(() => {
     if (pending === id) {
@@ -31,7 +31,7 @@ function render({car, items}, error) {
     const section = document.createElement('section');
     lists.append(section);
     const title = document.createElement('h2');
-    title.textContent = trunk ? 'Trunk · #' + car : 'Backpack';
+    title.textContent = trunk ? 'Trunk Â· #' + car : 'Backpack';
     section.append(title);
     for (const row of Object.values(items || {})) {
       if (!!row.trunk !== trunk) continue;
@@ -40,7 +40,7 @@ function render({car, items}, error) {
         button.textContent = row.label;
         if (row.stack) {
           const count = document.createElement('strong');
-          count.textContent = '×' + row.count;
+          count.textContent = 'Ã—' + row.count;
           button.append(count);
         }
         const position = section.childElementCount - 1;
@@ -52,7 +52,7 @@ function render({car, items}, error) {
     if (section.childElementCount === 1) section.append('Empty');
   }
   select(column,index) || select(0,0) || select(1,0);
-  statusLine.textContent = error || (car ? 'Arrow keys to browse · Enter to move one' : 'Stand behind your unlocked car and reopen to access the trunk.');
+  statusLine.textContent = error || (car ? 'Arrow keys to browse Â· Enter to move one' : 'Stand behind your unlocked car and reopen to access the trunk.');
 }
 let toastTimer;
 window.onmessage = ({data}) => {
