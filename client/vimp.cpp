@@ -621,6 +621,8 @@ struct Remote {
     // Stage 2. For a vehicle, `ped` is the vehicle.
     uint16_t vehNet = 0;       // the vehicle this player is in (0: on foot), and the seat (-1 driver)
     int8_t seat = 0;
+    bool getaway = false, hunted = false, hasDrop = false;
+    float drop[3] = {};
     uint64_t lastSeatTry = 0, leaving = 0;
     int pinnedInterior = 0;    // floor guard: the interior at its pose we asked the game to keep loaded
     bool floating = false;     // floor guard: gravity off, held at the pose's height
@@ -846,6 +848,13 @@ bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
             logf("%s: %s", rm.name.c_str(), net ? ("in vehicle " + std::to_string(net) + ", seat " + std::to_string(seat)).c_str() : "on foot");
         rm.vehNet = net;
         rm.seat = seat;
+        rm.getaway = seat == -1 && d.size() >= 4 && (d[3] & 1);
+        rm.hunted = rm.getaway && (d[3] & 2);
+        rm.hasDrop = rm.getaway && d.size() == 16;
+        if (rm.hasDrop) {
+            std::memcpy(rm.drop, d.data() + 4, sizeof(rm.drop));
+            for (float x : rm.drop) if (!std::isfinite(x)) rm.hasDrop = false;
+        }
         rm.lastSeatTry = 0;
         return true;
     }

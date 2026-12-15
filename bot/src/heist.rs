@@ -106,6 +106,8 @@ pub struct Heister {
     ride: Ride,
     /// What we last said of our seat.
     sat: Option<(u16, i8)>,
+    escape_until: u64,
+    ride_node: Vec<u8>,
     tokens: u16,
     /// holdup: where it waits for the player; None once they came.
     post: Option<[f32; 3]>,
@@ -134,6 +136,41 @@ pub struct Heister {
 
 fn gap(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+}
+
+// NODE_VEHICLE keeps its three-byte prefix. Only a fleeing driver appends
+// flags (1 fleeing, 2 hunted) and, when available, the staged drop-off as three little-endian floats.
+fn ride_node(seat: Option<(u16, i8)>, view: &View, recent: bool, star: bool) -> Vec<u8> {
+    let (net, at) = seat.unwrap_or((0, 0));
+    let mut data = vehicle(net, at);
+    let active = view.role == ROLE_ROBBER && (matches!(view.phase, PHASE_ROBBING | PHASE_GETAWAY) || view.flags & VF_HEAT != 0);
+    let hunted = star || (active && view.flags & VF_HEAT != 0);
+    if at == WHEEL && (recent || active || hunted) {
+        data.push(if hunted { 3 } else { 1 });
+        if active && view.phase == PHASE_GETAWAY && view.flags & VF_DROP != 0 {
+            data.extend(view.at.into_iter().flat_map(f32::to_le_bytes));
+        }
+    }
+    data
+}
+
+#[test]
+fn getaway_seat_updates() {
+    let wheel = Some((6, WHEEL));
+    let mut v = View::default();
+    assert_eq!(ride_node(wheel, &v, false, false), vehicle(6, WHEEL));
+    assert_eq!(ride_node(wheel, &v, true, false), [6, 0, 255, 1]);
+    assert_eq!(ride_node(wheel, &v, false, true)[3], 3);
+    v.role = ROLE_ROBBER;
+    v.phase = PHASE_ROBBING;
+    assert_eq!(ride_node(wheel, &v, false, false).len(), 4);
+    v.phase = PHASE_GETAWAY;
+    v.flags = VF_DROP | VF_PLACE;
+    v.at = [10., 20., 30.];
+    let data = ride_node(wheel, &v, false, false);
+    assert_eq!(read_vehicle(&data), wheel);
+    assert_eq!(&data[4..], v.at.into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>());
+    assert_eq!(ride_node(Some((6, 0)), &v, true, false), vehicle(6, 0));
 }
 
 impl Heister {
@@ -206,6 +243,7 @@ impl Heister {
                 cl.send_blob(blob::KIND_HEIST, &[ACT_THREATEN]);
                 self.say(cl, "This is a robbery! Hold D-pad right to help, then take the cash.");
                 self.held = Some((h, now, now));
+                self.escape_until = now + 120_000;
             }
             "hit" => {
                 let near = cl.remotes.iter().filter(|(_, r)| r.kind == ENTITY_PED).filter_map(|(&n, r)| {
@@ -271,6 +309,11 @@ impl Heister {
             self.ride.step(&n);
         }
         let seat = self.ride.seat;
+        let node = ride_node(seat, &self.view, now < self.escape_until, self.star);
+        if seat != self.sat || (seat.is_some() && node != self.ride_node) {
+            cl.set_node(id, NODE_VEHICLE, node.clone());
+            self.ride_node = node;
+        }
         if seat != self.sat {
             let s = now as f32 / 1000.0;
             match seat {
@@ -278,8 +321,6 @@ impl Heister {
                 Some((net, at)) => println!("{s:7.1} ride: into car {net}, seat {at}"),
                 None => println!("{s:7.1} ride: out of the car"),
             }
-            let (net, at) = seat.unwrap_or((0, 0));
-            cl.set_node(id, NODE_VEHICLE, vehicle(net, at));
             if let (None, Some((net, at))) = (seat, self.sat) {
                 // Beside our door: the way there was by car.
                 if let Some(c) = pose(cl, net).filter(|c| gap(c.pos, self.here()) < 60.0) {
