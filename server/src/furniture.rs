@@ -76,9 +76,6 @@ impl Registry {
         Ok(GAIN)
     }
 
-    pub fn safe_keys(property_id: &str) -> (String, String) {
-        (format!("safe:{property_id}:cash"), format!("safe:{property_id}:dirty"))
-    }
 }
 
 pub fn install(

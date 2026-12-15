@@ -9,6 +9,7 @@ dependencies {
     'prompts',
     'lisan-emotes',
     'lisan-inventory',
+    'lisan-property',
 }
 
 shared_scripts {

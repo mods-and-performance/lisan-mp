@@ -28,7 +28,7 @@ local ADMIT_MS = 60000
 local Props = {}    -- id -> definition (properties.json)
 local Order = {}    -- ids in file order
 local Owners = {}   -- id -> { owner, ownerName, mode, price, acquiredAt, paidThrough, missed, remaining, instalment }
-local Settings = {} -- id -> { generation, locked, openHouse, crewId }
+local Settings = {} -- id -> { generation, locked, openHouse, crewId, keysBuild }
 local Keys = {}     -- id -> { [account] = name }
 local Guests = {}   -- id -> { [account] = name }
 local Safe = {}     -- id -> { clean, dirty }
@@ -67,7 +67,7 @@ end
 local function settingsOf(id)
     local s = Settings[id]
     if not s then
-        s = { generation = 0, locked = true, openHouse = false, crewId = nil }
+        s = { generation = 0, locked = true, openHouse = false, crewId = nil, keysBuild = false }
         Settings[id] = s
     end
     return s
@@ -196,7 +196,8 @@ local function ensureSchema()
             generation INTEGER NOT NULL DEFAULT 0,
             locked INTEGER NOT NULL DEFAULT 1,
             open_house INTEGER NOT NULL DEFAULT 0,
-            crew_id INTEGER
+            crew_id INTEGER,
+            keys_build INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS property_keys (
             property_id TEXT NOT NULL,
@@ -233,6 +234,15 @@ local function ensureSchema()
         CREATE INDEX IF NOT EXISTS property_claims_account ON property_claims(account);
     ]], {}, function(_, err)
         if err then print(('schema: %s'):format(err)) end
+        MySQL.query('PRAGMA table_info(property_settings)', {}, function(rows)
+            local has = false
+            for _, row in ipairs(rows or {}) do
+                if row.name == 'keys_build' then has = true break end
+            end
+            if not has then
+                MySQL.rawExecute('ALTER TABLE property_settings ADD COLUMN keys_build INTEGER NOT NULL DEFAULT 0', {}, logErr('migrate keys_build'))
+            end
+        end)
     end)
 end
 
@@ -262,10 +272,11 @@ end
 
 local function saveSettings(id)
     local s = settingsOf(id)
-    MySQL.update([[INSERT INTO property_settings (property_id, generation, locked, open_house, crew_id) VALUES (?, ?, ?, ?, ?)
+    MySQL.update([[INSERT INTO property_settings (property_id, generation, locked, open_house, crew_id, keys_build) VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(property_id) DO UPDATE SET generation = excluded.generation, locked = excluded.locked,
-            open_house = excluded.open_house, crew_id = excluded.crew_id]],
-        { id, s.generation, s.locked and 1 or 0, s.openHouse and 1 or 0, s.crewId or 0 }, logErr('save settings'))
+            open_house = excluded.open_house, crew_id = excluded.crew_id, keys_build = excluded.keys_build]],
+        { id, s.generation, s.locked and 1 or 0, s.openHouse and 1 or 0, s.crewId or 0, s.keysBuild and 1 or 0 },
+        logErr('save settings'))
 end
 
 local function loadState(done)
@@ -296,6 +307,7 @@ local function loadState(done)
             Settings[r.property_id] = {
                 generation = tonumber(r.generation) or 0, locked = (tonumber(r.locked) or 1) ~= 0,
                 openHouse = (tonumber(r.open_house) or 0) ~= 0, crewId = (tonumber(r.crew_id) or 0) > 0 and tonumber(r.crew_id) or nil,
+                keysBuild = (tonumber(r.keys_build) or 0) ~= 0,
             }
         end
         step()
@@ -501,6 +513,7 @@ local function doEnter(player, id, how)
     placeAt(player, d.spawn or d.door, d.name)
     SetPlayerRoutingBucket(player, bucketFor(id))
     TriggerEvent('propertyEntered', player, id, how)
+    TriggerClientEvent('lisan-house:inside', player, id)
     return true, how
 end
 
@@ -551,9 +564,53 @@ function Exit(player)
     SetPlayerRoutingBucket(player, i.prev or 0)
     if d then placeAt(player, d.door, d.name) end
     TriggerEvent('propertyExited', player, i.id)
+    TriggerClientEvent('lisan-house:inside', player, nil)
     return true
 end
 exports('Exit', Exit)
+
+local function buildRadius()
+    return math.min(50, math.max(4, convarInt('property_build_radius', 24, 4)))
+end
+
+--- Whether a player may open build mode inside this property (owner, or key holder when the owner allows it).
+function CanBuild(player, id)
+    id = tostring(id or '')
+    if not Owners[id] or GetInside(player) ~= id then return false end
+    if IsOwner(player, id) then return true end
+    if not HasKey(player, id) then return false end
+    return settingsOf(id).keysBuild
+end
+exports('CanBuild', CanBuild)
+
+function IsKeysBuild(id)
+    return settingsOf(tostring(id or '')).keysBuild
+end
+exports('IsKeysBuild', IsKeysBuild)
+
+function SetKeysBuild(player, id, on)
+    local pid = ownerCheck(player, id)
+    if not pid then return false, 'not yours' end
+    settingsOf(pid).keysBuild = on and true or false
+    saveSettings(pid)
+    return true
+end
+exports('SetKeysBuild', SetKeysBuild)
+
+--- Build-mode bounds for a property: centre, radius, routing bucket, and owner string (`property:<id>`).
+function GetBuildZone(id)
+    id = tostring(id or '')
+    if not Owners[id] then return nil end
+    local d = Props[id]
+  local anchor = d.spawn or d.door or { x = 0, y = 0, z = 0, h = 0 }
+    return {
+        owner = 'property:' .. id,
+        x = anchor.x, y = anchor.y, z = anchor.z,
+        radius = buildRadius(),
+        bucket = bucketFor(id),
+    }
+end
+exports('GetBuildZone', GetBuildZone)
 
 -- ---- ownership --------------------------------------------------------------------------------------------------------
 --- Money owed to an account: written down first, then paid by account (online or not). A claim whose payment fails
@@ -1129,7 +1186,7 @@ local function money(n) return ('$%s'):format(tostring(math.floor(n or 0)):rever
 
 local HELP = '/property list | info <id> | buy|rent|mortgage <id> | sell|endrent <id> | transfer <id> <player> | '
     .. 'enter <id> | exit | lock|unlock <id> | key|unkey <id> <player> | guest|unguest <id> <player> | ring <id> | '
-    .. 'letin <id> <player> | openhouse|crew <id> on|off | store|take <item> <n> | safe | deposit|withdraw clean|dirty <n>'
+    .. 'letin <id> <player> | openhouse|crew|keysbuild <id> on|off | store|take <item> <n> | safe | deposit|withdraw clean|dirty <n>'
 
 local function reportCb(src, okText)
     return function(ok, err, extra)
@@ -1199,10 +1256,12 @@ RegisterCommand('property', function(src, args)
     elseif sub == 'letin' and id and args[3] then
         local ok, err = LetIn(src, id, tonumber(args[3]))
         line(src, ok ~= false, err, 'Let in.')
-    elseif (sub == 'openhouse' or sub == 'crew') and id and args[3] then
+    elseif (sub == 'openhouse' or sub == 'crew' or sub == 'keysbuild') and id and args[3] then
         local on = args[3] == 'on'
-        local ok, err = (sub == 'openhouse' and SetOpenHouse or SetCrewAccess)(src, id, on)
-        line(src, ok, err, ('%s %s.'):format(sub == 'openhouse' and 'Open house' or 'Crew access', on and 'on' or 'off'))
+        local fn = sub == 'openhouse' and SetOpenHouse or sub == 'crew' and SetCrewAccess or SetKeysBuild
+        local ok, err = fn(src, id, on)
+        local label = sub == 'openhouse' and 'Open house' or sub == 'crew' and 'Crew access' or 'Keys build'
+        line(src, ok, err, ('%s %s.'):format(label, on and 'on' or 'off'))
     elseif (sub == 'store' or sub == 'take') and args[2] and args[3] then
         local here = GetInside(src)
         if not here then return say(src, 'Go inside first.') end
