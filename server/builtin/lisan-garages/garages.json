@@ -1,0 +1,27 @@
+{
+  "_comment": "Garages and vehicle places (docs/GARAGES.md). Points are [x, y, z, heading in degrees] or null while unknown (TODO: survey in game; while null the place works from anywhere). Garage ids are lisan-property ids of kind garage. Prices in dollars.",
+  "defaults": { "bays": 2, "maxBays": 4, "upgradeBays": 1, "upgradePrice": 20000 },
+  "garages": {
+    "gellhorn-lockup": { "bays": 2, "maxBays": 4, "upgradeBays": 1, "upgradePrice": 15000, "bayPoints": null, "exit": null },
+    "vc-garage-10": { "bays": 10, "maxBays": 16, "upgradeBays": 2, "upgradePrice": 45000, "bayPoints": null, "exit": null }
+  },
+  "lots": [
+    { "id": "gellhorn-lot", "name": "Port Gellhorn long-term parking", "area": "Port Gellhorn", "entry": null, "exit": null, "price": 250, "bays": 3 },
+    { "id": "vc-airport-lot", "name": "Airport parking", "area": "Vice City", "entry": null, "exit": null, "price": 600, "bays": 6 }
+  ],
+  "lotRefuseClasses": [ "boat", "helicopter", "plane" ],
+  "impound": { "name": "Vice City impound lot", "entry": null, "exit": null },
+  "dealership": { "name": "Vice City Motors", "showroom": null, "testDrive": null, "delivery": null },
+  "shops": [
+    { "id": "vc-customs", "name": "Vice City customs", "entry": null },
+    { "id": "gellhorn-customs", "name": "Gellhorn body shop", "entry": null }
+  ],
+  "shopCatalog": {
+    "_comment": "Paint takes the game's colour item hashes (the 'look: our car' client log shows a car's preset and colours). Mods take VI slot and item hashes: none are surveyed yet, so the list is empty (unverified, docs/VEHICLES.md).",
+    "paint": 2500,
+    "plate": 1500,
+    "repair": 750,
+    "paints": [],
+    "mods": []
+  }
+}

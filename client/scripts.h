@@ -48,6 +48,8 @@ struct Env {
         float half[3];  // half sizes of its box: across, along, up
     };
     std::vector<Target> (*targets)() = nullptr;
+    // Delete a car this game holds (a parked stolen car: lisan-garages). Whether it is gone.
+    bool (*deleteVehicle)(Entity car) = nullptr;
 };
 
 void init(const Env& env, const std::string& dataDir);

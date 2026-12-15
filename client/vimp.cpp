@@ -6777,6 +6777,10 @@ void scriptMain() {
         scripts::Env env;
         env.emote = emotes::request;
         env.vehicle = garage::script;
+        env.deleteVehicle = [](Entity car) {
+            garage::eraseCar(car);
+            return !ENTITY::DOES_ENTITY_EXIST(car);
+        };
         env.outfit = clothes::scriptOutfit;
         env.sendBlob = [](uint8_t kind, const std::vector<uint8_t>& body) { sendBlob(kind, body); };
         env.log = [](const char* line) { logf("%s", line); };

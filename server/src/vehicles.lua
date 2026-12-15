@@ -65,11 +65,25 @@ if host.give_car then
         local id = host.give_car(p,model)
         return id and spawn(p,id,x,y,z,h) and id or 0
     end
+    -- The preset: the game's number for the variant, paint and fitted parts together (docs/VEHICLES.md).
+    function GetVehiclePaintPreset(car)
+        local b = host.vehicle(car)
+        return b and string.unpack('<I4',b,17) or 0
+    end
+    function SetVehiclePaintPreset(car, preset)
+        return change(car,16,string.pack('<I4',preset & 0xffffffff))
+    end
     host.garage = {
         GiveVehicle = host.give_car,
         ListVehicles = host.list_cars,
         SpawnVehicle = spawn,
         StoreVehicle = function(p,id) return host.move_car(p,id,'store') end,
         ReleaseVehicle = function(p,id) return host.move_car(p,id,'release') end,
+        -- Without the owner (lisan-garages): every car, one car, impound, delete, the car a player sits in.
+        ListAllVehicles = host.all_cars,
+        GetVehicleInfo = host.car_info,
+        ImpoundVehicle = function(id) return host.admin_car(id,'impound') end,
+        DeleteVehicle = function(id) return host.admin_car(id,'delete') end,
+        GetPlayerVehicle = host.riding,
     }
 end

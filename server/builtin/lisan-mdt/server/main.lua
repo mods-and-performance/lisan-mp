@@ -316,6 +316,12 @@ RegisterNetEvent('lisan-mdt:rpc', function(reqId, method, args)
         closeBolo(src, args, reqId)
     elseif method == 'dispatch.list' then
         listDispatch(src, reqId)
+    elseif method:sub(1, 9) == 'vehicles.' then
+        -- Plate checks and impound: lisan-garages answers (docs/GARAGES.md).
+        if GetResourceState('lisan-garages') ~= 'started' then return fail(reqId, 'vehicles are not available on this server') end
+        exports['lisan-garages']:PoliceCall(src, method, args, function(data, err)
+            TriggerClientEvent('lisan-mdt:rpc:reply', src, reqId, err and { ok = false, error = tostring(err) } or { ok = true, data = data or {} })
+        end)
     else
         fail(reqId, 'unknown method')
     end

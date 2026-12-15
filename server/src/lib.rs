@@ -28,6 +28,8 @@ pub mod pvp;
 pub mod resources;
 pub mod routing;
 pub mod script;
+#[cfg(test)]
+mod garages_tests;
 pub mod streets;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
