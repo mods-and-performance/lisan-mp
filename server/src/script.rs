@@ -946,9 +946,9 @@ impl Runtime {
         };
         for id in ids {
             let principals = Self::principals(&h, id);
-            let body = core.menu.lock().unwrap().sync_body_if_changed(id, &h.acl, &principals, dev);
-            if let Some(body) = body {
-                core.menu_sync_to(id, body);
+            let body = core.menu.lock().unwrap().sync_with_count(id, &h.acl, &principals, dev);
+            if let Some((body, count)) = body {
+                core.menu_sync_to(id, body, count);
             }
         }
     }

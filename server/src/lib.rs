@@ -68,6 +68,8 @@ mod phone_apps_tests;
 mod client_lua_syntax_tests;
 #[cfg(test)]
 mod menu_pick_tests;
+#[cfg(test)]
+mod menu_delivery_tests;
 pub mod streets;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -387,9 +389,10 @@ impl Core {
         self.place_dev || self.object_dev
     }
 
-    pub fn menu_sync_to(&mut self, id: u16, body: Vec<u8>) {
+    pub fn menu_sync_to(&mut self, id: u16, body: Vec<u8>, count: usize) {
         if self.players.get(&id).is_some_and(|p| p.menu) {
             self.blob_to(id, blob::KIND_MENU, &body);
+            self.log.push(format!("menu: sent {count} rows to {id}"));
         }
     }
 
@@ -719,6 +722,7 @@ impl Core {
         if body.is_empty() {
             if let Some(p) = self.players.get_mut(&id) {
                 p.menu = true;
+                self.log.push(format!("menu: hello {id}"));
             }
             self.menu.lock().unwrap().invalidate_player(id);
             return;

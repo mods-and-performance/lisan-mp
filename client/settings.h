@@ -666,15 +666,11 @@ void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         return;
     }
     if (g_tab == kActionsTab && (key == VK_GAMEPAD_LEFT_TRIGGER || key == VK_OEM_4)) {
-        actionmenu::nav().reset();
-        actionmenu::categoryStep(-1);
-        g_tabSel[g_tab] = 0;
+        actionmenu::categoryStep(-1, g_tabSel[g_tab]);
         return;
     }
     if (g_tab == kActionsTab && (key == VK_GAMEPAD_RIGHT_TRIGGER || key == VK_OEM_6)) {
-        actionmenu::nav().reset();
-        actionmenu::categoryStep(1);
-        g_tabSel[g_tab] = 0;
+        actionmenu::categoryStep(1, g_tabSel[g_tab]);
         return;
     }
     if (g_tab == kActionsTab && (key == VK_BACK || key == VK_DELETE)) {
@@ -689,11 +685,10 @@ void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         if (key == VK_UP || key == VK_GAMEPAD_DPAD_UP) sel = (sel + n - 1) % n;
         else if (key == VK_DOWN || key == VK_GAMEPAD_DPAD_DOWN) sel = (sel + 1) % n;
         else if (key == VK_LEFT || key == VK_GAMEPAD_DPAD_LEFT) {
-            if (!actionmenu::nav().back()) { actionmenu::categoryStep(-1); sel = 0; }
+            if (!actionmenu::nav().back()) { actionmenu::categoryStep(-1, sel); }
         } else if ((key == VK_RIGHT || key == VK_GAMEPAD_DPAD_RIGHT) && actionmenu::nav().parent().empty() &&
                    !(rows[sel] && gamemenu::hasChildren(actionmenu::cat(), rows[sel]->id))) {
-            actionmenu::categoryStep(1);
-            sel = 0;
+            actionmenu::categoryStep(1, sel);
         } else if (key == VK_RIGHT || key == VK_GAMEPAD_DPAD_RIGHT || key == VK_RETURN || key == VK_SPACE || key == VK_GAMEPAD_A) {
             if (rows[sel]) {
                 actionmenu::activate(*rows[sel]);

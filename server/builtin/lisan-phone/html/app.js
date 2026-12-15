@@ -1229,9 +1229,7 @@ async function probePhoneApp(app) {
 window.addEventListener('message', e => {
   const d = e.data || {};
   if (d.action === 'selftest') {
-    if (d.app === 'close') {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    } else probePhoneApp(d.app);
+    probePhoneApp(d.app);
     return;
   }
   if (d.action === 'visibility') {

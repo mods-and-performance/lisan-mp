@@ -58,7 +58,7 @@ void runTour(Ped me, uint64_t now) {
     static Runner r;
     static std::string outside;
     static uint32_t clockAtClose;
-    static bool started = false;
+    static bool started = false, entered = false, lostCamera = false, escapeHeld = false;
     if (r.step == Done) return;
     if (!started) {
         if (!unattendedReady(me) || g_myId < 0) return;
@@ -82,6 +82,10 @@ void runTour(Ped me, uint64_t now) {
                radar_rt::readMinimap().ok, "minimap unavailable or radar guard inactive");
         break;
     case Open:
+        if (settings::g_open || ui::g_menuOpen) {
+            result("F2 opens", false, "deck already open", true);
+            break;
+        }
         deckKey(VK_F2);
         result("F2 opens", settings::g_open && ui::g_menuOpen, "deck closed", true);
         break;
@@ -100,7 +104,8 @@ void runTour(Ped me, uint64_t now) {
             bank = false;
             r.sent = pickRow("dev.bank1m");
         }
-        result("Dev bank", r.sent && bank, r.sent ? "no exact server balance reply" : "missing Dev action");
+        result("Dev bank", r.sent && bank, r.sent ? "no exact server balance reply" :
+               tourRow("dev.bank1m") ? "Dev action unreachable" : "missing Dev action");
         break;
     case Door: {
         if (!me.valid()) { result("bungalow door", false, "missing player"); break; }
@@ -117,7 +122,7 @@ void runTour(Ped me, uint64_t now) {
     case Buy: {
         if (!r.sent) r.sent = pickRow(home + ".buy");
         auto row = tourRow(home);
-        result("Home buy", r.sent && row && row->label.find("(Yours)") != std::string::npos,
+        result("Home buy", r.sent && row && !tourRow(home + ".buy") && row->label.find("(Yours)") != std::string::npos,
                r.sent ? "ownership not confirmed" : "buy row unavailable");
         break;
     }
@@ -127,13 +132,14 @@ void runTour(Ped me, uint64_t now) {
             r.sent = pickRow(home + ".enter");
         }
         auto inside = tourRow("dyn.entered");
-        result("Home enter", r.sent && !bucket.empty() && bucket != outside && inside &&
-               inside->label == "Inside: ambrosia-bungalow", "no bungalow bucket transition");
+        entered = r.sent && !bucket.empty() && bucket != outside && inside &&
+                  inside->label == "Inside: ambrosia-bungalow";
+        result("Home enter", entered, "no bungalow bucket transition");
         break;
     }
     case Exit:
         if (!r.sent) r.sent = pickRow("home.exit");
-        result("Home exit", r.sent && !outside.empty() && bucket == outside && !tourRow("dyn.entered"),
+        result("Home exit", entered && r.sent && !outside.empty() && bucket == outside && !tourRow("dyn.entered"),
                "original routing bucket not restored");
         break;
     case CloseMenu:
@@ -146,17 +152,38 @@ void runTour(Ped me, uint64_t now) {
                 result(name, false, "missing pad hook or UI already closed", true);
                 break;
             }
+            if (phoneOpen && !nui::selftestPageInFront()) {
+                result(name, false, "phone window never took foreground");
+                break;
+            }
             logf("selftest: checking %s", name);
             clockAtClose = MISC::GET_GAME_TIMER();
             pulse();
-            if (phoneOpen) nui::send("lisan-phone", R"({"action":"selftest","app":"close"})");
+            if (phoneOpen) {
+                if (!nui::sendSelftestEscape(true)) {
+                    result(name, false, "page not foreground or Escape injection failed", true);
+                    break;
+                }
+                escapeHeld = true;
+            } else deckKey(VK_GAMEPAD_B);
+            lostCamera = false;
+            r.since = now;
             r.sent = true;
+            break;
         }
+        if (escapeHeld && (age >= 100 || !nui::focused())) {
+            escapeHeld = false;
+            if (!nui::sendSelftestEscape(false)) {
+                result(name, false, "Escape release failed", true);
+                break;
+            }
+        }
+        if (radar_rt::guardedGameplayCam() != 1) lostCamera = true;
         // The deck deliberately holds input for twenty frames after release.
         if (age < 1800 || (!phoneOpen && ui::g_menuOpen && age < 5000)) break;
         bool closed = !nui::focused() && !settings::g_open && !ui::g_menuOpen;
         uint32_t elapsed = uint32_t(MISC::GET_GAME_TIMER()) - clockAtClose;
-        result(name, closed && elapsed >= age / 2 && radar_rt::guardedGameplayCam() == 1,
+        result(name, closed && elapsed >= age / 2 && !lostCamera,
                closed ? "possible pause: game clock or camera stopped" : "UI still open", true);
         break;
     }
@@ -165,6 +192,7 @@ void runTour(Ped me, uint64_t now) {
             result("F1 phone", false, "focus was already held", true);
             break;
         }
+        if (!r.sent) nui::requestSelftestForeground();
         f1 = !r.sent;
         r.sent = true;
         if (age > 0 && !f1) result("F1 phone", nui::focused(), "no NUI focus");
@@ -186,15 +214,25 @@ void runTour(Ped me, uint64_t now) {
     }
     case Emote:
         if (!r.sent) {
-            ui::onKey(ui::g_chatKey, 1, 0, FALSE, FALSE, FALSE, FALSE);
-            if (ui::g_typing) {
-                ui::g_entry = "/e cower";
-                ui::onKey(VK_RETURN, 1, 0, FALSE, FALSE, FALSE, FALSE);
+            if (!me.valid() || ui::g_typing || ui::g_menuOpen || nui::focused() || emotes::local.code == 2 ||
+                TASK::GET_IS_TASK_ACTIVE(me, 130)) {
+                result("emote cower", false, "chat blocked or already cowering", true);
+                break;
             }
+            ui::onKey(ui::g_chatKey, 1, 0, FALSE, FALSE, FALSE, FALSE);
+            if (!ui::g_typing) {
+                result("emote cower", false, "chat did not open", true);
+                break;
+            }
+            ui::g_entry = "/e cower";
+            ui::onKey(VK_RETURN, 1, 0, FALSE, FALSE, FALSE, FALSE);
             r.sent = true;
         }
-        result("emote cower", me.valid() && emotes::local.code == 2 && emotes::guardedInt(4, me, 0) == 1,
-               "ped did not report cowering");
+        // docs/EMOTES.md: cower starts tasks 46 + 130 while _IS_PED_COWERING
+        // stays false. Duck shares 46 but starts 131 instead of 130.
+        result("emote cower", me.valid() && emotes::local.ped == me && emotes::local.code == 2 &&
+               TASK::GET_IS_TASK_ACTIVE(me, 46) && TASK::GET_IS_TASK_ACTIVE(me, 130),
+               emotes::local.code == 2 ? "ped did not report cowering" : "command rejected or emote cancelled");
         break;
     case Scripts:
         result("clean scripts", scripts::lastError().empty(), "see client Lua errors above", true);

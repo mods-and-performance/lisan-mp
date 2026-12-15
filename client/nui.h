@@ -33,6 +33,9 @@ void send(const std::string& res, const std::string& json);
 void setFocus(const std::string& res, bool focus, bool cursor);
 void setKeepInput(const std::string& res, bool keep);
 bool focused();
+bool selftestPageInFront();
+void requestSelftestForeground();
+bool sendSelftestEscape(bool down);
 void requestGameClose(); // Post WM_CLOSE to this process's game window.
 bool keepingInput();
 

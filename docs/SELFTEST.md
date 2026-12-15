@@ -2,7 +2,7 @@
 
 Run from a Windows checkout with the perf-test layer installed under
 `%LOCALAPPDATA%\Programs\CNF-Larp-rx7700xt-perf-test`, a working saved game,
-WebView2, NUI enabled, and the usual F1 and F2 bindings. Leave the game closed
+WebView2, NUI enabled, and the usual F1 and F2 bindings. Keep the game in front during the phone test. Leave the game closed
 and TCP and UDP port 7799 free. The layer must load mods. With SDL-only input
 leave the controller connected so larp polls it. No button presses are needed.
 
@@ -59,12 +59,14 @@ gives the game time to close, then cleans up those processes only.
   each phone button must open its view, complete a successful data request and
   render a visible list row. Valid empty lists can show an empty-state row.
   The page reports through its Lua NUI callback.
-* Circle goes through the pad hooks. The phone also receives the corresponding
-  Escape event in the page. This build has no named pause-menu native. The
+* Circle goes through the pad hooks and the deck key handler. For the phone,
+  the runner waits for the page window to take the foreground and sends Escape
+  through SendInput, releasing it across the focus change. This build has no named pause-menu native. The
   runner checks UI release, gameplay camera and advancing game time over at
   least 1.8 seconds. A pause that stops script ticks entirely leaves a
   `selftest: checking` line and causes a launcher timeout.
-* The chat handler submits `/e cower` and the ped must report cowering.
+* The chat handler submits `/e cower` and checks for a new cower task
+  (46 and 130 together, as recorded in EMOTES.md).
   The runner checks Lua errors, flushes `selftest: done N pass M fail` and
   requests window close only with `--vimp selftest_quit=1`.
 

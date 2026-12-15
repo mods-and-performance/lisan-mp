@@ -35,7 +35,18 @@ inline void onBlob(const std::vector<uint8_t>& body) {
     std::string json;
     if (!gamemenu::readSync(body, json)) return;
     std::string err;
-    if (!cat().loadJson(json, &err) && env().log) env().log("menu: parse failed: " + err);
+    if (!cat().loadJson(json, &err)) {
+        if (env().log) env().log("menu: parse failed: " + err);
+        return;
+    }
+    if (!env().log) return;
+    std::string categories;
+    for (auto name : gamemenu::kCategories) {
+        auto count = std::count_if(cat().rows.begin(), cat().rows.end(),
+                                   [&](const auto& row) { return row.cat == name; });
+        if (count) categories += (categories.empty() ? "" : ", ") + std::string(name) + "=" + std::to_string(count);
+    }
+    env().log("menu: loaded " + std::to_string(cat().rows.size()) + " rows (" + categories + ")");
 }
 
 inline void hello() { env().sendBlob(gamemenu::KIND_MENU, {}); }
@@ -45,7 +56,9 @@ inline const char* categoryName() {
     return gamemenu::kCategories[i];
 }
 
-inline void categoryStep(int dir) {
+inline void categoryStep(int dir, int& selection) {
+    selection = 0;
+    nav().stack.clear();
     nav().category = (nav().category + dir + gamemenu::kCategoryCount) % gamemenu::kCategoryCount;
 }
 

@@ -561,6 +561,31 @@ void requestGameClose() {
 }
 
 bool focused() { return g_focused; }
+
+bool selftestPageInFront() {
+    HWND page = reinterpret_cast<HWND>(g_helperHwnd.load());
+    return focused() && page && IsWindowVisible(page) && GetForegroundWindow() == page;
+}
+
+void requestSelftestForeground() {
+    if (HWND game = gameWindow()) {
+        if (IsIconic(game)) ShowWindowAsync(game, SW_RESTORE);
+        SetForegroundWindow(game);
+    }
+}
+
+// Match the NUI pad host's virtual key, scan code and input tag. Always
+// release after a successful down, even when focus has returned to the game.
+bool sendSelftestEscape(bool down) {
+    if (down && !selftestPageInFront()) return false;
+    INPUT key{};
+    key.type = INPUT_KEYBOARD;
+    key.ki.wVk = VK_ESCAPE;
+    key.ki.wScan = static_cast<WORD>(MapVirtualKeyW(VK_ESCAPE, MAPVK_VK_TO_VSC));
+    key.ki.dwExtraInfo = 0x56494D50;
+    key.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP;
+    return SendInput(1, &key, sizeof(INPUT)) == 1;
+}
 bool keepingInput() { return g_keep; }
 
 std::vector<Callback> takeCallbacks() {

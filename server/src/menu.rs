@@ -53,6 +53,9 @@ fn hash_rows(rows: &[Row]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for r in rows {
         r.id.hash(&mut h);
+        r.category.hash(&mut h);
+        r.hint.hash(&mut h);
+        r.local_only.hash(&mut h);
         r.label.hash(&mut h);
         r.run.hash(&mut h);
         r.parent.hash(&mut h);
@@ -74,7 +77,6 @@ impl Menus {
 
     pub fn set_dynamic(&mut self, player: u16, rows: Vec<Row>) {
         self.dynamic.insert(player, rows);
-        self.sent_hash.remove(&player);
     }
 
     pub fn clear_player(&mut self, player: u16) {
@@ -127,6 +129,10 @@ impl Menus {
 
     pub fn sync_json(&self, player: u16, acl: &Acl, principals: &[String], dev: bool) -> String {
         let rows = self.player_rows(player, acl, principals, dev);
+        Self::encode_rows(&rows)
+    }
+
+    fn encode_rows(rows: &[Row]) -> String {
         let mut s = String::from("{\"v\":1,\"rows\":[");
         for (i, r) in rows.iter().enumerate() {
             if i > 0 {
@@ -149,14 +155,19 @@ impl Menus {
 
     /// Returns `Some(body)` when the catalogue changed since the last send for this player.
     pub fn sync_body_if_changed(&mut self, player: u16, acl: &Acl, principals: &[String], dev: bool) -> Option<Vec<u8>> {
+        self.sync_with_count(player, acl, principals, dev).map(|(body, _)| body)
+    }
+
+    pub(crate) fn sync_with_count(
+        &mut self, player: u16, acl: &Acl, principals: &[String], dev: bool,
+    ) -> Option<(Vec<u8>, usize)> {
         let rows = self.player_rows(player, acl, principals, dev);
         let h = hash_rows(&rows);
         if self.sent_hash.get(&player) == Some(&h) {
             return None;
         }
         self.sent_hash.insert(player, h);
-        let json = self.sync_json(player, acl, principals, dev);
-        Some(blob::menu_sync(&json))
+        Some((blob::menu_sync(&Self::encode_rows(&rows)), rows.len()))
     }
 
     pub fn force_sync_body(&mut self, player: u16, acl: &Acl, principals: &[String], dev: bool) -> Vec<u8> {
