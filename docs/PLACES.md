@@ -53,6 +53,7 @@ On first run when `places.json` does not exist, the server seeds it from [`data/
       "interior_origin": [101.0, 201.0, 15.0],
       "ipls": [],
       "entity_sets": [],
+      "styles": [],
       "source": "in_game_editor",
       "notes": ""
     }

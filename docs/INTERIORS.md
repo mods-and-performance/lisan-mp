@@ -179,6 +179,7 @@ Field definitions:
 - `interior_id`, `interior_name`, `interior_hash`: runtime MLO handle, archetype/ymap name, and namehash from `GET_INTERIOR_LOCATION_AND_NAMEHASH` (`null` until captured).
 - `ipls`: optional array of IPL/IMAP hashes (`"0x..."`) to request before entering.
 - `entity_sets`: optional array of entity set names or hex hashes to pass to `ACTIVATE_INTERIOR_ENTITY_SET`.
+- `styles`: optional array of `{ "id", "label", "entity_set" }` choices for per-owner interior looks (`docs/HOUSE_CUSTOM.md`).
 
 ### 4.2 Current Catalogue Inventory
 

@@ -26,6 +26,8 @@ mod objects;
 mod build_tests;
 #[cfg(test)]
 mod social_tests;
+#[cfg(test)]
+mod house_custom_tests;
 mod furniture;
 pub mod inventory;
 pub mod oxmysql;

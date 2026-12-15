@@ -459,7 +459,7 @@ local function saveSettings(id)
 end
 
 local function loadState(done)
-    local pending = 5
+    local pending = 6
     local function step()
         pending = pending - 1
         if pending == 0 and done then done() end
@@ -511,6 +511,11 @@ local function loadState(done)
         end
         step()
     end)
+    if HouseCustom and HouseCustom.load then
+        HouseCustom.load(step)
+    else
+        step()
+    end
 end
 
 -- ---- queries ----------------------------------------------------------------------------------------------------------
@@ -568,6 +573,9 @@ local function packProperty(id, viewerAccount)
             p.safe = { clean = safe.clean, dirty = safe.dirty }
             p.sellback = math.max(0, math.floor(o.price * sellbackBp() / 10000) - (o.remaining or 0))
         end
+    end
+    if HouseCustom and HouseCustom.pack then
+        p = HouseCustom.pack(id, viewerAccount, p)
     end
     return p
 end
@@ -712,6 +720,7 @@ local function doEnter(player, id, how)
     Inside[player] = { id = id, prev = prev, usedPlace = usedPlace, placeId = coords.placeId }
     TriggerEvent('propertyEntered', player, id, how)
     TriggerClientEvent('lisan-house:inside', player, id)
+    if HouseCustom then HouseCustom.onEnter(player, id, how) end
     return true, how
 end
 
@@ -879,6 +888,7 @@ local function release(id, reason)
     saveOwner(id)
     saveSettings(id)
     freeBucket(id)
+    if HouseCustom then HouseCustom.onRelease(id) end
     TriggerEvent('propertyReleased', id, o.owner, reason)
 end
 
@@ -1224,8 +1234,12 @@ function Ring(player, id)
     if Rang[id][player] and t - Rang[id][player] < RING_COOLDOWN_MS then return false, 'wait a moment' end
     Rang[id][player] = t
     local who = GetPlayerName(player) or ('#' .. player)
-    notifyResidents(id, { kind = 'doorbell', property = id, title = Props[id].name, from = who, fromId = player },
-        ('%s (#%d) rings at %s. /property letin %s %d'):format(who, player, Props[id].name, id, player))
+    if HouseCustom and HouseCustom.onRing then
+        HouseCustom.onRing(id, player, who)
+    else
+        notifyResidents(id, { kind = 'doorbell', property = id, title = Props[id].name, from = who, fromId = player },
+            ('%s (#%d) rings at %s. /property letin %s %d'):format(who, player, Props[id].name, id, player))
+    end
     TriggerEvent('propertyDoorbell', id, player)
     return true
 end
@@ -1391,6 +1405,8 @@ function PhoneCall(src, method, args, cb)
         result(RemoveKey(src, id, args.account))
     elseif method == 'homes.ring' then
         result(Ring(src, id))
+    elseif HouseCustom and HouseCustom.phone(src, method, args, cb) then
+        -- handled by house customization
     else
         cb(nil, 'unknown method')
     end
@@ -1614,10 +1630,35 @@ RegisterCommand('property', function(src, args)
     end
 end, false)
 
+-- ---- house customization context --------------------------------------------------------------------------------------
+if HouseCustom and HouseCustom.bind then
+    HouseCustom.bind({
+        Props = Props,
+        Owners = Owners,
+        Buckets = Buckets,
+        settingsOf = settingsOf,
+        saveSettings = saveSettings,
+        playerAccount = playerAccount,
+        GetPlayersInside = GetPlayersInside,
+        IsOwner = IsOwner,
+        HasKey = HasKey,
+        GetInside = GetInside,
+        LetIn = LetIn,
+        notifyResidents = notifyResidents,
+        moneyErr = moneyErr,
+        nextRequest = nextRequest,
+        RemoveMoney = RemoveMoney,
+        onlineByAccount = onlineByAccount,
+        now = now,
+        packProperty = packProperty,
+    })
+end
+
 -- ---- lifecycle --------------------------------------------------------------------------------------------------------
 AddEventHandler('onResourceStart', function(name)
     if name ~= RES then return end
     loadDefinitions()
+    if HouseCustom and HouseCustom.ensureSchema then HouseCustom.ensureSchema() end
     ensureSchema()
     loadState(function()
         Ready = true

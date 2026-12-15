@@ -115,7 +115,10 @@ RegisterNetEvent('lisan-furniture:use', function(objectId, mode)
     elseif use == 'light' then
         local lit = not (prop.state and (prop.state.lit == true or prop.state.lit == 1))
         objects:SetState(objectId, 'lit', lit)
-        TriggerClientEvent('lisan-furniture:light', -1, objectId, lit)
+        local preset = prop.state and prop.state.lp or 'warm'
+        TriggerClientEvent('lisan-furniture:light', -1, objectId, lit, preset)
+    elseif use == 'art' then
+        notice(player, prop.state and prop.state.img and ('Photo: ' .. tostring(prop.state.img)) or 'Empty frame (set a photo from Homes)')
     end
 end)
 

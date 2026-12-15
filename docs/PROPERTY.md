@@ -136,14 +136,15 @@ whose payment fails is put back in the safe.
 | `GiveKey`, `RemoveKey`, `AddGuest`, `RemoveGuest`, `SetLocked`, `IsLocked`, `SetOpenHouse`, `SetCrewAccess`, `SetKeysBuild`, `IsKeysBuild` | `ok, err` (build setting: owner only) |
 | `CanBuild(player, id)`, `GetBuildZone(id)` | Build mode inside the property |
 | `Ring(player, id)`, `LetIn(player, id, target)` | Doorbell |
-| `PhoneCall(src, method, args, cb)` | The phone's `homes.*` calls |
+| `PhoneCall(src, method, args, cb)` | The phone's `homes.*` and `homes.custom.*` calls |
+| `MailboxDeliver(propertyId, entry)`, `GetDisplayName(id)` | Mailbox and custom door name ([HOUSE_CUSTOM.md](HOUSE_CUSTOM.md)) |
 | `GetOwnerAccount(id)`, `IsReady()` | The owner's account key; whether owners are loaded |
 | `SetOpenToPublic(id, on)` | Open house without an owner check (lisan-business's open sign) |
 | `RunBilling(at?)`, `SetPropertyClock(t)`, `BuildAcquireRequestId`, `ParsePropertyList` | Tests and admins |
 
 Events (server, `AddEventHandler`): `propertyBought(player, id, mode)`, `propertyEntered(player, id, how)`,
 `propertyExited(player, id)`, `propertyReleased(id, ownerAccount, reason)`, `propertyTransferred(id, from, to)`,
-`propertyDoorbell(id, player)`, `propertyReady()` (owners loaded).
+`propertyDoorbell(id, player)`, `propertyReady()` (owners loaded), `housePartyStarted(propertyId, hostPlayer, meta)`.
 
 ## Convars
 

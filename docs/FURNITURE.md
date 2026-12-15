@@ -19,7 +19,8 @@
 | safe | NUI deposit/withdraw | `lisan-property` `SafeMove` / `GetSafe` (one safe per property, not `safe:<id>:cash` accounts) |
 | tv / radio | Frontend radio in range; channel + volume persisted in object state | Toggles `on`, `ch`, `vol`; `lisan-furniture:mediaAdjust` |
 | gym | Lean emote + stamina native | One session per property per day (`FurnitureGym`) |
-| light | Local entity lights hint | Toggles `lit` in object state |
+| light | Local entity lights hint | Toggles `lit`; optional preset `lp` in object state ([HOUSE_CUSTOM.md](HOUSE_CUSTOM.md)) |
+| art | Placeholder frame label | Object state `img` (gallery id); real textures from `lisan/p5-social` |
 
 All toggles and media state go through `exports.objects:SetState` on the server.
 
@@ -36,6 +37,7 @@ All toggles and media state go through `exports.objects:SetState` on the server.
 ## Tests
 
 - `cargo test -p vimp-server house_phase1` — buy, enter, place pieces, safe, bed, visitor denied, build gate
+- `cargo test -p vimp-server house_custom` — customization, templates, mailbox ([HOUSE_CUSTOM.md](HOUSE_CUSTOM.md))
 - `cargo test -p vimp-server property` and `furniture` unit tests
 
 In-game checks remain per `docs/ROADMAP.md`.

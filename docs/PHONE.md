@@ -50,7 +50,7 @@ more; **Lots** lists stolen cars you parked. Arrow keys, Enter and Esc as in Hom
 
 ### Homes
 
-Needs `lisan-property` started (otherwise the app says homes are not available). **Market** lists every place with its price or owner; **Mine** lists what you own, rent or hold a key to. Pick one for its details and actions: buy, rent or mortgage (press twice to confirm), lock or unlock, open house, crew access, give or take keys (picked from the online list), sell back or end a tenancy, ring a doorbell. Arrow keys and Enter work on both lists; Esc goes back. The phone forwards `homes.*` calls to `exports['lisan-property']:PhoneCall`, which checks everything on the server ([PROPERTY.md](PROPERTY.md)).
+Needs `lisan-property` started (otherwise the app says homes are not available). **Market** lists every place with its price or owner; **Mine** lists what you own, rent or hold a key to. Pick one for its details and actions: buy, rent or mortgage (press twice to confirm), lock or unlock, open house, crew access, give or take keys (picked from the online list), sell back or end a tenancy, ring a doorbell, plus Phase 1 customization (name, interior style, lighting, party, layout templates, doorbell let-in, guest book) — see [HOUSE_CUSTOM.md](HOUSE_CUSTOM.md). Arrow keys and Enter work on both lists; Esc goes back. The phone forwards `homes.*` / `homes.custom.*` calls to `exports['lisan-property']:PhoneCall`, which checks everything on the server ([PROPERTY.md](PROPERTY.md)).
 
 ### Business
 

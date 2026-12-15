@@ -52,6 +52,14 @@ impl Default for SpawnSpec {
     }
 }
 
+/// Selectable interior look for homes (`styles` in places JSON — see `docs/HOUSE_CUSTOM.md`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InteriorStyle {
+    pub id: String,
+    pub label: String,
+    pub entity_set: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
     pub id: String,
@@ -74,6 +82,7 @@ pub struct Place {
     pub interior_origin: Option<[f32; 3]>,
     pub ipls: Vec<String>,
     pub entity_sets: Vec<String>,
+    pub styles: Vec<InteriorStyle>,
     pub source: String,
     pub notes: String,
 }
@@ -97,6 +106,7 @@ impl Place {
             interior_origin: None,
             ipls: Vec::new(),
             entity_sets: Vec::new(),
+            styles: Vec::new(),
             source: "in_game_editor".into(),
             notes: String::new(),
         }
@@ -273,6 +283,9 @@ impl PlaceStore {
                     if p.entity_sets.is_empty() {
                         p.entity_sets = tpl.entity_sets.clone();
                     }
+                    if p.styles.is_empty() {
+                        p.styles = tpl.styles.clone();
+                    }
                 }
             }
         }
@@ -381,6 +394,7 @@ impl PlaceStore {
             let aliases = parse_string_list(m.get("aliases"));
             let ipls = parse_string_list(m.get("ipls"));
             let entity_sets = parse_string_list(m.get("entity_sets"));
+            let styles = parse_interior_styles(m.get("styles"));
             let source = m
                 .get("source")
                 .and_then(JVal::as_str)
@@ -409,6 +423,7 @@ impl PlaceStore {
                 interior_origin,
                 ipls,
                 entity_sets,
+                styles,
                 source,
                 notes: pnotes,
             });
@@ -500,6 +515,8 @@ impl PlaceStore {
             push_str_array(&mut out, &p.ipls);
             out.push_str(",\n      \"entity_sets\": ");
             push_str_array(&mut out, &p.entity_sets);
+            out.push_str(",\n      \"styles\": ");
+            push_styles_array(&mut out, &p.styles);
             out.push_str(",\n      \"source\": ");
             push_json_str(&mut out, &p.source);
             out.push_str(",\n      \"notes\": ");
@@ -1130,6 +1147,15 @@ fn place_to_lua(lua: &Lua, p: &Place) -> mlua::Result<Table> {
     if let Some(ih) = p.interior_hash {
         t.set("interior_hash", format!("0x{ih:08X}"))?;
     }
+    let styles = lua.create_table()?;
+    for (i, s) in p.styles.iter().enumerate() {
+        let row = lua.create_table()?;
+        row.set("id", s.id.as_str())?;
+        row.set("label", s.label.as_str())?;
+        row.set("entity_set", s.entity_set.as_str())?;
+        styles.set(i + 1, row)?;
+    }
+    t.set("styles", styles)?;
     t.set("source", p.source.as_str())?;
     t.set("notes", p.notes.as_str())?;
     Ok(t)
@@ -1330,6 +1356,55 @@ fn parse_string_list(v: Option<&JVal>) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+fn parse_interior_styles(v: Option<&JVal>) -> Vec<InteriorStyle> {
+    let Some(arr) = v.and_then(JVal::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(m) = item.as_object() else { continue };
+        let id = m.get("id").and_then(JVal::as_str).unwrap_or("").trim();
+        let entity_set = m
+            .get("entity_set")
+            .and_then(JVal::as_str)
+            .or_else(|| m.get("entitySet").and_then(JVal::as_str))
+            .unwrap_or("")
+            .trim();
+        if id.is_empty() || entity_set.is_empty() {
+            continue;
+        }
+        let label = m
+            .get("label")
+            .and_then(JVal::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id)
+            .to_string();
+        out.push(InteriorStyle {
+            id: id.to_string(),
+            label,
+            entity_set: entity_set.to_string(),
+        });
+    }
+    out
+}
+
+fn push_styles_array(out: &mut String, styles: &[InteriorStyle]) {
+    out.push('[');
+    for (i, s) in styles.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str("{\"id\": ");
+        push_json_str(out, &s.id);
+        out.push_str(", \"label\": ");
+        push_json_str(out, &s.label);
+        out.push_str(", \"entity_set\": ");
+        push_json_str(out, &s.entity_set);
+        out.push('}');
+    }
+    out.push(']');
 }
 
 fn fmt_f32(v: f32) -> String {

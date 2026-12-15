@@ -26,7 +26,7 @@ impl World {
     fn new() -> World {
         let mut core = Core::new(Default::default());
         core.heist.load_text("");
-        let economy = Economy::start(crate::db::Db::open(":memory:".into(), 16).unwrap(), &mut core).unwrap();
+        let economy = Economy::start(crate::db::Db::open(":memory:".into(), 64).unwrap(), &mut core).unwrap();
         let mut rt = Runtime::new(HashMap::new());
         rt.attach_garage(&core);
         for (i, name) in ["Ana", "Bo", "Cy"].iter().enumerate() {

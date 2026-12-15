@@ -1129,7 +1129,7 @@ fn luaval_args(s: &str) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::resources::parse_manifest;
 
@@ -1722,7 +1722,7 @@ mod tests {
         assert_eq!(joaat("ADDER"), 0xB779A091);
     }
 
-    fn load_builtin(name: &str) -> crate::resources::Resource {
+    pub(crate) fn load_builtin(name: &str) -> crate::resources::Resource {
         use crate::resources::{parse_manifest, Resource};
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("builtin/{name}"));
         Resource {
@@ -1732,7 +1732,7 @@ mod tests {
         }
     }
 
-    fn drain_sql(rt: &mut Runtime, core: &mut crate::Core, economy: &mut crate::economy::Economy) {
+    pub(crate) fn drain_sql(rt: &mut Runtime, core: &mut crate::Core, economy: &mut crate::economy::Economy) {
         let start = Instant::now();
         while start.elapsed().as_secs() < 3 {
             economy.tick(core, Some(rt));
@@ -1989,7 +1989,7 @@ mod tests {
     }
 
     /// Runs the server until a printed line contains `want` (or 5 s pass); returns every line printed.
-    fn pump_until(rt: &mut Runtime, core: &mut crate::Core, economy: &mut crate::economy::Economy, lines: &mut Vec<String>, want: &str) {
+    pub(crate) fn pump_until(rt: &mut Runtime, core: &mut crate::Core, economy: &mut crate::economy::Economy, lines: &mut Vec<String>, want: &str) {
         let start = Instant::now();
         while start.elapsed().as_secs() < 5 {
             economy.tick(core, Some(rt));
@@ -2004,12 +2004,12 @@ mod tests {
     }
 
     /// No script error went by: none in a money callback (the server log) and none printed.
-    fn assert_quiet(core: &crate::Core, lines: &[String]) {
+    pub(crate) fn assert_quiet(core: &crate::Core, lines: &[String]) {
         assert!(!core.log.iter().any(|l| l.contains("callback") || l.contains("error")), "{:#?}", core.log);
         assert!(!lines.iter().any(|l| l.contains("error") || l.contains("stack traceback")), "{lines:#?}");
     }
 
-    fn property_world() -> (Runtime, crate::Core, crate::economy::Economy) {
+    pub(crate) fn property_world() -> (Runtime, crate::Core, crate::economy::Economy) {
         let mut rt = Runtime::new(std::collections::HashMap::new());
         let mut core = crate::Core::new(Default::default());
         core.heist.load_text("");
