@@ -68,17 +68,20 @@
             </header>
             <ul id="online-msg" class="list focusable" tabindex="0"></ul>
           </div>
-          <div id="thread-panel" class="thread-panel hidden">
-            <header class="bar small">
+          <div id="thread-panel" class="thread-panel chat hidden">
+            <header class="chat-header bar">
               <button type="button" id="thread-back" class="back">‹</button>
               <h2 id="thread-title">Chat</h2>
             </header>
-            <ul id="messages" class="messages"></ul>
-            <form id="send-form" class="compose">
-              <input id="send-body" maxlength="512" placeholder="Message…" autocomplete="off" />
-              <button type="submit" class="primary">Send</button>
-            </form>
-            <div id="send-osk" class="osk hidden" aria-label="On-screen keyboard"></div>
+            <ul id="messages" class="chat-messages" role="log"></ul>
+            <p id="messages-empty" class="chat-empty hidden">No messages yet — say hi.</p>
+            <div class="chat-footer">
+              <form id="send-form" class="compose">
+                <textarea id="send-body" maxlength="512" rows="1" placeholder="Message…" autocomplete="off" spellcheck="false"></textarea>
+                <button type="submit" class="compose-send primary" aria-label="Send">↑</button>
+              </form>
+              <div id="send-osk" class="osk hidden" aria-label="On-screen keyboard"></div>
+            </div>
           </div>
         </section>
         <section id="view-contacts" class="view">

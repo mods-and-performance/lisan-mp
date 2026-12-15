@@ -7,6 +7,9 @@ let currentPeer = null;
 let seq = 0;
 let focusList = null;
 let focusIndex = -1;
+let oskShift = false;
+let oskKeyIndex = -1;
+let threadTitleName = '';
 
 const post = (name, data = {}) =>
   fetch(`https://${RES}/${name}`, {
@@ -76,6 +79,15 @@ function focusCompose() {
   if (el) el.focus();
 }
 
+function resizeComposeField() {
+  const el = composeInput();
+  if (!el) return;
+  el.style.height = 'auto';
+  const lineH = parseFloat(getComputedStyle(el).lineHeight) || 20;
+  const maxH = lineH * 3 + 16;
+  el.style.height = `${Math.min(el.scrollHeight, maxH)}px`;
+}
+
 function insertCompose(text) {
   const el = composeInput();
   if (!el) return;
@@ -86,7 +98,122 @@ function insertCompose(text) {
   el.value = next;
   const caret = start + text.length;
   el.setSelectionRange(caret, caret);
+  resizeComposeField();
   el.focus();
+}
+
+function backspaceCompose() {
+  const el = composeInput();
+  if (!el) return;
+  const start = el.selectionStart ?? el.value.length;
+  const end = el.selectionEnd ?? start;
+  if (start === end && start > 0) {
+    el.value = el.value.slice(0, start - 1) + el.value.slice(end);
+    el.setSelectionRange(start - 1, start - 1);
+  } else if (start !== end) {
+    el.value = el.value.slice(0, start) + el.value.slice(end);
+    el.setSelectionRange(start, start);
+  }
+  resizeComposeField();
+  el.focus();
+}
+
+function oskKeys() {
+  const osk = document.getElementById('send-osk');
+  if (!osk || osk.classList.contains('hidden')) return [];
+  return [...osk.querySelectorAll('.osk-key')];
+}
+
+function refreshOskFocus() {
+  oskKeys().forEach((el, i) => el.classList.toggle('osk-focus', i === oskKeyIndex));
+  const focused = oskKeys()[oskKeyIndex];
+  if (focused) focused.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function activateOskKey() {
+  const el = oskKeys()[oskKeyIndex];
+  if (el) el.click();
+}
+
+function moveOskFocus(dx, dy) {
+  const keys = oskKeys();
+  if (!keys.length) return false;
+  if (oskKeyIndex < 0) {
+    oskKeyIndex = 0;
+    refreshOskFocus();
+    return true;
+  }
+  const rects = keys.map(k => k.getBoundingClientRect());
+  const cur = rects[oskKeyIndex];
+  const cx = cur.left + cur.width / 2;
+  const cy = cur.top + cur.height / 2;
+  let best = -1;
+  let bestScore = Infinity;
+  for (let i = 0; i < keys.length; i++) {
+    if (i === oskKeyIndex) continue;
+    const r = rects[i];
+    const kx = r.left + r.width / 2;
+    const ky = r.top + r.height / 2;
+    const ox = kx - cx;
+    const oy = ky - cy;
+    if (dx < 0 && ox >= -4) continue;
+    if (dx > 0 && ox <= 4) continue;
+    if (dy < 0 && oy >= -4) continue;
+    if (dy > 0 && oy <= 4) continue;
+    const score = Math.hypot(ox - dx * 200, oy - dy * 200);
+    if (score < bestScore) {
+      bestScore = score;
+      best = i;
+    }
+  }
+  if (best < 0) return false;
+  oskKeyIndex = best;
+  refreshOskFocus();
+  return true;
+}
+
+function isThreadOpen() {
+  const p = document.getElementById('thread-panel');
+  return p && !p.classList.contains('hidden');
+}
+
+function isOskVisible() {
+  const osk = document.getElementById('send-osk');
+  return isThreadOpen() && osk && !osk.classList.contains('hidden');
+}
+
+function handleOskArrowKey(e) {
+  const active = document.activeElement;
+  const inField = isTextField(active);
+  if (!isOskVisible()) return false;
+  const arrow = e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'ArrowRight';
+  if (!arrow && e.key !== 'Enter') return false;
+  if (inField) {
+    if (!arrow) return false;
+    active.blur();
+    oskKeyIndex = 0;
+  } else if (e.key === 'Enter' && oskKeyIndex < 0) {
+    oskKeyIndex = 0;
+  }
+  e.preventDefault();
+  if (e.key === 'ArrowDown') moveOskFocus(0, 1);
+  else if (e.key === 'ArrowUp') moveOskFocus(0, -1);
+  else if (e.key === 'ArrowLeft') moveOskFocus(-1, 0);
+  else if (e.key === 'ArrowRight') moveOskFocus(1, 0);
+  else if (e.key === 'Enter') activateOskKey();
+  return true;
+}
+
+function toggleOskShift() {
+  oskShift = !oskShift;
+  const osk = document.getElementById('send-osk');
+  if (!osk) return;
+  osk.querySelectorAll('.osk-key[data-letter]').forEach(btn => {
+    const base = btn.dataset.letter;
+    btn.textContent = oskShift ? base.toUpperCase() : base;
+  });
+  const sh = osk.querySelector('[data-osk="shift"]');
+  if (sh) sh.classList.toggle('osk-shift-on', oskShift);
 }
 
 function bindComposeOsk() {
@@ -101,39 +228,46 @@ function bindComposeOsk() {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'osk-key';
+      b.dataset.letter = ch;
       b.textContent = ch;
-      b.addEventListener('click', () => insertCompose(ch));
+      b.addEventListener('click', () => {
+        insertCompose(oskShift ? ch.toUpperCase() : ch);
+        if (oskShift) toggleOskShift();
+      });
       line.appendChild(b);
     }
     osk.appendChild(line);
   }
   const line = document.createElement('div');
   line.className = 'osk-row';
+  const shift = document.createElement('button');
+  shift.type = 'button';
+  shift.className = 'osk-key osk-fn';
+  shift.dataset.osk = 'shift';
+  shift.textContent = '⇧';
+  shift.addEventListener('click', () => toggleOskShift());
+  line.appendChild(shift);
   const space = document.createElement('button');
   space.type = 'button';
   space.className = 'osk-key osk-wide';
-  space.textContent = 'Space';
+  space.dataset.osk = 'space';
+  space.textContent = 'space';
   space.addEventListener('click', () => insertCompose(' '));
   line.appendChild(space);
   const back = document.createElement('button');
   back.type = 'button';
-  back.className = 'osk-key';
+  back.className = 'osk-key osk-fn';
+  back.dataset.osk = 'back';
   back.textContent = '⌫';
-  back.addEventListener('click', () => {
-    const el = composeInput();
-    if (!el) return;
-    const start = el.selectionStart ?? el.value.length;
-    const end = el.selectionEnd ?? start;
-    if (start === end && start > 0) {
-      el.value = el.value.slice(0, start - 1) + el.value.slice(end);
-      el.setSelectionRange(start - 1, start - 1);
-    } else if (start !== end) {
-      el.value = el.value.slice(0, start) + el.value.slice(end);
-      el.setSelectionRange(start, start);
-    }
-    el.focus();
-  });
+  back.addEventListener('click', () => backspaceCompose());
   line.appendChild(back);
+  const send = document.createElement('button');
+  send.type = 'button';
+  send.className = 'osk-key osk-send';
+  send.dataset.osk = 'send';
+  send.textContent = 'send';
+  send.addEventListener('click', () => document.getElementById('send-form').requestSubmit());
+  line.appendChild(send);
   osk.appendChild(line);
 }
 
@@ -142,6 +276,60 @@ function setComposeOsk(on) {
   if (!osk) return;
   bindComposeOsk();
   osk.classList.toggle('hidden', !on);
+  if (!on) {
+    oskKeyIndex = -1;
+    oskShift = false;
+    refreshOskFocus();
+  }
+}
+
+function formatMsgTime(at) {
+  if (!at) return '';
+  const d = new Date(at.includes('T') ? at : `${at.replace(' ', 'T')}Z`);
+  if (Number.isNaN(d.getTime())) return String(at).slice(11, 16) || '';
+  const h = d.getHours();
+  const m = d.getMinutes().toString().padStart(2, '0');
+  const hr = h % 12 || 12;
+  const ampm = h < 12 ? 'AM' : 'PM';
+  return `${hr}:${m} ${ampm}`;
+}
+
+function renderChatMessages(msgs) {
+  const ul = document.getElementById('messages');
+  const empty = document.getElementById('messages-empty');
+  ul.innerHTML = '';
+  if (!msgs.length) {
+    empty.classList.remove('hidden');
+    return;
+  }
+  empty.classList.add('hidden');
+  for (const m of msgs) {
+    const li = document.createElement('li');
+    li.className = `msg-row ${m.mine ? 'mine' : 'theirs'}`;
+    const bubble = document.createElement('div');
+    bubble.className = 'bubble';
+    bubble.textContent = m.body;
+    const time = document.createElement('time');
+    time.className = 'msg-time';
+    time.dateTime = m.at || '';
+    time.textContent = formatMsgTime(m.at);
+    li.appendChild(bubble);
+    li.appendChild(time);
+    ul.appendChild(li);
+  }
+  requestAnimationFrame(() => { ul.scrollTop = ul.scrollHeight; });
+}
+
+function closeThreadPanel() {
+  document.getElementById('thread-panel').classList.add('hidden');
+  setComposeOsk(false);
+  currentPeer = null;
+  const el = composeInput();
+  if (el) {
+    el.value = '';
+    resizeComposeField();
+  }
+  loadThreads();
 }
 
 function formatMoney(n) {
@@ -256,22 +444,25 @@ async function openOnlinePicker() {
 async function openThread(peer, name) {
   currentPeer = peer;
   document.getElementById('picker-panel').classList.add('hidden');
-  document.getElementById('thread-title').textContent = name || peer;
+  threadTitleName = name || peer;
+  document.getElementById('thread-title').textContent = threadTitleName;
   document.getElementById('thread-panel').classList.remove('hidden');
+  renderChatMessages([]);
   bindFocusListForView('messages');
   setComposeOsk(true);
+  oskKeyIndex = -1;
+  refreshOskFocus();
   focusCompose();
   const res = await rpc('messages.thread', { peer });
-  const ul = document.getElementById('messages');
-  ul.innerHTML = '';
-  if (!res.ok) return;
-  for (const m of res.data.messages || []) {
-    const li = document.createElement('li');
-    li.className = `bubble ${m.mine ? 'mine' : 'theirs'}`;
-    li.textContent = m.body;
-    ul.appendChild(li);
+  if (!res.ok) {
+    renderChatMessages([]);
+    return;
   }
-  ul.scrollTop = ul.scrollHeight;
+  if (res.data.name) {
+    threadTitleName = res.data.name;
+    document.getElementById('thread-title').textContent = threadTitleName;
+  }
+  renderChatMessages(res.data.messages || []);
   focusCompose();
 }
 
@@ -353,11 +544,7 @@ document.querySelectorAll('.app').forEach(btn => {
 });
 
 document.querySelectorAll('[data-back]').forEach(b => b.addEventListener('click', () => setView('home')));
-document.getElementById('thread-back').addEventListener('click', () => {
-  document.getElementById('thread-panel').classList.add('hidden');
-  setComposeOsk(false);
-  loadThreads();
-});
+document.getElementById('thread-back').addEventListener('click', () => closeThreadPanel());
 document.getElementById('btn-new-msg').addEventListener('click', () => openOnlinePicker());
 document.getElementById('picker-back').addEventListener('click', () => {
   document.getElementById('picker-panel').classList.add('hidden');
@@ -391,9 +578,24 @@ document.getElementById('send-form').addEventListener('submit', async e => {
     showToast(res.error || 'Send failed');
     return;
   }
-  document.getElementById('send-body').value = '';
-  openThread(currentPeer, document.getElementById('thread-title').textContent);
+  const el = composeInput();
+  if (el) {
+    el.value = '';
+    resizeComposeField();
+  }
+  openThread(currentPeer, threadTitleName);
 });
+
+const sendBodyEl = document.getElementById('send-body');
+if (sendBodyEl) {
+  sendBodyEl.addEventListener('input', resizeComposeField);
+  sendBodyEl.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      document.getElementById('send-form').requestSubmit();
+    }
+  });
+}
 
 document.getElementById('contact-form').addEventListener('submit', async e => {
   e.preventDefault();
@@ -445,12 +647,27 @@ document.addEventListener('keydown', e => {
   if (!phone.classList.contains('open')) return;
   if (e.key === 'Escape') {
     e.preventDefault();
+    if (isOskVisible()) {
+      setComposeOsk(false);
+      return;
+    }
+    if (isThreadOpen()) {
+      closeThreadPanel();
+      return;
+    }
+    const picker = document.getElementById('picker-panel');
+    if (picker && !picker.classList.contains('hidden')) {
+      picker.classList.add('hidden');
+      bindFocusListForView('messages');
+      return;
+    }
     post('close', {});
     return;
   }
   const active = document.activeElement;
   const inField = isTextField(active);
-  const listKeys = focusList && !inField;
+  if (handleOskArrowKey(e)) return;
+  const listKeys = focusList && !inField && !isOskVisible();
   if (listKeys && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
     const items = focusList.querySelectorAll('li[data-idx]');
     if (!items.length) return;
@@ -459,7 +676,6 @@ document.addEventListener('keydown', e => {
     else focusIndex = Math.max(0, focusIndex <= 0 ? 0 : focusIndex - 1);
     if (focusIndex < 0) focusIndex = 0;
     refreshListFocus();
-    // Do not focus() the list: that steals keys from inputs and blocks typing in WebView2.
   }
   if (e.key === 'Enter' && listKeys && focusList && !focusList.contains(active)) {
     const items = focusList.querySelectorAll('li[data-idx]');
