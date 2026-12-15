@@ -4646,7 +4646,12 @@ namespace chauffeur { void heard(std::string line); }
 namespace gphone { bool command(const std::string& line, bool dev, Ped me, uint64_t now); }
 namespace radar_rt { bool command(const std::string& line, bool dev, Ped me); }
 // A line we typed, to the server (KIND_CHAT); it comes back to us with everyone else's copy.
+bool g_resmon = false;
 void ui::sendChat(const std::string& line) {
+    if (line == "/resmon") {
+        g_resmon = !g_resmon;
+        return;
+    }
     if (line == "/props" || line.rfind("/props ", 0) == 0) {
         if (g_cfg.dev) harvest::command(line.substr(6));
         return;
@@ -6447,6 +6452,9 @@ void perf(double passMs) {
          "frame, most %.1f | %s, %d copies",
          n / span, longest, slow, pct(0.5), pct(0.95), pct(0.99), n, sum / n, most,
          !g_online ? "single player" : g_myId >= 0 ? "joined" : "joining", copies);
+    std::string resources = "resmon: avg/max ms per frame";
+    for (auto& row : scripts::resourceTimes(true)) resources += " | " + row;
+    logf("%s", resources.c_str());
     // Where our part goes, as total ms over the window and the most at once (perfspan.h). Only once there is a crowd.
     using perfspan::Section;
     const std::pair<const char*, Section*> parts[] = {{"drive", &perfspan::g_drive}, {"look", &perfspan::g_look},
@@ -6586,6 +6594,17 @@ void tickBody() {
     combatLab(me, now);
     crewLab(me, now);
     scripts::tick();
+    if (g_resmon) {
+        static uint64_t refresh = 0;
+        static std::vector<std::string> rows;
+        if (now >= refresh) {
+            rows = scripts::resourceTimes(false);
+            refresh = now + 500;
+        }
+        float y = 0.28f;
+        drawText("Lua avg/max ms per frame", 0.012f, y, 0.017f, 0xFFDD88FFu, 0);
+        for (auto& row : rows) drawText(row.c_str(), 0.012f, y += 0.023f, 0.017f, 0xFFFFFFFFu, 0);
+    }
     if (g_cfg.dev) harvest::tick(me, now);
     voiceFrame(me, now, gameInFront());
 

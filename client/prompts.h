@@ -32,6 +32,7 @@ struct Entry {
 };
 
 std::map<uint32_t, Entry> g_pts;
+uint64_t g_nextSweep = 0;
 uint32_t g_nextLocal = 0x80000000u;
 uint32_t g_playerBucket = 0;
 uint32_t g_active = 0;
@@ -51,6 +52,7 @@ static void dropBlip(Entry& e) {
 void reset() {
     for (auto& [_, e] : g_pts) dropBlip(e);
     g_pts.clear();
+    g_nextSweep = 0;
     g_active = 0;
     g_holdSince = 0;
     g_devTest = 0;
@@ -71,7 +73,10 @@ uint32_t add(const ::prompts_bridge::Spec& s) {
     e.label = s.label.empty() ? "Interact" : s.label;
     e.serverEvent = s.event;
     e.clientEvent = s.clientEvent;
-    dropBlip(g_pts[id]);
+    g_nextSweep = 0;
+    auto& old = g_pts[id];
+    if (e.blip && old.blip && !std::memcmp(e.pt.at, old.pt.at, sizeof e.pt.at)) e.blipId = old.blipId;
+    else dropBlip(old);
     g_pts[id] = std::move(e);
     return id;
 }
@@ -81,12 +86,14 @@ bool remove(uint32_t id) {
     if (it == g_pts.end()) return false;
     dropBlip(it->second);
     g_pts.erase(it);
+    g_nextSweep = 0;
     if (g_active == id) g_active = 0;
     return true;
 }
 
 void onBlob(const std::vector<uint8_t>& b) {
     if (b.empty()) return;
+    g_nextSweep = 0;
     if (b[0] == 0 && b.size() >= 7) {
         uint32_t bucket = 0;
         std::memcpy(&bucket, &b[1], 4);
@@ -205,20 +212,42 @@ void step(Ped me, uint64_t now) {
         g_holdSince = 0;
         return;
     }
-    bool onFoot = !PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
+    static std::vector<prompts_pick::Point> pick;
+    static float origin[3]{};
+    if (g_pts.empty()) { g_active = 0; g_holdSince = 0; return; }
+    if (pick.empty() && now < g_nextSweep) return;
     Vector3 pos = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    if (now >= g_nextSweep || prompts_pick::dist2(pos.x, pos.y, pos.z, origin) > 400.f) {
+        g_nextSweep = now + 500;
+        origin[0] = pos.x; origin[1] = pos.y; origin[2] = pos.z;
+        pick.clear();
+        for (auto& [id, e] : g_pts) {
+            ensureBlip(e);
+            if (e.pt.bucket != g_playerBucket) continue;
+            float range = std::max(60.f, e.pt.radius) + 20.f;
+            if (prompts_pick::dist2(pos.x, pos.y, pos.z, e.pt.at) <= range * range) pick.push_back(e.pt);
+        }
+        // Bound dense areas. Re-rank sooner when walking through a cluster.
+        if (pick.size() > 64) {
+            auto distance = [&](const auto& p) { return prompts_pick::dist2(pos.x, pos.y, pos.z, p.at); };
+            std::partial_sort(pick.begin(), pick.begin() + 64, pick.end(), [&](const auto& a, const auto& b) {
+                return distance(a) < distance(b);
+            });
+            pick.resize(64);
+            g_nextSweep = now + 100;
+        }
+    }
+    if (pick.empty()) { g_active = 0; g_holdSince = 0; return; }
+    bool onFoot = !PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
     Vector3 fwd = ENTITY::GET_ENTITY_FORWARD_VECTOR(me);
-    std::vector<prompts_pick::Point> pick;
-    pick.reserve(g_pts.size());
-    for (auto& [id, e] : g_pts) {
-        ensureBlip(e);
-        if (e.marker) {
+    for (const auto& point : pick) {
+        auto& e = g_pts.at(point.id);
+        if (e.marker && prompts_pick::dist2(pos.x, pos.y, pos.z, point.at) <= 3600.f) {
             if (!guardedDrawMarker(e.pt.at[0], e.pt.at[1], e.pt.at[2])) {
                 float sx = 0, sy = 0;
                 if (worldToScreen(vec(e.pt.at[0], e.pt.at[1], e.pt.at[2] + 0.2f), sx, sy)) drawMarkerFallback(sx, sy);
             }
         }
-        pick.push_back(e.pt);
     }
     uint32_t want = prompts_pick::nearest(pick, pos.x, pos.y, pos.z, g_playerBucket, fwd.x, fwd.y, onFoot);
     if (want != g_active) {

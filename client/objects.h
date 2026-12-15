@@ -9,6 +9,7 @@ struct Prop {
     std::map<std::string, std::string> state; // already encoded MessagePack scalars
 };
 std::map<uint32_t, Prop> props;
+uint64_t nextPropScan = 0;
 uint64_t generation = 0;
 
 void destroy(Object e) {
@@ -111,6 +112,7 @@ void receive(const std::vector<uint8_t>& b) {
         p.state.emplace(k, v);
     }
     if (!r.ok || r.n || !p.model || (it == props.end() && props.size() >= 64)) return;
+    nextPropScan = 0;
     auto& old = props[id];
     if (old.model != p.model) { leave(id, old); p.generation = ++generation; }
     else { p.generation = old.generation; p.entity = old.entity; p.retry = old.retry; }
@@ -120,6 +122,7 @@ void receive(const std::vector<uint8_t>& b) {
 // Called from crowd::spawnerMain. Never retain an iterator across a wait.
 bool spawnNext(uint64_t now) {
     if (spawnGhost(now)) return true;
+    if (now < nextPropScan) return false;
     uint32_t id = 0;
     Prop job;
     for (auto& [key, p] : props) {
@@ -130,7 +133,7 @@ bool spawnNext(uint64_t now) {
         if (now < p.retry) continue;
         id = key; job = p; break;
     }
-    if (!id) return false;
+    if (!id) { nextPropScan = now + 500; return false; }
     // Generated Hash parameters truncate this build's 64-bit model keys.
     vh::invoke<void>(0x9DB903CF05D701C5ull, job.model, FALSE);
     for (int i = 0; i < 60 && !vh::invoke<BOOL>(0x622A2E49ED7C4747ull, job.model); ++i) WAIT(0);

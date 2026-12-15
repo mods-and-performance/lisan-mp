@@ -127,14 +127,12 @@ end
 
 CreateThread(function()
     while true do
-        Wait(0)
+        Wait(seated and 0 or 500)
         if seated then
             if IsControlPressed(0, 30) or IsControlPressed(0, 31) or IsControlPressed(0, 32) or IsControlPressed(0, 33)
                     or IsControlPressed(0, 34) or IsControlPressed(0, 35) then
                 clearTasks()
             end
-        else
-            Wait(200)
         end
     end
 end)
@@ -254,7 +252,7 @@ RegisterNetEvent('lisan-furniture:art', function(objectId, entity, imageId)
                 AddTextComponentSubstringPlayerName(('Photo #%s'):format(imageId or '?'))
                 EndTextCommandDisplayText(0.5, 0.5)
             end
-            Wait(0)
+            Wait(c and 0 or 500)
         end
     end)
 end)
@@ -282,7 +280,7 @@ end)
 CreateThread(function()
     local tuned = nil
     while true do
-        Wait(250)
+        Wait(tuned and 250 or 750)
         local ped = PlayerPedId()
         local pos = GetEntityCoords(ped)
         local best, bestD = nil, 20 * 20

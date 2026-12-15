@@ -52,6 +52,7 @@ pub fn percent_decode(s: &str) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub enum PageMsg {
     Ready,
+    Visible(bool),
     Loaded(String),
     Callback { id: u32, res: String, name: String, body: String },
 }
@@ -60,6 +61,8 @@ pub fn page_msg(s: &str) -> Option<PageMsg> {
     let mut it = s.splitn(5, ' ');
     match it.next()? {
         "ready" => Some(PageMsg::Ready),
+        "visible" => Some(PageMsg::Visible(true)),
+        "idle" => Some(PageMsg::Visible(false)),
         "loaded" => Some(PageMsg::Loaded(percent_decode(it.next()?))),
         "cb" => {
             let id = it.next()?.parse().ok()?;
@@ -352,7 +355,7 @@ mod imp {
         cursor: bool,
         /// The styles we last set (click-through, no-activate).
         styled: Option<(bool, bool)>,
-        pages: usize,
+        visible: bool,
         /// The page window is in front with the focus (as last seen), and has locked the front to itself.
         front: bool,
         locked: bool,
@@ -375,7 +378,7 @@ mod imp {
                 focus: false,
                 cursor: false,
                 styled: None,
-                pages: 0,
+                visible: false,
                 front: false,
                 locked: false,
                 logs: Vec::new(),
@@ -534,7 +537,7 @@ mod imp {
             let fg = unsafe { GetForegroundWindow() };
             let in_front = fg == self.me || fg == self.game || (fg != 0 && pid_of(fg) == self.game_pid);
             let rect = client_rect(self.game);
-            let want = self.pages > 0 && in_front && unsafe { IsIconic(self.game) } == 0 && rect.is_some_and(|r| r.r > r.l && r.b > r.t);
+            let want = (self.visible || self.focus) && in_front && unsafe { IsIconic(self.game) } == 0 && rect.is_some_and(|r| r.r > r.l && r.b > r.t);
             if want {
                 let r = rect.unwrap();
                 if !self.shown || r != self.rect {
@@ -855,12 +858,10 @@ mod imp {
                     }
                     Down::File { res, path, data } => files.lock().unwrap().add(&res, &path, data),
                     Down::Page { res, path } => {
-                        follow.pages += 1;
                         sink.log(format!("nui: {res}: page {path}"));
                         eval(format!("__vimpNui.page({},{})", jstr(&res.to_ascii_lowercase()), jstr(&page_url(&res, &path))), root_ready);
                     }
                     Down::Drop { res } => {
-                        follow.pages = follow.pages.saturating_sub(1);
                         files.lock().unwrap().drop_res(&res);
                         eval(format!("__vimpNui.drop({})", jstr(&res.to_ascii_lowercase())), root_ready);
                     }
@@ -893,6 +894,7 @@ mod imp {
                         sink.send(Up::Window { hwnd: me as u64 });
                         sink.send(Up::Ready);
                     }
+                    Some(PageMsg::Visible(visible)) => follow.visible = visible,
                     Some(PageMsg::Loaded(res)) => sink.log(format!("nui: {res}: page loaded")),
                     Some(PageMsg::Callback { id, res, name, body }) => {
                         let res = files.lock().unwrap().name(&res).map(str::to_string).unwrap_or(res);
