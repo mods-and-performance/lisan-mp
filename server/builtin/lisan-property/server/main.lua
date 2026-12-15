@@ -293,7 +293,7 @@ local function point(v)
     if type(v) ~= 'table' then return nil end
     local x, y, z, h = tonumber(v[1] or v.x), tonumber(v[2] or v.y), tonumber(v[3] or v.z), tonumber(v[4] or v.h or v.heading)
     if not (x and y and z) then return nil end
-    return { x = x, y = y, z = z, h = h or 0.0 }
+    return { x = x, y = y, z = z, h = math.rad(h or 0.0) } -- JSON degrees to runtime radians
 end
 
 --- Parse properties.json text. Returns a list of definitions and a list of problems (bad entries are skipped).
@@ -891,12 +891,10 @@ end
 
 local function resolveTenderSpawn(player, d, coords)
     if d.tenderSpawn then
-        return d.tenderSpawn.x, d.tenderSpawn.y, d.tenderSpawn.z, math.rad(d.tenderSpawn.h or 0.0)
+        return d.tenderSpawn.x, d.tenderSpawn.y, d.tenderSpawn.z, d.tenderSpawn.h or 0.0
     end
     if coords and coords.door then
-        local h = coords.door.h or 0.0
-        local fromPlace = not d.door
-        local hRad = fromPlace and h or math.rad(h)
+        local hRad = coords.door.h or 0.0
         return coords.door.x - math.sin(hRad) * 6.0, coords.door.y + math.cos(hRad) * 6.0, coords.door.z, hRad
     end
     local ped = GetPlayerPed(player)

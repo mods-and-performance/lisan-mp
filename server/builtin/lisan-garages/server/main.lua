@@ -144,7 +144,7 @@ local function point(v)
     if type(v) ~= 'table' then return nil end
     local x, y, z, h = tonumber(v[1] or v.x), tonumber(v[2] or v.y), tonumber(v[3] or v.z), tonumber(v[4] or v.h or v.heading)
     if not (x and y and z) then return nil end
-    return { x = x, y = y, z = z, h = h or 0.0 }
+    return { x = x, y = y, z = z, h = math.rad(h or 0.0) } -- JSON degrees to runtime radians
 end
 
 local function playerPos(p)
@@ -678,11 +678,11 @@ function CanStoreClass(gid, vehicleClass)
 end
 exports('CanStoreClass', CanStoreClass)
 
-local function placePointDeg(spec)
+local function placePoint(spec)
     if type(spec) ~= 'table' or type(spec.pos) ~= 'table' then return nil end
     local x, y, z = tonumber(spec.pos[1]), tonumber(spec.pos[2]), tonumber(spec.pos[3])
     if not (x and y and z) then return nil end
-    return { x = x, y = y, z = z, h = math.deg(tonumber(spec.heading) or 0.0) }
+    return { x = x, y = y, z = z, h = tonumber(spec.heading) or 0.0 }
 end
 
 local function resolvePlaceRaw(query)
@@ -704,18 +704,18 @@ function ResolveLotCoords(gid)
         or (p and p.place and p.place ~= '' and resolvePlaceRaw(p.place))
         or resolvePlaceRaw(gid)
         or resolvePlaceRaw(gid:gsub('%-', '_'))
-    local door = (p and p.door) or (lot and lot.entry) or (pl and placePointDeg(pl.door))
-    local interiorSpawn = (p and p.spawn) or (pl and placePointDeg(pl.interior_spawn))
-    local exitDoor = pl and placePointDeg(pl.exit_door)
+    local door = (p and p.door) or (lot and lot.entry) or (pl and placePoint(pl.door))
+    local interiorSpawn = (p and p.spawn) or (pl and placePoint(pl.interior_spawn))
+    local exitDoor = pl and placePoint(pl.exit_door)
     local spawn = (d and (d.spawn or d.exit))
         or (lot and (lot.spawn or lot.exit))
         or exitDoor
         or interiorSpawn
-        or (pl and placePointDeg(pl.door))
+        or (pl and placePoint(pl.door))
     local exitPt = (d and (d.exit or d.spawn))
         or (lot and (lot.exit or lot.spawn))
         or exitDoor
-        or (pl and placePointDeg(pl.door))
+        or (pl and placePoint(pl.door))
     return {
         door = door,
         interiorSpawn = interiorSpawn,
@@ -843,7 +843,7 @@ local function bayPoint(gid, k, player)
     if d.bayPoints[k] then return d.bayPoints[k] end
     local coords = ResolveLotCoords(gid) or {}
     local base = coords.interiorSpawn or coords.door or playerPos(player) or { x = 0, y = 0, z = 0, h = 0 }
-    local h = math.rad(base.h or 0)
+    local h = base.h or 0
     local fx, fy = -math.sin(h), math.cos(h)   -- forward
     local rx, ry = math.cos(h), math.sin(h)    -- right
     local across = (k - 1) * 4.0
@@ -855,17 +855,17 @@ local function exitPoint(gid, player)
     if coords.exit then return coords.exit end
     local door = coords.door
     if door then
-        local h = math.rad(door.h or 0)
+        local h = door.h or 0
         return { x = door.x - math.sin(h) * 5, y = door.y + math.cos(h) * 5, z = door.z, h = door.h }
     end
     return playerPos(player)
 end
 
---- Spawn a stored car for its owner at `at` (degrees). Retries while a previous storage is finishing.
+--- Spawn a stored car for its owner at `at` (radians). Retries while a previous storage is finishing.
 local function spawnAt(player, vid, at, tries, cb)
     cb = cb or function() end
     if not at then return cb(false) end
-    if vimp:SpawnVehicle(player, vid, at.x, at.y, at.z, math.rad(at.h or 0)) then return cb(true) end
+    if vimp:SpawnVehicle(player, vid, at.x, at.y, at.z, at.h or 0) then return cb(true) end
     if (tries or 0) <= 0 then return cb(false) end
     SetTimeout(250, function()
         if not GetPlayerName(player) then return cb(false) end
@@ -884,7 +884,7 @@ local function showGarage(player, gid)
         local row = info(vid)
         if row and row.state == 'stored' and m.account == account and m.kind == 'owned' then
             local at = bayPoint(gid, m.bay or 1, player)
-            if vimp:SpawnVehicle(player, vid, at.x, at.y, at.z, math.rad(at.h or 0)) then s.cars[vid] = true end
+            if vimp:SpawnVehicle(player, vid, at.x, at.y, at.z, at.h or 0) then s.cars[vid] = true end
         end
     end
 end
@@ -1321,7 +1321,7 @@ function Unpark(player, lotCarId, cb)
     saveMeta(vid)
     local here = playerPos(player)
     local at = (lot and lot.exit) or (here and { x = here.x + 3, y = here.y, z = here.z, h = 0 })
-    if at and not vimp:SpawnVehicle(player, vid, at.x, at.y, at.z, math.rad(at.h or 0)) then at = nil end
+    if at and not vimp:SpawnVehicle(player, vid, at.x, at.y, at.z, at.h or 0) then at = nil end
     if not at then
         vimp:DeleteVehicle(vid)
         Meta[vid] = nil

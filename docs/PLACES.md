@@ -1,5 +1,13 @@
 # Data-Defined Places & In-Game Editor (Phase 0.5)
 
+## Heading units
+
+Use radians for world headings. Zero faces north (+Y), and positive angles turn counterclockwise toward west (-X). A west-facing door has `heading` of about `1.5707963`. Keep `heading_units` set to `"radians"`. The editor, interior catalogue, place exports and client door natives all use these values directly.
+
+Pass a resolved heading unchanged to `TeleportPlayer`, `CreateVehicle` or `exports.vimp:SpawnVehicle`. The server sends the fourth float of `KIND_GOTO` directly to the client's `START_PLAYER_TELEPORT`. Server-side `SetEntityCoords` supplies zero. Door prompts use positions only. [Survey](SURVEY.md) explains the two degree-based JSON formats.
+
+## Place data
+
 One server-side JSON file (`places.json`) defines interior templates, exterior doors, inside spawns, exit doors, and prices. Admins survey locations in game with `/place`, saving immediately on the server and replicating updates live to every connected client over reserved blob kind **27** (`KIND_PLACE`).
 
 - **Server store, editor, prompts & Lua exports:** [`server/src/places.rs`](../server/src/places.rs), [`server/src/lib.rs`](../server/src/lib.rs), [`server/src/main.rs`](../server/src/main.rs)
