@@ -1,0 +1,18 @@
+{"routes": [
+  {"name": "taxi desk", "depot": "taxi", "point": "desk", "coords": null},
+  {"name": "taxi spawn", "depot": "taxi", "point": "spawn", "coords": null},
+  {"name": "delivery desk", "depot": "delivery", "point": "desk", "coords": null},
+  {"name": "delivery spawn", "depot": "delivery", "point": "spawn", "coords": null},
+  {"name": "tow desk", "depot": "tow", "point": "desk", "coords": null},
+  {"name": "tow spawn", "depot": "tow", "point": "spawn", "coords": null},
+  {"name": "mechanic desk", "depot": "mechanic", "point": "desk", "coords": null},
+  {"name": "mechanic spawn", "depot": "mechanic", "point": "spawn", "coords": null},
+  {"name": "ems desk", "depot": "ems", "point": "desk", "coords": null},
+  {"name": "ems spawn", "depot": "ems", "point": "spawn", "coords": null},
+  {"name": "taxi stop 1", "point": "taxi", "index": 1, "coords": null},
+  {"name": "taxi stop 2", "point": "taxi", "index": 2, "coords": null},
+  {"name": "taxi stop 3", "point": "taxi", "index": 3, "coords": null},
+  {"name": "freight stop 1", "point": "freight", "index": 1, "coords": null},
+  {"name": "freight stop 2", "point": "freight", "index": 2, "coords": null},
+  {"name": "freight stop 3", "point": "freight", "index": 3, "coords": null}
+]}

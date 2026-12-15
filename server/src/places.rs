@@ -1380,7 +1380,7 @@ fn push_json_str(out: &mut String, s: &str) {
 }
 
 #[derive(Debug, Clone)]
-enum JVal {
+pub(crate) enum JVal {
     Null,
     Bool(#[allow(dead_code)] bool),
     Num(f64),
@@ -1390,7 +1390,7 @@ enum JVal {
 }
 
 impl JVal {
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             JVal::Str(s) => Some(s.as_str()),
             _ => None,
@@ -1402,7 +1402,7 @@ impl JVal {
             _ => None,
         }
     }
-    fn as_u64(&self) -> Option<u64> {
+    pub(crate) fn as_u64(&self) -> Option<u64> {
         match self {
             JVal::Num(n) if *n >= 0.0 && n.is_finite() => Some(*n as u64),
             _ => None,
@@ -1420,7 +1420,7 @@ impl JVal {
             _ => None,
         }
     }
-    fn as_object(&self) -> Option<&BTreeMap<String, JVal>> {
+    pub(crate) fn as_object(&self) -> Option<&BTreeMap<String, JVal>> {
         match self {
             JVal::Obj(o) => Some(o),
             _ => None,
@@ -1428,19 +1428,25 @@ impl JVal {
     }
 }
 
-mod json {
+pub(crate) mod json {
     use super::JVal;
     use std::collections::BTreeMap;
 
     pub fn parse(src: &str) -> Result<JVal, String> {
+        indexed(src).map(|(v, _)| v)
+    }
+
+    pub type Spans = BTreeMap<Vec<String>, std::ops::Range<usize>>;
+    pub fn indexed(src: &str) -> Result<(JVal, Spans), String> {
+        let mut spans = Spans::new();
         let chars: Vec<char> = src.chars().collect();
         let mut i = 0;
-        let v = val(&chars, &mut i, 0)?;
+        let v = val(&chars, &mut i, 0, &mut vec![], &mut spans)?;
         ws(&chars, &mut i);
         if i != chars.len() {
             return Err(format!("trailing characters at {i}"));
         }
-        Ok(v)
+        Ok((v, spans))
     }
 
     fn ws(b: &[char], i: &mut usize) {
@@ -1449,7 +1455,15 @@ mod json {
         }
     }
 
-    fn val(b: &[char], i: &mut usize, depth: u32) -> Result<JVal, String> {
+    fn val(b: &[char], i: &mut usize, depth: u32, path: &mut Vec<String>, spans: &mut Spans) -> Result<JVal, String> {
+        ws(b, i);
+        let start = *i;
+        let value = read_value(b, i, depth, path, spans)?;
+        spans.insert(path.clone(), start..*i);
+        Ok(value)
+    }
+
+    fn read_value(b: &[char], i: &mut usize, depth: u32, path: &mut Vec<String>, spans: &mut Spans) -> Result<JVal, String> {
         if depth > 64 {
             return Err("JSON nesting too deep".into());
         }
@@ -1472,7 +1486,9 @@ mod json {
                         return Err(format!("expected ':' at {}", *i));
                     }
                     *i += 1;
-                    let v = val(b, i, depth + 1)?;
+                    path.push(k.clone());
+                    let v = val(b, i, depth + 1, path, spans)?;
+                    path.pop();
                     m.insert(k, v);
                     ws(b, i);
                     match b.get(*i) {
@@ -1494,7 +1510,9 @@ mod json {
                     return Ok(JVal::Arr(a));
                 }
                 loop {
-                    a.push(val(b, i, depth + 1)?);
+                    path.push(a.len().to_string());
+                    a.push(val(b, i, depth + 1, path, spans)?);
+                    path.pop();
                     ws(b, i);
                     match b.get(*i) {
                         Some(',') => *i += 1,

@@ -2,6 +2,12 @@
 
 Use the [local setup](../testdata/phase-test/README.md). Replace 1 (owner) and 2 (driver) with the actual player IDs.
 
+## Survey first
+
+1. Start the local server with the phase config. Run `/survey status` for counts or `/survey` for the full grouped list.
+2. Run `/survey next`. Walk to the named point, face the intended direction and stand still on foot. Hold Triangle on the PS5 pad or E on the keyboard. Check for **Saved** and the next instruction.
+3. Use `/survey skip` for inaccessible points. Check `/survey status` again, then `/survey stop`. Review the JSON changes and restart the server before testing resource interactions. See the [survey guide](SURVEY.md) for backups, interiors and model verification.
+
 ## Phase 0
 
 1. **Record a place.** At a doorway run `/place new test_cafe public`, then `/place door`. Inside, run `/place inside`, then `/place exitdoor` at the threshold. Run `/place save` and `/place goto test_cafe`. Check the marker on both clients.

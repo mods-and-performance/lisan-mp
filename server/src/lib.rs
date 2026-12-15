@@ -20,6 +20,11 @@ mod outfits;
 mod emotes;
 pub mod places;
 mod prompts;
+mod survey;
+#[cfg(test)]
+mod survey_tests;
+#[cfg(test)]
+mod crewwar_tests;
 mod vehicles;
 mod objects;
 #[cfg(test)]
@@ -281,6 +286,8 @@ pub struct Core {
     pub prompts: prompts::Shared,
     pub places: places::Shared,
     pub place_dev: bool,
+    pub survey_root: std::path::PathBuf,
+    survey: survey::Session,
     place_cmds: Vec<places::PendingPlaceCmd>,
     place_triggers: Vec<places::PendingDoorTrigger>,
     /// Poses put in snapshots, and repeats held back (`Config::resend_ms`), since the start.
@@ -327,6 +334,8 @@ impl Core {
             prompts: Arc::new(std::sync::Mutex::new(prompts_inner)),
             places: Arc::new(std::sync::Mutex::new(places_inner)),
             place_dev: false,
+            survey_root: Default::default(),
+            survey: Default::default(),
             place_cmds: Vec::new(),
             place_triggers: Vec::new(),
         }
@@ -409,6 +418,14 @@ impl Core {
         let dz = here[2] - pos[2];
         let r2 = (radius * radius).max(0.25);
         if dx * dx + dy * dy + dz * dz > r2 {
+            return;
+        }
+        if event == "survey:confirm" {
+            if self.survey.prompt == Some((id, pid)) {
+                self.survey.prompt = None;
+                self.prompts.lock().unwrap().remove(pid);
+                self.place_cmds.push(places::PendingPlaceCmd {from:id,line:"/survey confirm".into(),probe:None});
+            }
             return;
         }
         // Check if this prompt is a server-managed place door/exit prompt.
@@ -531,6 +548,11 @@ impl Core {
     pub fn process_places(&mut self, mut rt: Option<&mut script::Runtime>) {
         let cmds = std::mem::take(&mut self.place_cmds);
         for cmd in cmds {
+            if let Some(rest) = command(&cmd.line, &["/survey"]) {
+                let allowed = self.place_dev || rt.as_deref().is_some_and(|r| r.allowed(cmd.from, "command.survey"));
+                self.run_survey(cmd.from, rest.trim(), allowed);
+                continue;
+            }
             let allowed = self.place_dev || rt.as_deref().is_some_and(|r| r.allowed(cmd.from, "command.place"));
             if !allowed {
                 self.log.push(format!("places: denied '{}' for player #{} (no ACE command.place and dev!=1)", cmd.line, cmd.from));
@@ -567,6 +589,7 @@ impl Core {
             }
         }
 
+        self.refresh_survey();
         let triggers = std::mem::take(&mut self.place_triggers);
         for trig in triggers {
             let ev_name = if trig.exit { "place:exitRequested" } else { "place:enterRequested" };
@@ -1097,7 +1120,7 @@ impl Core {
             self.bring(id, &name, rest);
             return;
         }
-        if places::is_place_command(&line) {
+        if places::is_place_command(&line) || command(&line, &["/survey"]).is_some() {
             self.place_cmds.push(places::PendingPlaceCmd {
                 from: id,
                 line,
@@ -1492,6 +1515,16 @@ impl Core {
         }
         let victim = p.name.clone();
         let by = p.last_hurt.take().filter(|&(k, at, _)| k != id && now.saturating_sub(at) <= KILL_CREDIT_MS);
+        if let Some((attacker, _, _)) = by {
+            if self.players.contains_key(&attacker) && self.bucket_of(attacker) == self.bucket_of(id) {
+                // MessagePack [attacker, victim] on the server-only event path.
+                let mut args = vec![0x92, 0xcd];
+                args.extend_from_slice(&attacker.to_be_bytes());
+                args.push(0xcd);
+                args.extend_from_slice(&id.to_be_bytes());
+                self.script_in.push(ScriptIn::Server { name: "crime:creditedKill".into(), args });
+            }
+        }
         let line = match by.and_then(|(k, _, w)| self.players.get(&k).map(|kp| (kp.name.clone(), w))) {
             Some((killer, 0)) => format!("{killer} ran over {victim}"),
             Some((killer, _)) => format!("{killer} killed {victim}"),
@@ -1682,6 +1715,7 @@ impl Core {
             let mut mgr = self.places.lock().unwrap();
             let mut prompts = self.prompts.lock().unwrap();
             mgr.clear_draft(id, &mut prompts);
+            self.survey.clear(id, &mut prompts);
         }
         let key = self.pvp_key(id);
         // Its marker off the maps of its bucket, while it is still known which.
