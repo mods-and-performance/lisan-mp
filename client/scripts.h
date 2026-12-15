@@ -35,6 +35,7 @@ struct Env {
     // Targeting (scripts_target.cpp, docs/RESOURCES.md). The camera, read as the name tags read it:
     // where it is, yaw and pitch in radians (target.h's convention), field of view in degrees and the
     // window's width over height. None: scripts see no camera.
+    int (*preview)(uint64_t model, Vector3 pos, float yaw, float* floor) = nullptr;
     void (*camera)(float pos[3], float& yaw, float& pitch, float& fovDeg, float& aspect) = nullptr;
     // What a ray may hit when the game's shape test says nothing, and what a hit entity is: players'
     // copies, our own ped and cars, other players' cars and the crowd's copies.

@@ -18,6 +18,8 @@ mod emotes;
 mod prompts;
 mod vehicles;
 mod objects;
+#[cfg(test)]
+mod build_tests;
 pub mod inventory;
 pub mod oxmysql;
 pub mod heist;

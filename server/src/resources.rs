@@ -475,6 +475,7 @@ pub fn builtin_resource(name: &str) -> Option<PathBuf> {
     let dir = match name {
         "oxmysql" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/oxmysql"),
         "lisan-emotes" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-emotes"),
+        "lisan-build" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-build"),
         "lisan-inventory" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-inventory"),
         "lisan-phone" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-phone"),
         "lisan-jobs" => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("builtin/lisan-jobs"),
