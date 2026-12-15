@@ -48,6 +48,8 @@ pub mod script;
 mod garages_tests;
 #[cfg(test)]
 mod sea_air_tests;
+#[cfg(test)]
+mod phone_apps_tests;
 pub mod streets;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};

@@ -159,8 +159,8 @@ async function runGarageAction(acts, i) {
   if (a.confirm && garageConfirm !== i) {
     garageConfirm = i;
     renderGarageActions(acts, runGarageAction);
-    focusIndex = i;
-    refreshListFocus();
+    const gi = document.querySelector(`#garage-actions li[data-idx="${i}"]`);
+    if (gi) focusListRow(gi);
     return;
   }
   garageConfirm = null;
@@ -195,6 +195,8 @@ function closeGaragePanel() {
   garageConfirm = null;
   bindFocusListForView('garage');
 }
+
+registerPhoneFocus('garage', () => garageFocusList());
 
 document.getElementById('garage-back').addEventListener('click', () => closeGaragePanel());
 document.getElementById('btn-garage-tab').addEventListener('click', () => {

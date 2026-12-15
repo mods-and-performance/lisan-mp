@@ -15,19 +15,18 @@
       </div>
       <p id="toast" class="toast hidden" role="status"></p>
       <div id="screen" class="screen">
-        <section id="view-home" class="view active">
-          <h1>Phone</h1>
-          <div class="app-grid">
-            <button type="button" class="app" data-app="social" data-social="calls"><span class="app-icon msg">&#9742;</span><span>Calls</span></button>
-            <button type="button" class="app" data-app="social" data-social="feed"><span class="app-icon garage">&#8776;</span><span>Bayline</span></button>
-            <button type="button" class="app" data-app="social" data-social="gallery"><span class="app-icon business">&#9673;</span><span>Camera</span></button>
-            <button type="button" class="app" data-app="social" data-social="market"><span class="app-icon bank">&#9671;</span><span>Market</span></button>
-            <button type="button" class="app" data-app="social" data-social="events"><span class="app-icon msg">&#9638;</span><span>Events</span></button>
-            <button type="button" class="app" data-app="social" data-social="races"><span class="app-icon garage">&#9873;</span><span>Races</span></button>
-            <button type="button" class="app" data-app="bank">
-              <span class="app-icon bank">$</span>
-              <span>Bank</span>
-            </button>
+        <section id="view-home" class="view active view-home">
+          <header class="bar bar-home">
+            <h2>Apps</h2>
+          </header>
+          <div class="app-grid-scroll">
+            <div id="app-grid" class="app-grid focusable" tabindex="0">
+            <button type="button" class="app" data-app="social" data-social="calls"><span class="app-icon calls">&#9742;</span><span>Calls</span></button>
+            <button type="button" class="app" data-app="social" data-social="feed"><span class="app-icon social">&#8776;</span><span>Bayline</span></button>
+            <button type="button" class="app" data-app="social" data-social="gallery"><span class="app-icon camera">&#9673;</span><span>Camera</span></button>
+            <button type="button" class="app" data-app="social" data-social="market"><span class="app-icon market">&#9671;</span><span>Market</span></button>
+            <button type="button" class="app" data-app="social" data-social="events"><span class="app-icon events">&#9638;</span><span>Events</span></button>
+            <button type="button" class="app" data-app="social" data-social="races"><span class="app-icon races">&#9873;</span><span>Races</span></button>
             <button type="button" class="app" data-app="messages">
               <span class="app-icon msg">✉</span>
               <span>Messages</span>
@@ -36,8 +35,12 @@
               <span class="app-icon contacts">☎</span>
               <span>Contacts</span>
             </button>
+            <button type="button" class="app" data-app="bank">
+              <span class="app-icon bank">$</span>
+              <span>Bank</span>
+            </button>
             <button type="button" class="app" data-app="services">
-              <span class="app-icon contacts">911</span>
+              <span class="app-icon services">911</span>
               <span>Services</span>
             </button>
             <button type="button" class="app" data-app="homes">
@@ -52,6 +55,7 @@
               <span class="app-icon garage">⛟</span>
               <span>Garage</span>
             </button>
+            </div>
           </div>
         </section>
         <section id="view-social" class="view">
@@ -68,43 +72,32 @@
         </section>
         <section id="view-bank" class="view">
           <header class="bar">
-            <button type="button" class="back" data-back>‹</button>
+            <button type="button" class="back" data-back>&lsaquo;</button>
             <h2>Bank</h2>
           </header>
           <div class="balances" id="balances"></div>
-          <form id="transfer-form" class="card">
-            <h3>Transfer (bank)</h3>
-            <label>Player ID or name
-              <input name="to" autocomplete="off" placeholder="e.g. 2 or Ana" />
-            </label>
-            <label>Amount
-              <input name="amount" type="number" min="1" step="1" placeholder="100" />
-            </label>
-            <button type="submit" class="primary">Send</button>
-            <p id="transfer-msg" class="hint"></p>
-          </form>
-          <div class="card">
-            <h3>Recent activity</h3>
-            <ul id="ledger" class="list"></ul>
-          </div>
+          <p id="bank-msg" class="hint"></p>
+          <ul id="bank-list" class="list focusable" tabindex="0"></ul>
+          <h3 class="section-label">Recent activity</h3>
+          <ul id="ledger" class="list ledger"></ul>
         </section>
-        <section id="view-messages" class="view">
+        <section id="view-messages" class="view view-chat">
           <header class="bar">
-            <button type="button" class="back" data-back>‹</button>
+            <button type="button" class="back" data-back>&lsaquo;</button>
             <h2>Messages</h2>
             <button type="button" id="btn-new-msg" class="primary compact">New</button>
           </header>
           <ul id="threads" class="list threads focusable" tabindex="0"></ul>
           <div id="picker-panel" class="thread-panel hidden">
             <header class="bar small">
-              <button type="button" id="picker-back" class="back">‹</button>
+              <button type="button" id="picker-back" class="back">&lsaquo;</button>
               <h2>To: online</h2>
             </header>
             <ul id="online-msg" class="list focusable" tabindex="0"></ul>
           </div>
           <div id="thread-panel" class="thread-panel chat hidden">
             <header class="chat-header bar">
-              <button type="button" id="thread-back" class="back">‹</button>
+              <button type="button" id="thread-back" class="back">&lsaquo;</button>
               <h2 id="thread-title">Chat</h2>
             </header>
             <ul id="messages" class="chat-messages" role="log"></ul>
@@ -120,28 +113,15 @@
         </section>
         <section id="view-contacts" class="view">
           <header class="bar">
-            <button type="button" class="back" data-back>‹</button>
+            <button type="button" class="back" data-back>&lsaquo;</button>
             <h2>Contacts</h2>
           </header>
-          <form id="contact-form" class="card">
-            <input type="hidden" name="peer" value="" />
-            <label>Label
-              <input name="label" placeholder="Work" autocomplete="off" />
-            </label>
-            <label>Player ID or name
-              <input name="to" placeholder="online player" autocomplete="off" />
-            </label>
-            <button type="submit" class="primary">Save</button>
-            <p id="contact-msg" class="hint"></p>
-          </form>
-          <h3 class="section-label">Online</h3>
-          <ul id="online-contacts" class="list focusable" tabindex="0"></ul>
-          <h3 class="section-label">Saved</h3>
-          <ul id="contacts" class="list focusable" tabindex="0"></ul>
+          <p id="contact-msg" class="hint"></p>
+          <ul id="contacts-list" class="list focusable" tabindex="0"></ul>
         </section>
         <section id="view-homes" class="view">
           <header class="bar">
-            <button type="button" class="back" data-back>‹</button>
+            <button type="button" class="back" data-back>&lsaquo;</button>
             <h2>Homes</h2>
             <button type="button" id="btn-homes-tab" class="secondary compact">Mine</button>
           </header>
@@ -149,7 +129,7 @@
           <ul id="homes-list" class="list focusable" tabindex="0"></ul>
           <div id="home-panel" class="thread-panel hidden">
             <header class="bar small">
-              <button type="button" id="home-back" class="back">‹</button>
+              <button type="button" id="home-back" class="back">&lsaquo;</button>
               <h2 id="home-title">Home</h2>
             </header>
             <div id="home-info" class="card"></div>
@@ -158,7 +138,7 @@
         </section>
         <section id="view-business" class="view">
           <header class="bar">
-            <button type="button" class="back" data-back>‹</button>
+            <button type="button" class="back" data-back>&lsaquo;</button>
             <h2>Business</h2>
             <button type="button" id="btn-biz-tab" class="secondary compact">Market</button>
           </header>
@@ -166,7 +146,7 @@
           <ul id="biz-list" class="list focusable" tabindex="0"></ul>
           <div id="biz-panel" class="thread-panel hidden">
             <header class="bar small">
-              <button type="button" id="biz-back" class="back">‹</button>
+              <button type="button" id="biz-back" class="back">&lsaquo;</button>
               <h2 id="biz-title">Business</h2>
             </header>
             <div id="biz-info" class="card"></div>
@@ -175,7 +155,7 @@
         </section>
         <section id="view-garage" class="view">
           <header class="bar">
-            <button type="button" class="back" data-back>‹</button>
+            <button type="button" class="back" data-back>&lsaquo;</button>
             <h2>Garage</h2>
             <button type="button" id="btn-garage-tab" class="secondary compact">Garages</button>
           </header>
@@ -183,7 +163,7 @@
           <ul id="garage-list" class="list focusable" tabindex="0"></ul>
           <div id="garage-panel" class="thread-panel hidden">
             <header class="bar small">
-              <button type="button" id="garage-back" class="back">‹</button>
+              <button type="button" id="garage-back" class="back">&lsaquo;</button>
               <h2 id="garage-title">Vehicle</h2>
             </header>
             <div id="garage-info" class="card"></div>
@@ -191,9 +171,10 @@
           </div>
         </section>
       </div>
-      <p class="foot">Esc or F1 to close</p>
+      <p class="foot">Cross / Enter · choose &nbsp; Circle / Esc · back</p>
     </div>
   </div>
+  <script src="nav.js"></script>
   <script src="app.js"></script>
   <script src="garage.js"></script>
   <script src="social.js"></script>
