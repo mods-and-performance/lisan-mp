@@ -13,9 +13,9 @@
       "id": "bm-ambrosia-silo",
       "name": "Ambrosia Rust Silo",
       "area": "Ambrosia",
-      "coords": [-650.0, 860.0, 6.0],
-      "heading": 0.4,
-      "coordsTodo": true
+      "coords": [-396.06644, 1305.4686, 3.1470854],
+      "heading": 3.692689,
+      "coordsTodo": false
     },
     {
       "id": "bm-keys-pier",

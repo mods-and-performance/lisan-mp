@@ -68,10 +68,10 @@
       "name": "Refinery Corner Buyer",
       "area": "Ambrosia",
       "turfId": "ambrosia-yard",
-      "coords": [-615.0, 825.0, 6.0],
+      "coords": [-395.467, 1305.1279, 3.1470578],
       "radius": 2.5,
-      "coordsTodo": true
-    },
+      "coordsTodo": false
+    , "heading": 2.4248085},
     {
       "id": "deal-downtown",
       "name": "Alley Buyer",
