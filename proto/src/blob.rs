@@ -66,6 +66,18 @@ pub const CARRY_OFF: u8 = 0;
 /// Empty client hello or one emote byte (0 cancels, 1..=8 as in client/emotes.h names). Server prefixes player id (u16 LE).
 pub const KIND_EMOTE: u8 = 23;
 pub const KIND_OBJECT: u8 = 24;
+/// Interaction points: sync to clients and hold-to-use completion (`docs/PROMPTS.md`).
+pub const KIND_PROMPT: u8 = 25;
+
+/// Server to client: full prompt list for this session (see `prompt_sync`).
+pub const PROMPT_MSG_SYNC: u8 = 0;
+/// Client to server: hold completed on `id` (u32 LE follows).
+pub const PROMPT_MSG_COMPLETE: u8 = 1;
+
+/// Prompt flags in sync records.
+pub const PROMPT_FLAG_MARKER: u8 = 1;
+pub const PROMPT_FLAG_BLIP: u8 = 2;
+pub const PROMPT_FLAG_SERVER: u8 = 4;
 
 /// The PvP rule in the KIND_HELLO_COMBAT answer.
 pub const PVP_OFF: u8 = 0;
@@ -316,6 +328,98 @@ pub fn hurt(from: u16, damage: u16, weapon: u64) -> Vec<u8> {
     hit(from, damage, weapon)
 }
 
+/// One interaction point in a `PROMPT_MSG_SYNC` body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PromptRecord {
+    pub id: u32,
+    pub pos: [f32; 3],
+    pub radius: f32,
+    pub bucket: u32,
+    pub hold_ms: u16,
+    pub flags: u8,
+    pub label: String,
+    /// Server event name when `PROMPT_FLAG_SERVER` is set.
+    pub event: String,
+}
+
+/// Server to client: replace the player's server-owned prompts. Leading byte is `PROMPT_MSG_SYNC`.
+pub fn prompt_sync(player_bucket: u32, rows: &[PromptRecord]) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.push(PROMPT_MSG_SYNC);
+    v.extend_from_slice(&player_bucket.to_le_bytes());
+    v.extend_from_slice(&(rows.len().min(u16::MAX as usize) as u16).to_le_bytes());
+    for r in rows.iter().take(u16::MAX as usize) {
+        v.extend_from_slice(&r.id.to_le_bytes());
+        for c in r.pos {
+            v.extend_from_slice(&c.to_le_bytes());
+        }
+        v.extend_from_slice(&r.radius.to_le_bytes());
+        v.extend_from_slice(&r.bucket.to_le_bytes());
+        v.extend_from_slice(&r.hold_ms.to_le_bytes());
+        v.push(r.flags);
+        put_str(&mut v, &r.label);
+        put_str(&mut v, &r.event);
+    }
+    v
+}
+
+pub fn read_prompt_sync(mut b: &[u8]) -> Option<(u32, Vec<PromptRecord>)> {
+    if b.first() != Some(&PROMPT_MSG_SYNC) {
+        return None;
+    }
+    b = &b[1..];
+    if b.len() < 6 {
+        return None;
+    }
+    let bucket = u32::from_le_bytes(b[0..4].try_into().ok()?);
+    let n = u16::from_le_bytes([b[4], b[5]]) as usize;
+    b = &b[6..];
+    let mut rows = Vec::with_capacity(n);
+    for _ in 0..n {
+        if b.len() < 27 {
+            return None;
+        }
+        let id = u32::from_le_bytes(b[0..4].try_into().ok()?);
+        let pos = [
+            f32::from_le_bytes(b[4..8].try_into().ok()?),
+            f32::from_le_bytes(b[8..12].try_into().ok()?),
+            f32::from_le_bytes(b[12..16].try_into().ok()?),
+        ];
+        let radius = f32::from_le_bytes(b[16..20].try_into().ok()?);
+        let row_bucket = u32::from_le_bytes(b[20..24].try_into().ok()?);
+        let hold_ms = u16::from_le_bytes([b[24], b[25]]);
+        let flags = b[26];
+        b = &b[27..];
+        let label = take_str(&mut b)?.to_string();
+        let event = take_str(&mut b)?.to_string();
+        rows.push(PromptRecord {
+            id,
+            pos,
+            radius,
+            bucket: row_bucket,
+            hold_ms,
+            flags,
+            label,
+            event,
+        });
+    }
+    Some((bucket, rows))
+}
+
+pub fn prompt_complete(id: u32) -> Vec<u8> {
+    let mut v = Vec::with_capacity(5);
+    v.push(PROMPT_MSG_COMPLETE);
+    v.extend_from_slice(&id.to_le_bytes());
+    v
+}
+
+pub fn read_prompt_complete(b: &[u8]) -> Option<u32> {
+    if b.len() < 5 || b[0] != PROMPT_MSG_COMPLETE {
+        return None;
+    }
+    Some(u32::from_le_bytes(b[1..5].try_into().ok()?))
+}
+
 pub fn read_hurt(b: &[u8]) -> Option<(u16, u16, u64)> {
     read_hit(b)
 }
@@ -457,5 +561,25 @@ mod tests {
         let mut items = split(KIND_FILE, &vec![0u8; MAX_BLOB + 1]);
         items.extend(split(KIND_FILE, b"ok"));
         assert_eq!(feed(&mut a, items), vec![(KIND_FILE, b"ok".to_vec())]);
+    }
+
+    #[test]
+    fn prompt_sync_and_complete() {
+        use super::{prompt_complete, prompt_sync, read_prompt_complete, read_prompt_sync, PromptRecord, PROMPT_FLAG_MARKER};
+        let rows = [PromptRecord {
+            id: 42,
+            pos: [1.0, 2.0, 3.0],
+            radius: 2.0,
+            bucket: 0,
+            hold_ms: 600,
+            flags: PROMPT_FLAG_MARKER,
+            label: "Door".into(),
+            event: "doors:enter".into(),
+        }];
+        let body = prompt_sync(0, &rows);
+        let (bucket, back) = read_prompt_sync(&body).unwrap();
+        assert_eq!(bucket, 0);
+        assert_eq!(back, rows);
+        assert_eq!(read_prompt_complete(&prompt_complete(42)), Some(42));
     }
 }

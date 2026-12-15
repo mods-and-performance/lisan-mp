@@ -530,12 +530,16 @@ if IS_SERVER then
 	function GetEntityRoutingBucket(ent) return host.get_bucket(math.tointeger(tonumber(ent) or 0) or 0) end
 	function SetRoutingBucketPopulationEnabled(bucket, enabled) host.bucket_population(math.tointeger(tonumber(bucket) or 0) or 0, enabled and true or false) end
 	function SetRoutingBucketEntityLockdownMode(bucket, mode) host.bucket_lockdown(math.tointeger(tonumber(bucket) or 0) or 0, tostring(mode or 'inactive')) end
+	function __vimp_prompts_add_for(target, spec) return host.prompts.add_for(target, spec) end
+	function __vimp_prompts_remove(id) return host.prompts.remove(id) end
 end
 
 -- ---- players, voice, keys, NUI (client) ----------------------------------------------------------
 -- Player indices: ours is the game's own (GetPlayerIndex); another player's is 1000 + its server id
 -- (the game has no index for them). Their peds are the ones VI:MP made.
 if not IS_SERVER then
+	function __vimp_prompt_add(spec) return host.prompt_add(spec) end
+	function __vimp_prompt_remove(id) return host.prompt_remove(id) end
 	local REMOTE = 1000
 	local function nat(n) return host.native(n) end
 	local function me() return host.my_server_id() end

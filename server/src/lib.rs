@@ -15,6 +15,7 @@ pub mod db;
 pub mod economy;
 mod outfits;
 mod emotes;
+mod prompts;
 mod vehicles;
 mod objects;
 pub mod inventory;
@@ -31,6 +32,7 @@ pub mod streets;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use vimp_proto::blob;
 use vimp_proto::{
@@ -260,6 +262,7 @@ pub struct Core {
     pub pvp: pvp::Pvp,
     /// Combat counters (hits delivered, dropped, capped).
     pub combat: combat::CombatStats,
+    pub prompts: prompts::Shared,
     /// Poses put in snapshots, and repeats held back (`Config::resend_ms`), since the start.
     pub poses_sent: u64,
     pub poses_held: u64,
@@ -298,6 +301,7 @@ impl Core {
             poses_sent: 0,
             poses_held: 0,
             hit_hook: false,
+            prompts: Arc::new(std::sync::Mutex::new(prompts::Prompts::default())),
         }
     }
 
@@ -342,6 +346,47 @@ impl Core {
                 p.tx.push(it);
             }
         }
+    }
+
+    /// Push the player's server-owned interaction points (KIND_PROMPT).
+    pub fn prompt_sync_all(&mut self) {
+        let ids: Vec<u16> = self.players.iter().filter(|(_, p)| p.scripts).map(|(&id, _)| id).collect();
+        for id in ids {
+            self.prompt_sync_to(id);
+        }
+    }
+
+    pub fn prompt_sync_to(&mut self, id: u16) {
+        let Some(p) = self.players.get(&id) else { return };
+        if !p.scripts {
+            return;
+        }
+        let bucket = p.bucket;
+        let body = self.prompts.lock().unwrap().sync_body(id, bucket);
+        self.blob_to(id, blob::KIND_PROMPT, &body);
+    }
+
+    pub(crate) fn prompt_message(&mut self, id: u16, data: &[u8]) {
+        let Some(pid) = blob::read_prompt_complete(data) else { return };
+        let (event, pos, radius) = {
+            let prompts = self.prompts.lock().unwrap();
+            let Some(def) = prompts.def(pid) else { return };
+            if def.event.is_empty() {
+                return;
+            }
+            (def.event.clone(), def.pos, def.radius)
+        };
+        let Some(here) = self.player_pos(id) else { return };
+        let dx = here[0] - pos[0];
+        let dy = here[1] - pos[1];
+        let dz = here[2] - pos[2];
+        let r2 = (radius * radius).max(0.25);
+        if dx * dx + dy * dy + dz * dz > r2 {
+            return;
+        }
+        let mut args = vec![0xce];
+        args.extend_from_slice(&pid.to_le_bytes());
+        self.script_in.push(ScriptIn::Event { from: id, name: event, args });
     }
 
     /// TriggerClientEvent: to player `target`, or to every player that runs scripts with -1.
@@ -765,6 +810,7 @@ impl Core {
                     }
                     blob::KIND_DOWNED => self.down_request(id, &body),
                     blob::KIND_CARRY => self.carry_request(id, &body),
+                    blob::KIND_PROMPT => self.prompt_message(id, &body),
                     blob::KIND_HIT if p.combat => self.on_hit(id, &body),
                     blob::KIND_STATE => {
                         if let Some((bag, key, value)) = blob::read_state(&body) {
@@ -1313,6 +1359,7 @@ impl Core {
         self.tell_crowd(id);
         self.sync_outfits(id, false);
         self.sync_emotes(id, false);
+        self.prompt_sync_to(id);
         self.log.push(format!("bucket: {name} (id {id}) {old} -> {bucket}"));
     }
 

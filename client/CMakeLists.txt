@@ -91,7 +91,7 @@ add_library(phone STATIC phone.cpp)
 set_target_properties(phone PROPERTIES CXX_STANDARD 20)
 target_compile_options(phone PRIVATE /W4 /EHsc /utf-8)
 
-add_library(vimp SHARED vimp.cpp scripts.cpp scripts_target.cpp nui.cpp voice.cpp ui_fonts.rc)
+add_library(vimp SHARED vimp.cpp scripts.cpp scripts_target.cpp prompts_bridge.cpp nui.cpp voice.cpp ui_fonts.rc)
 target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm phone)
 target_compile_options(vimp PRIVATE /W4 /EHsc /utf-8)
@@ -149,7 +149,7 @@ target_compile_options(nui_test PRIVATE /W4 /EHsc /utf-8)
 
 # scripts_test: the client scripts (scripts.cpp) against a real vimp-server, natives stubbed, no game.
 # scripts_test --math: the targeting maths (target.h) alone, no server.
-add_executable(scripts_test scripts_test.cpp scripts.cpp scripts_target.cpp nui.cpp voice.cpp)
+add_executable(scripts_test scripts_test.cpp scripts.cpp scripts_target.cpp prompts_bridge.cpp nui.cpp voice.cpp)
 target_compile_definitions(scripts_test PRIVATE VICEHOOK_BUILDING)
 target_include_directories(scripts_test PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(scripts_test PRIVATE ws2_32 lua54 opus winmm)
@@ -172,6 +172,9 @@ target_compile_options(shared_stars_test PRIVATE /W4 /EHsc /utf-8)
 # probes_test: developer pillar probes gating, order, stop cleanup and timeouts (probes.h), no game.
 add_executable(probes_test probes_test.cpp)
 target_compile_options(probes_test PRIVATE /W4 /EHsc /utf-8)
+
+add_executable(prompts_test prompts_test.cpp)
+target_compile_options(prompts_test PRIVATE /W4 /EHsc /utf-8)
 
 # phone_rules_test: which program's sound is taken, whose mute is undone (phone_rules.h), no phone and no game.
 add_executable(phone_rules_test phone_rules_test.cpp)

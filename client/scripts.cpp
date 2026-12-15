@@ -10,6 +10,7 @@
 #include <windows.h>
 
 #include "nui.h"
+#include "prompts_bridge.h"
 #include "scripts.h"
 #include "voice.h"
 
@@ -1089,6 +1090,17 @@ int h_call_ref(lua_State* L) {
 }
 
 int h_register_command(lua_State* L) { g_commands[luaL_checkstring(L, 1)] = vmOf(L)->name; return 0; }
+
+int h_prompt_add(lua_State* L) {
+    uint32_t id = prompts_bridge::addFromLua(L, 2);
+    lua_pushinteger(L, static_cast<lua_Integer>(id));
+    return 1;
+}
+int h_prompt_remove(lua_State* L) {
+    uint32_t id = static_cast<uint32_t>(luaL_checkinteger(L, 2));
+    lua_pushboolean(L, prompts_bridge::removeId(id));
+    return 1;
+}
 int h_execute(lua_State* L) { runCommand(luaL_checkstring(L, 1)); return 0; }
 
 int h_get_convar(lua_State* L) {
@@ -1432,6 +1444,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"cancel_event", h_cancel_event}, {"was_canceled", h_was_canceled},
         {"nui_live", h_nui_live}, {"nui_send", h_nui_send}, {"nui_focus", h_nui_focus}, {"nui_keep_input", h_nui_keep_input},
         {"nui_focused", h_nui_focused}, {"nui_keeping_input", h_nui_keeping_input}, {"nui_reply", h_nui_reply},
+        {"prompt_add", h_prompt_add}, {"prompt_remove", h_prompt_remove},
     };
     lua_newtable(L);
     for (auto& f : fns) {
@@ -1681,6 +1694,13 @@ void tick() {
         for (auto& v : g_vms)
             if (v->kvpDirty) kvpSave(v.get());
     }
+}
+
+void dispatchLocal(const std::string& name, uint32_t arg) {
+    std::string payload;
+    payload.push_back('\xce');
+    for (int i = 3; i >= 0; --i) payload.push_back(static_cast<char>((arg >> (i * 8)) & 0xFF));
+    dispatch(name, payload, 0, false, "vimp");
 }
 
 void reset() {
