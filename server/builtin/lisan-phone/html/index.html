@@ -30,6 +30,10 @@
               <span class="app-icon contacts">☎</span>
               <span>Contacts</span>
             </button>
+            <button type="button" class="app" data-app="services">
+              <span class="app-icon contacts">911</span>
+              <span>Services</span>
+            </button>
             <button type="button" class="app" data-app="homes">
               <span class="app-icon homes">⌂</span>
               <span>Homes</span>
@@ -38,7 +42,19 @@
               <span class="app-icon business">▣</span>
               <span>Business</span>
             </button>
+            <button type="button" class="app" data-app="garage">
+              <span class="app-icon garage">⛟</span>
+              <span>Garage</span>
+            </button>
           </div>
+        </section>
+        <section id="view-services" class="view">
+          <header class="bar">
+            <button type="button" class="back" data-back>&lsaquo;</button>
+            <h2>Services</h2>
+          </header>
+          <p class="hint" id="service-status" role="status"></p>
+          <ul id="service-list" class="list focusable" tabindex="0"></ul>
         </section>
         <section id="view-bank" class="view">
           <header class="bar">
@@ -147,10 +163,28 @@
             <ul id="biz-actions" class="list focusable" tabindex="0"></ul>
           </div>
         </section>
+        <section id="view-garage" class="view">
+          <header class="bar">
+            <button type="button" class="back" data-back>‹</button>
+            <h2>Garage</h2>
+            <button type="button" id="btn-garage-tab" class="secondary compact">Garages</button>
+          </header>
+          <p id="garage-msg" class="hint"></p>
+          <ul id="garage-list" class="list focusable" tabindex="0"></ul>
+          <div id="garage-panel" class="thread-panel hidden">
+            <header class="bar small">
+              <button type="button" id="garage-back" class="back">‹</button>
+              <h2 id="garage-title">Vehicle</h2>
+            </header>
+            <div id="garage-info" class="card"></div>
+            <ul id="garage-actions" class="list focusable" tabindex="0"></ul>
+          </div>
+        </section>
       </div>
       <p class="foot">Esc or F1 to close</p>
     </div>
   </div>
   <script src="app.js"></script>
+  <script src="garage.js"></script>
 </body>
 </html>

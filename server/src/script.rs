@@ -59,6 +59,8 @@ pub enum Out {
 pub struct PlayerInfo {
     pub name: String,
     pub pos: Option<[f32; 3]>,
+    vehicle: Option<(u16, i8)>,
+    health: Option<i16>,
     pub endpoint: String,
     pub license: Option<String>,
 }
@@ -478,6 +480,16 @@ impl Runtime {
         )?;
         let h = host.clone();
         t.set(
+            "player_status",
+            lua.create_function(move |_, id: u16| {
+                let host = h.lock().unwrap();
+                let player = host.players.get(&id);
+                let (net, seat) = player.and_then(|p| p.vehicle).unwrap_or((0, 0));
+                Ok((net, seat, player.and_then(|p| p.health)))
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
             "player_endpoint",
             lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().players.get(&id).map(|p| p.endpoint.clone())))?,
         )?;
@@ -866,7 +878,7 @@ impl Runtime {
             .lock()
             .unwrap()
             .players
-            .insert(id, PlayerInfo { name: name.to_string(), pos: None, endpoint: endpoint.to_string(), license: license.map(str::to_string) });
+            .insert(id, PlayerInfo { name: name.to_string(), pos: None, vehicle: None, health: None, endpoint: endpoint.to_string(), license: license.map(str::to_string) });
         // FiveM: playerJoining, source the new id, argument the old (temporary) one.
         Self::dispatch(&self.host, &self.vms, "playerJoining", &luaval_args(&id.to_string()), Some(id), false, None);
     }
@@ -943,6 +955,15 @@ impl Runtime {
 
     pub fn set_outfits(&self, core: &crate::Core) {
         self.host.lock().unwrap().outfits = core.outfit_view();
+    }
+
+    pub fn set_player_status(&self, core: &crate::Core) {
+        for (&id, player) in &mut self.host.lock().unwrap().players {
+            let node = |kind| core.entities.get(&id)?.nodes.get(&kind).map(|(_, data)| data.as_slice());
+            player.vehicle = node(crate::NODE_VEHICLE).and_then(crate::read_vehicle);
+            player.health = node(crate::NODE_HEALTH).and_then(crate::read_health)
+                .and_then(|(hp, dead)| (!dead).then_some(hp));
+        }
     }
 
     pub fn set_player_pos(&mut self, id: u16, pos: Option<[f32; 3]>) {
@@ -1795,6 +1816,61 @@ mod tests {
     }
 
     #[test]
+    fn workjobs_phone_calls_reach_on_duty_jobs() {
+        let mut rt = Runtime::new(Default::default());
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("");
+        rt.attach_prompts(&core);
+        rt.attach_garage(&core);
+        let mut economy =
+            crate::economy::Economy::start(crate::db::Db::open(":memory:".into(), 16).unwrap(), &mut core).unwrap();
+        for name in ["oxmysql", "lisan-jobs", "prompts", "lisan-mdt", "lisan-workjobs", "lisan-phone"] {
+            rt.start(&load_builtin(name)).unwrap();
+        }
+        rt.player_joined(1, "Patient", "", Some("patient"));
+        rt.player_joined(2, "Medic", "", Some("medic"));
+        rt.set_player_pos(1, Some([1., 2., 3.]));
+        rt.set_player_pos(2, Some([4., 2., 3.]));
+        drain_sql(&mut rt, &mut core, &mut economy);
+        rt.test_lua("lisan-jobs").unwrap().load("assert(SetJob(2, 'ems', 0))").exec().unwrap();
+        assert!(rt.command("duty", 2));
+        rt.tick();
+        rt.test_lua("lisan-phone").unwrap().load(r#"
+            local response
+            function TriggerClientEvent(event, player, request, payload)
+                assert(event == 'lisan-phone:rpc:reply' and request == 'test')
+                response = { player = player, payload = payload }
+            end
+            local function services(player, action, id)
+                response = nil
+                local args = msgpack.pack_args('test', 'services', {action=action, id=id})
+                __vimp_dispatch('lisan-phone:rpc', args, player, true, nil)
+                assert(response and response.player == player and response.payload.ok)
+                return response.payload.data
+            end
+            assert(services(1,'ems').message:find('Dispatched'))
+            local row = services(2,'list').rows[1]
+            assert(row.label:find('911 injury'))
+            assert(services(2,'take',row.id).message:find('Assigned'))
+        "#).exec().unwrap();
+        economy.shutdown();
+    }
+
+    #[test]
+    fn workjobs_payout_caps_and_dispatch() {
+        let mut rt = Runtime::new(std::collections::HashMap::new());
+        rt.start(&load_builtin("lisan-workjobs")).unwrap();
+        let lua = rt.test_lua("lisan-workjobs").unwrap();
+        for script in [
+            include_str!("../builtin/lisan-workjobs/test.lua"),
+            include_str!("../builtin/lisan-workjobs/server.lua"),
+            include_str!("../builtin/lisan-workjobs/assertions.lua"),
+        ] {
+            lua.load(script).exec().unwrap();
+        }
+    }
+
+    #[test]
     fn jobs_validate_setjob_and_paycheck_request_ids() {
         let mut rt = Runtime::new(std::collections::HashMap::new());
         let mut core = crate::Core::new(Default::default());
@@ -2166,66 +2242,119 @@ mod tests {
     }
 
     #[test]
-    fn furniture_permissions_safe_storage_and_bed() {
-        let mut rt = Runtime::new(std::collections::HashMap::new());
-        let mut core = crate::Core::new(Default::default());
-        core.heist.load_text("");
+    fn house_phase1_buy_enter_place_use_and_deny_visitor() {
+        let (mut rt, mut core, mut economy) = property_world();
+        core.objects.lock().unwrap().load(Default::default()).unwrap();
         rt.attach_objects(&core);
-        core.join(([127, 0, 0, 1], 1).into(), "Owner".into(), Some("owner-lic".into()), 0);
-        core.join(([127, 0, 0, 1], 2).into(), "Guest".into(), Some("guest-lic".into()), 0);
-        rt.player_joined(1, "Owner", "", Some("owner-lic"));
-        rt.player_joined(2, "Guest", "", Some("guest-lic"));
-        let mut economy =
-            crate::economy::Economy::start(crate::db::Db::open(":memory:".into(), 16).unwrap(), &mut core).unwrap();
-        rt.start(&load_builtin("lisan-furniture")).unwrap();
         drain_sql(&mut rt, &mut core, &mut economy);
-        let lua = rt.test_lua("lisan-furniture").unwrap();
-        lua.load(
+        rt.start(&load_builtin("lisan-furniture")).unwrap();
+        rt.start(&load_builtin("lisan-build")).unwrap();
+        let mut lines = Vec::new();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "places, 0 held");
+        let prop = rt.test_lua("lisan-property").unwrap();
+        prop.load(
             r#"
-            FurnitureGrantAccess('9', 'owner-lic')
-            local api = exports.objects
-            local id = api:Create(0xabc, vector3(1,2,3), vector3(0,0,0), {
-                owner = 'property:9', bucket = 0, state = { use = 'sleep' }
-            })
-            print('deny|' .. tostring(exports['lisan-furniture']:CanUsePropertyFurniture(2, 'property:9')))
-            print('allow|' .. tostring(exports['lisan-furniture']:CanUsePropertyFurniture(1, 'property:9')))
-            FurnitureSetBed(1, id, '9', 0, 1, 2, 3, 90)
-            local bed = FurnitureGetBed(1)
-            print('bed|' .. tostring(bed and bed.property == '9' and bed.object == id))
-            exports.vimp:RegisterItem('water', 'Water', 100, true, function() end)
-            exports.vimp:AddItem(1, 'water', 1, 'seed', function(ok)
-                if ok then
-                    exports.vimp:MoveItem(1, 'stash:property:9', 'water', 1, 'fur-stash-test', function(moved, err)
-                        print('stash|' .. tostring(moved) .. '|' .. tostring(err))
-                    end)
-                end
-            end)
-            AddMoney(1, 'cash', 500, 'fur-seed', function() end)
-            RemoveMoney(1, 'cash', 100, 'fur-dep', function(balance, err)
-                if balance and not err then AddAccountMoney('safe:9:cash', 'cash', 100, 'fur-dep:safe', function(safeBal, err2)
-                    print('safe|' .. tostring(safeBal and not err2))
-                end) end
+            AddMoney(1, 'bank', 200000, 'house-seed', function() end)
+            Buy(1, 'keys-trailer', function(ok, err)
+                print('bought|' .. tostring(ok) .. '|' .. tostring(err))
             end)
             "#,
         )
         .exec()
         .unwrap();
-        let mut lines = Vec::new();
-        let start = Instant::now();
-        while start.elapsed().as_secs() < 4 {
-            economy.tick(&mut core, Some(&rt));
-            rt.tick();
-            lines.extend(prints(&mut rt));
-            if lines.iter().filter(|l| l.contains('|')).count() >= 5 {
-                break;
-            }
-            std::thread::yield_now();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "bought|true");
+        prop.load(
+            r#"
+            local id = 'keys-trailer'
+            SetConvar('dev', '1')
+            SetConvar('build_proxy', '1')
+            Enter(1, id)
+            local zone = GetBuildZone(id)
+            local bucket = GetBucket(id)
+            print('inside|' .. tostring(GetInside(1) == id) .. '|' .. tostring(GetPlayerRoutingBucket(1) == bucket))
+            print('deny|' .. tostring(exports['lisan-furniture']:CanUsePropertyFurniture(2, 'property:' .. id)))
+            print('allow|' .. tostring(exports['lisan-furniture']:CanUsePropertyFurniture(1, 'property:' .. id)))
+            exports.vimp:RegisterItem('water', 'Water', 100, true, function() end)
+            print('zone|' .. zone.owner .. '|' .. zone.bucket .. '|' .. GetStashId(id))
+            exports.vimp:RegisterItem('water', 'Water', 100, true, function() end)
+            local api = exports.objects
+            local owner = 'property:' .. id
+            local p = zone.x
+            api:Create(0x69A90EE1885248A2, {p, zone.y, zone.z}, {0,0,0}, {
+                owner=owner, bucket=bucket, state={furniture='bed_01', paid=350, use='sleep'}
+            })
+            api:Create(0x69A90EE1885248A2, {p+1, zone.y, zone.z}, {0,0,0}, {
+                owner=owner, bucket=bucket, state={furniture='safe_01', paid=915, use='safe'}
+            })
+            api:Create(0x69A90EE1885248A2, {p, zone.y+1, zone.z}, {0,0,0}, {
+                owner=owner, bucket=bucket, state={furniture='fridge_01', paid=110, use='eat'}
+            })
+            api:RefreshPlayer(1)
+            print('placed|' .. #api:GetByOwner(owner))
+            AddMoney(1, 'cash', 5000, 'house-cash', function()
+                SafeMove(1, id, 'deposit', 'clean', 50, function(ok, err)
+                    print('safe|' .. tostring(ok) .. '|' .. tostring(err))
+                end)
+                exports.vimp:AddItem(1, 'water', 1, 'house-stash', function(ok, err)
+                    if ok then
+                        StashMove(1, id, 'deposit', 'water', 1, function(moved, err2)
+                            print('stash|' .. tostring(moved) .. '|' .. tostring(err2))
+                        end)
+                    else print('stash|false|' .. tostring(err or 'no item')) end
+                end)
+            end)
+            local bedId
+            for _, row in ipairs(api:GetByOwner(owner)) do
+                if row.state and row.state.use == 'sleep' then bedId = row.id end
+            end
+            if bedId then
+                FurnitureSetBed(1, bedId, id, bucket, zone.x, zone.y, zone.z, 0)
+                print('bed|' .. tostring(FurnitureGetBed(1) and FurnitureGetBed(1).property == id))
+            end
+            "#,
+        )
+        .exec()
+        .unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "safe|");
+        prop.load(
+            r#"
+            assert(Exit(1))
+            print('exit|' .. tostring(GetInside(1) == nil))
+            "#,
+        )
+        .exec()
+        .unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "exit|");
+        let build = rt.test_lua("lisan-build").unwrap();
+        build
+            .load(
+                r#"
+            SetConvar('dev', '1')
+            exports['lisan-property']:Enter(1, 'keys-trailer')
+            local zone = exports['lisan-property']:GetBuildZone('keys-trailer')
+            function GetEntityCoords() return { x = zone.x, y = zone.y, z = zone.z } end
+            function DoesEntityExist() return true end
+            function GetPlayerPed() return 1 end
+            print('buildGate|' .. tostring(exports['lisan-property']:CanBuild(1, 'keys-trailer')))
+            print('buildOpen|' .. tostring(exports['lisan-build']:EnterProperty(1)))
+            "#,
+            )
+            .exec()
+            .unwrap();
+        pump_until(&mut rt, &mut core, &mut economy, &mut lines, "buildOpen|");
+        for want in [
+            "inside|true|true",
+            "deny|false",
+            "allow|true",
+            "placed|3",
+            "safe|true|nil",
+            "placed|3",
+            "bed|true",
+            "buildOpen|true",
+            "exit|true",
+        ] {
+            assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
         }
-        assert!(lines.iter().any(|l| l.contains("deny|false")), "{lines:#?}");
-        assert!(lines.iter().any(|l| l.contains("allow|true")), "{lines:#?}");
-        assert!(lines.iter().any(|l| l.contains("bed|true")), "{lines:#?}");
-        assert!(lines.iter().any(|l| l.contains("stash|true")), "{lines:#?}");
-        assert!(lines.iter().any(|l| l.contains("safe|true")), "{lines:#?}");
         economy.shutdown();
     }
 

@@ -31,6 +31,19 @@ end
 | `StoreVehicle(player, id)` | True when scheduled for deletion on the next tick |
 | `ReleaseVehicle(player, id)` | Moves the owner's impounded car to stored. No automatic fee. |
 
+Without the owner (for resources such as `lisan-garages`, [GARAGES.md](GARAGES.md)):
+
+| Server export | Result |
+| --- | --- |
+| `ListAllVehicles()` | Every car, rows as above plus `owner` (account) |
+| `GetVehicleInfo(id)` | One car's row with `owner`, or nil |
+| `ImpoundVehicle(id)` | Stored or out to impounded (a car that is out leaves the world on the next tick). False if already impounded |
+| `DeleteVehicle(id)` | Gone for good: hidden at once, its entity removed, its rows deleted by the next save. Ids are not reused while the server runs |
+| `GetPlayerVehicle(player)` | The car the player sits in, from the synced nodes: `net`, `seat`, `driver`, `model` (0 until known), `preset`, `primary`, `secondary` (paint node 8, 0 until known) and `id` when it is a saved car that is out. Nil on foot |
+
+`GetVehiclePaintPreset(id)` and `SetVehiclePaintPreset(id, preset)` read and write the preset (server). A client script
+may call `DeleteVehicle(handle)` to delete a car its game holds (FiveM's takes a pointer; here the handle).
+
 `CreateVehicle(model,x,y,z,heading,true,true,owner)` gives and reserves a new
 car. It returns the garage id or zero. The optional owner defaults to the event
 source. The two compatibility flags are ignored. Heading is in radians.

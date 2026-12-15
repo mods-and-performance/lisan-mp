@@ -1,13 +1,33 @@
 local prompts = exports.prompts
 local seated, panel = nil, nil
 local tracked = {}
+local insideProperty = nil
+local mediaActive = {}
+
+local function propertyOwnerAllowed(owner)
+    local pid = owner and owner:match('^property:(.+)$')
+    if not pid then return true end
+    return insideProperty == pid
+end
 
 local function entityCoords(entity)
     if not entity or entity == 0 then return nil end
     return GetEntityCoords(entity)
 end
 
+local function readOutfit(ped)
+    local slots = {}
+    for i = 0, 31 do
+        local item = GetPedDrawableVariation(ped, i)
+        if item and item >= 0 then
+            slots[#slots + 1] = { pos = i, item = item, variant = GetPedTextureVariation(ped, i) }
+        end
+    end
+    return slots
+end
+
 local function addPrompt(objectId, entity, owner, state, model)
+    if not propertyOwnerAllowed(owner) then return end
     local use = Config.ResolveUse(model, state)
     local label = use and Config.UseLabel(use)
     if not label then return end
@@ -29,7 +49,39 @@ local function dropPrompt(objectId)
     local row = tracked[objectId]
     if row and row.prompt then prompts:Remove(row.prompt) end
     tracked[objectId] = nil
+    mediaActive[objectId] = nil
 end
+
+local function openPanel(kind, payload)
+    panel = { kind = kind, data = payload, objectId = payload and payload.objectId }
+    SetNuiFocus(true, true)
+    SendNUIMessage({
+        action = 'open',
+        kind = kind,
+        stash = kind == 'storage' and payload or nil,
+        propertyId = kind == 'safe' and payload and payload.propertyId or nil,
+        safe = kind == 'safe' and payload and payload.balances or nil,
+        wardrobe = kind == 'wardrobe' and payload or nil,
+        media = kind == 'media' and payload or nil,
+        channels = Config.MediaChannels,
+    })
+end
+
+local function refreshPrompts()
+    local copy = {}
+    for objectId, row in pairs(tracked) do copy[objectId] = row end
+    for objectId in pairs(copy) do dropPrompt(objectId) end
+    for objectId, row in pairs(copy) do
+        if row.entity and DoesEntityExist(row.entity) then
+            addPrompt(objectId, row.entity, row.owner, row.state, row.model)
+        end
+    end
+end
+
+RegisterNetEvent('lisan-house:inside', function(id)
+    insideProperty = id
+    refreshPrompts()
+end)
 
 AddEventHandler('objects:streamIn', function(id, entity, owner, state)
     addPrompt(id, entity, owner, state, GetEntityModel(entity))
@@ -44,7 +96,8 @@ AddEventHandler('objects:changed', function(id, entity, owner, state)
     end
     if row and (row.use == 'tv' or row.use == 'radio') and state then
         local on = state.on == true or state.on == 1
-        TriggerEvent('lisan-furniture:media', id, row.use, on, tonumber(state.ch) or 1, entityCoords(entity), GetPlayerRoutingBucket(PlayerId()))
+        TriggerEvent('lisan-furniture:media', id, row.use, on, tonumber(state.ch) or 1, tonumber(state.vol) or 0.85,
+            entityCoords(entity), GetPlayerRoutingBucket(PlayerId()))
     end
 end)
 
@@ -137,7 +190,8 @@ RegisterNetEvent('lisan-furniture:shower', function()
 end)
 
 RegisterNetEvent('lisan-furniture:wardrobe', function()
-    ExecuteCommand('emotes')
+    local ped = PlayerPedId()
+    openPanel('wardrobe', { slots = readOutfit(ped), channels = nil })
 end)
 
 RegisterNetEvent('lisan-furniture:respawn', function(x, y, z, heading)
@@ -161,29 +215,64 @@ end)
 RegisterNetEvent('lisan-furniture:light', function(objectId, lit)
     local row = tracked[objectId]
     local ent = row and row.entity
-    -- Local visual only until a corroborated light native is wired for props.
     if ent and ent ~= 0 and lit then
         Citizen.InvokeNative(0xBBFB173656E19306, ent)
     end
 end)
 
-RegisterNetEvent('lisan-furniture:media', function(objectId, kind, on, channel, coords, bucket)
-    if bucket ~= GetPlayerRoutingBucket(PlayerId()) then return end
-    -- Audio relay for property radios mirrors car music later; state is synced for visitors.
-end)
-
-local function openPanel(kind, payload)
-    panel = { kind = kind, data = payload }
-    SetNuiFocus(true, true)
-    SendNUIMessage({ action = 'open', kind = kind, stash = payload })
+local function distSq(ax, ay, az, bx, by, bz)
+    local dx, dy, dz = ax - bx, ay - by, az - bz
+    return dx * dx + dy * dy + dz * dz
 end
 
-RegisterNetEvent('lisan-furniture:storage', function(stash)
-    openPanel('storage', stash)
+RegisterNetEvent('lisan-furniture:media', function(objectId, kind, on, channel, vol, coords, bucket)
+    if bucket ~= GetPlayerRoutingBucket(PlayerId()) or not coords then
+        mediaActive[objectId] = nil
+        return
+    end
+    if not on then
+        mediaActive[objectId] = nil
+        return
+    end
+    mediaActive[objectId] = {
+        kind = kind, ch = channel or 1, vol = vol or 0.85,
+        x = coords[1] or coords.x, y = coords[2] or coords.y, z = coords[3] or coords.z,
+    }
 end)
 
-RegisterNetEvent('lisan-furniture:safe', function(propertyId)
-    openPanel('safe', propertyId)
+CreateThread(function()
+    local tuned = nil
+    while true do
+        Wait(250)
+        local ped = PlayerPedId()
+        local pos = GetEntityCoords(ped)
+        local best, bestD = nil, 20 * 20
+        for _, m in pairs(mediaActive) do
+            local d = distSq(pos.x or pos[1], pos.y or pos[2], pos.z or pos[3], m.x, m.y, m.z)
+            if d < bestD then best, bestD = m, d end
+        end
+        if not best then
+            tuned = nil
+        else
+            local station = math.max(0, math.min(255, (best.ch or 1) - 1))
+            local key = ('%d:%.2f'):format(station, best.vol)
+            if tuned ~= key then
+                tuned = key
+                Citizen.InvokeNative(0xB5DEB19A5EAE58C6, station)
+            end
+            if SetFrontendRadioVolume then
+                SetFrontendRadioVolume(best.vol)
+            end
+        end
+    end
+end)
+
+RegisterNetEvent('lisan-furniture:storage', function(propertyId)
+    openPanel('storage', propertyId)
+end)
+
+RegisterNetEvent('lisan-furniture:safe', function(propertyId, objectId, safe)
+    openPanel('safe', { propertyId = propertyId, objectId = objectId, balances = safe })
 end)
 
 RegisterNetEvent('lisan-furniture:panel', function(kind, status)
@@ -206,7 +295,26 @@ RegisterNUICallback('act', function(data, cb)
     if panel.kind == 'storage' then
         TriggerServerEvent('lisan-furniture:stash', panel.data, data.action, data.item, requestId)
     elseif panel.kind == 'safe' then
-        TriggerServerEvent('lisan-furniture:safeTransfer', panel.data, data.wallet, tonumber(data.amount), data.action, requestId)
+        TriggerServerEvent('lisan-furniture:safeTransfer', panel.data.propertyId, data.wallet, tonumber(data.amount), data.action, requestId)
+    elseif panel.kind == 'wardrobe' then
+        local ped = PlayerPedId()
+        local pos = math.tointeger(tonumber(data.pos))
+        local item = math.tointeger(tonumber(data.item))
+        local variant = math.tointeger(tonumber(data.variant)) or 0
+        if pos and item then
+            SetPedComponentVariation(ped, pos, item, variant, 0)
+        end
+    elseif panel.kind == 'media' and panel.objectId then
+        TriggerServerEvent('lisan-furniture:mediaAdjust', panel.objectId, tonumber(data.channel), tonumber(data.volume))
+    end
+    cb({})
+end)
+
+RegisterNUICallback('openMedia', function(data, cb)
+    if type(data.objectId) == 'number' then
+        panel = { kind = 'media', objectId = data.objectId, data = data }
+        SendNUIMessage({ action = 'open', kind = 'media', media = data, channels = Config.MediaChannels })
+        SetNuiFocus(true, true)
     end
     cb({})
 end)

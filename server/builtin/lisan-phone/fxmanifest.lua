@@ -22,4 +22,5 @@ files {
     'html/index.html',
     'html/app.css',
     'html/app.js',
+    'html/garage.js',
 }

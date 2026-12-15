@@ -36,6 +36,12 @@ Recent calls are stored in `mdt_dispatch` and shown newest-first. Other resource
 
 Store robberies from the heist system automatically post a `10-90` entry when a new robbery starts (`lisan:heist:robberyStarted` from `server/src/heist.rs`).
 
+### Vehicles
+
+Look a saved car up by plate (model, where it is, insurance, impound fee) and impound it with a fee and a reason. The
+MDT forwards `vehicles.*` calls to `exports['lisan-garages']:PoliceCall` ([GARAGES.md](GARAGES.md)); without
+`lisan-garages` the tab says vehicles are not available. `/impound [plate] [fee] [reason]` does the same from chat.
+
 ## Security
 
 Every RPC checks `ValidateMdtAccess`: job name `police` and on duty. The NUI never bypasses these checks.

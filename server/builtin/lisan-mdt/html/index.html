@@ -19,6 +19,7 @@
         <button type="button" class="tab active" data-tab="people" role="tab">People</button>
         <button type="button" class="tab" data-tab="bolo" role="tab">BOLO</button>
         <button type="button" class="tab" data-tab="dispatch" role="tab">Dispatch</button>
+        <button type="button" class="tab" data-tab="vehicles" role="tab">Vehicles</button>
       </nav>
       <main id="screen" class="screen">
         <section id="panel-people" class="panel active">
@@ -57,6 +58,19 @@
         </section>
         <section id="panel-dispatch" class="panel">
           <ul id="dispatch-list" class="list focusable" tabindex="0"></ul>
+        </section>
+        <section id="panel-vehicles" class="panel">
+          <form id="vehicle-form" class="card stack">
+            <h2>Plate check and impound</h2>
+            <input id="vehicle-plate" maxlength="8" placeholder="Plate" autocomplete="off" />
+            <input id="vehicle-fee" type="number" min="0" step="1" placeholder="Impound fee (blank: standard)" />
+            <input id="vehicle-reason" maxlength="120" placeholder="Reason…" />
+            <div class="row">
+              <button type="submit" class="primary">Look up</button>
+              <button type="button" id="vehicle-impound" class="warn">Impound</button>
+            </div>
+            <p id="vehicle-result" class="muted"></p>
+          </form>
         </section>
       </main>
       <footer class="hint">↑↓ navigate · Enter select · Tab switch panel</footer>

@@ -1,6 +1,16 @@
 Config = Config or {}
 
 --- Prompt label per `state.use` (align with `data/furniture.json` on build-mode branch).
+--- Game-radio station indices for property TVs and radios (`ch` in object state is 1-based).
+Config.MediaChannels = {
+    { label = 'Pop' },
+    { label = 'Rock' },
+    { label = 'Hip-hop' },
+    { label = 'Electronic' },
+    { label = 'Talk' },
+    { label = 'News' },
+}
+
 Config.UseLabels = {
     sit = 'Sit',
     sleep = 'Sleep',

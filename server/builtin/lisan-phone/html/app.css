@@ -191,6 +191,7 @@ h3 { font-size: 0.9rem; color: var(--muted); }
 .app-icon.contacts { background: linear-gradient(135deg, #a855f7, #5b21b6); }
 .app-icon.homes { background: linear-gradient(135deg, #f59e0b, #b45309); }
 .app-icon.business { background: linear-gradient(135deg, #22c55e, #166534); }
+.app-icon.garage { background: linear-gradient(135deg, #38bdf8, #1d4ed8); }
 .home-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .home-row small { color: var(--muted); display: block; margin-top: 2px; }
 .home-tag { font-size: 0.75rem; color: var(--muted); white-space: nowrap; }

@@ -1,4 +1,4 @@
---- Single gate for property furniture; swap the body when `lisan-property` lands.
+--- Single gate for property furniture (`lisan-property` CanEnter when available; dev stub otherwise).
 function CanUsePropertyFurniture(player, owner)
     if type(owner) ~= 'string' or owner == '' then
         return false
@@ -9,13 +9,16 @@ function CanUsePropertyFurniture(player, owner)
     end
     if GetResourceState('lisan-property') == 'started' then
         local ok, allowed = pcall(function()
-            return exports['lisan-property']:CanEnter(player, propertyId)
+            return select(1, exports['lisan-property']:CanEnter(player, propertyId))
         end)
-        if ok and allowed ~= nil then
+        if ok then
             return allowed and true or false
         end
     end
-    return FurnitureCanUse(player, owner)
+    if GetConvarInt('dev', 0) == 1 then
+        return FurnitureCanUse(player, owner)
+    end
+    return false
 end
 
 exports('CanUsePropertyFurniture', CanUsePropertyFurniture)

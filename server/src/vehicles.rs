@@ -29,6 +29,22 @@ pub struct Car {
     pub(crate) state: String,
     // plate[8], fuel, engine, preset, primary, secondary, eight (slot,item) pairs
     props: Vec<u8>,
+    /// Deleted by a resource (DeleteVehicle): gone from every view, its row removed by the next save.
+    pub(crate) deleted: bool,
+}
+
+/// The car a player sits in, as the server knows it from the synced nodes (lisan-garages: drive in, park a stolen car).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Riding {
+    pub net: u16,
+    /// -1 the driver, as the game counts.
+    pub seat: i8,
+    /// 0: not known yet.
+    pub model: u64,
+    /// Paint node 8 (client/look.h): preset (variant, paint and parts together), primary, secondary. 0: not known.
+    pub paint: [u32; 3],
+    /// Its garage id when it is a saved car that is out.
+    pub garage: Option<u32>,
 }
 pub(crate) const ACCESS: &str = "
 ALTER TABLE vehicles ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
@@ -63,6 +79,12 @@ impl Car {
 }
 pub(crate) fn save(db: &Connection, c: Car) -> rusqlite::Result<Outcome> {
     let tx = db.unchecked_transaction()?;
+    if c.deleted {
+        tx.execute("DELETE FROM vehicle_keys WHERE vehicle=?", [c.id])?;
+        tx.execute("DELETE FROM vehicles WHERE id=?", [c.id])?;
+        tx.commit()?;
+        return Ok(Outcome::Applied);
+    }
     tx.execute(
         "INSERT INTO vehicles(id,owner,model,plate,fuel,health,colours,mods,x,y,z,heading,state,locked)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -118,6 +140,7 @@ pub(crate) fn load(db: &mut Connection) -> rusqlite::Result<Outcome> {
             let keys = tx.prepare_cached("SELECT account FROM vehicle_keys WHERE vehicle=?")?
                 .query_map([id], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
             Ok(Car {
+                deleted: false,
                 keys,
                 locked: r.get(13)?,
                 id,
@@ -145,18 +168,54 @@ pub(crate) struct Garage {
     pub(crate) changed: BTreeSet<u32>,
     last_save: u64,
     awaiting_pose: BTreeMap<u16, u64>,
+    /// player -> the car they sit in (refreshed every tick by `garage_step`).
+    pub(crate) riding: BTreeMap<u16, Riding>,
+    /// The highest id ever handed out this session, so a deleted car's id is not reused while the server runs.
+    top: u32,
 }
 impl Garage {
     pub fn load(&mut self, cars: Vec<Car>) {
         for c in cars {
+            self.top = self.top.max(c.id);
             self.cars.insert(c.id, c);
         }
     }
+    /// Changed cars to save. A deleted car leaves memory here, once its entity is gone.
     pub fn drain(&mut self) -> Vec<Car> {
-        std::mem::take(&mut self.dirty)
-            .into_iter()
-            .map(|id| self.cars[&id].clone())
-            .collect()
+        let mut out = Vec::new();
+        for id in std::mem::take(&mut self.dirty) {
+            let Some(c) = self.cars.get(&id) else { continue };
+            if !c.deleted {
+                out.push(c.clone());
+            } else if self.active.contains_key(&id) {
+                self.dirty.insert(id);
+            } else {
+                out.push(self.cars.remove(&id).unwrap());
+            }
+        }
+        out
+    }
+    /// What a resource may do to any car, without its owner: `impound` (stored or out: impounded, a car that is out
+    /// is taken from the world) and `delete` (gone for good).
+    fn admin(&mut self, id: u32, action: &str) -> bool {
+        let Some(c) = self.cars.get_mut(&id).filter(|c| !c.deleted) else {
+            return false;
+        };
+        match action {
+            "impound" if c.state != "impounded" => c.state = "impounded".into(),
+            "delete" => {
+                c.deleted = true;
+                if c.state == "out" {
+                    c.state = "stored".into();
+                }
+            }
+            _ => return false,
+        }
+        self.dirty.insert(id);
+        true
+    }
+    fn live(&self, id: u32) -> Option<&Car> {
+        self.cars.get(&id).filter(|c| !c.deleted)
     }
     fn give(&mut self, p: u16, model: i64) -> Option<u32> {
         if model == 0 {
@@ -169,7 +228,9 @@ impl Garage {
             .next_back()
             .copied()
             .unwrap_or(0)
+            .max(self.top)
             .checked_add(1)?;
+        self.top = id;
         let mut props = format!("V{:07}", id % 10000000).into_bytes();
         props.extend(100f32.to_le_bytes());
         props.extend(1000f32.to_le_bytes());
@@ -177,6 +238,7 @@ impl Garage {
         self.cars.insert(
             id,
             Car {
+                deleted: false,
                 locked: false,
                 keys: BTreeSet::new(),
                 id,
@@ -191,7 +253,7 @@ impl Garage {
         Some(id)
     }
     fn transition(&mut self, p: u16, id: u32, action: &str, at: Option<[f32; 4]>) -> bool {
-        let Some(c) = self.cars.get_mut(&id) else {
+        let Some(c) = self.cars.get_mut(&id).filter(|c| !c.deleted) else {
             return false;
         };
         if self.players.get(&p) != Some(&c.owner) {
@@ -239,7 +301,7 @@ impl Garage {
         if !valid(b) {
             return false;
         }
-        let Some(c) = self.cars.get_mut(&id) else {
+        let Some(c) = self.cars.get_mut(&id).filter(|c| !c.deleted) else {
             return false;
         };
         if c.props != b {
@@ -392,11 +454,55 @@ impl Core {
                 }
             }
         }
+        g.riding.clear();
+        for p in self.players.keys().copied().collect::<Vec<_>>() {
+            if let Some(r) = self.riding(p, &g) {
+                g.riding.insert(p, r);
+            }
+        }
         drop(g);
         for net in removed {
             self.remove_entity(net);
         }
     }
+
+    /// The car player `p` sits in, from their VEHICLE node and that car's APPEARANCE and paint nodes.
+    fn riding(&self, p: u16, g: &Garage) -> Option<Riding> {
+        use vimp_proto::{read_appearance, read_vehicle, NODE_APPEARANCE, NODE_VEHICLE};
+        let (net, seat) = self.entities.get(&p)?.nodes.get(&NODE_VEHICLE).and_then(|(_, d)| read_vehicle(d))?;
+        if net == 0 {
+            return None;
+        }
+        let car = self.entities.get(&net)?;
+        let model = car.nodes.get(&NODE_APPEARANCE).and_then(|(_, d)| read_appearance(d)).map_or(0, |m| m.0);
+        let mut paint = [0u32; 3];
+        if let Some((_, d)) = car.nodes.get(&PAINT).filter(|(_, d)| d.len() >= 12) {
+            for (i, v) in paint.iter_mut().enumerate() {
+                *v = u32::from_le_bytes(d[i * 4..i * 4 + 4].try_into().unwrap());
+            }
+        }
+        let garage = g.active.iter().find(|(_, v)| v.1 == net).map(|(&id, _)| id);
+        Some(Riding { net, seat, model, paint, garage })
+    }
+}
+
+/// The paint node of a car (client/look.h NODE_PAINT): preset, primary, secondary.
+const PAINT: u8 = 8;
+
+fn row(lua: &mlua::Lua, g: &Garage, c: &Car, owner: bool) -> mlua::Result<mlua::Table> {
+    let row = lua.create_table()?;
+    row.set("id", c.id)?;
+    row.set("model", c.model)?;
+    row.set("plate", c.plate())?;
+    row.set("state", c.state.as_str())?;
+    row.set("position", c.at)?;
+    row.set("fuel", number(&c.props[8..]))?;
+    row.set("health", number(&c.props[12..]))?;
+    row.set("net", g.active.get(&c.id).map(|x| x.1))?;
+    if owner {
+        row.set("owner", c.owner.as_str())?;
+    }
+    Ok(row)
 }
 
 pub(crate) fn install(lua: &mlua::Lua, host: &mlua::Table, garage: Shared) -> mlua::Result<()> {
@@ -410,8 +516,7 @@ pub(crate) fn install(lua: &mlua::Lua, host: &mlua::Table, garage: Shared) -> ml
                     return Ok(None);
                 }
             }
-            g.cars
-                .get(&id)
+            g.live(id)
                 .map(|c| lua.create_string(&c.props))
                 .transpose()
         })?,
@@ -435,28 +540,63 @@ pub(crate) fn install(lua: &mlua::Lua, host: &mlua::Table, garage: Shared) -> ml
         "transfer_car",
         lua.create_function(move |_, (p, id, to): (u16, u32, u16)| Ok(g.lock().unwrap().transfer(p, id, to)))?,
     )?;
+    let g = garage.clone();
     host.set(
         "list_cars",
         lua.create_function(move |lua, p: u16| {
-            let g = garage.lock().unwrap();
+            let g = g.lock().unwrap();
             let out = lua.create_table()?;
             for c in g
                 .cars
                 .values()
-                .filter(|c| g.players.get(&p) == Some(&c.owner))
+                .filter(|c| !c.deleted && g.players.get(&p) == Some(&c.owner))
             {
-                let row = lua.create_table()?;
-                row.set("id", c.id)?;
-                row.set("model", c.model)?;
-                row.set("plate", c.plate())?;
-                row.set("state", c.state.as_str())?;
-                row.set("position", c.at)?;
-                row.set("fuel", number(&c.props[8..]))?;
-                row.set("health", number(&c.props[12..]))?;
-                row.set("net", g.active.get(&c.id).map(|x| x.1))?;
-                out.push(row)?;
+                out.push(row(lua, &g, c, false)?)?;
             }
             Ok(out)
+        })?,
+    )?;
+    // Every car with its owner's account (police lookups, impound), or one car by id.
+    let g = garage.clone();
+    host.set(
+        "all_cars",
+        lua.create_function(move |lua, ()| {
+            let g = g.lock().unwrap();
+            let out = lua.create_table()?;
+            for c in g.cars.values().filter(|c| !c.deleted) {
+                out.push(row(lua, &g, c, true)?)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+    let g = garage.clone();
+    host.set(
+        "car_info",
+        lua.create_function(move |lua, id: u32| {
+            let g = g.lock().unwrap();
+            g.live(id).map(|c| row(lua, &g, c, true)).transpose()
+        })?,
+    )?;
+    let g = garage.clone();
+    host.set(
+        "admin_car",
+        lua.create_function(move |_, (id, action): (u32, String)| Ok(g.lock().unwrap().admin(id, &action)))?,
+    )?;
+    host.set(
+        "riding",
+        lua.create_function(move |lua, p: u16| {
+            let g = garage.lock().unwrap();
+            let Some(r) = g.riding.get(&p) else { return Ok(None) };
+            let t = lua.create_table()?;
+            t.set("net", r.net)?;
+            t.set("seat", r.seat)?;
+            t.set("driver", r.seat == -1)?;
+            t.set("model", r.model as i64)?;
+            t.set("preset", r.paint[0])?;
+            t.set("primary", r.paint[1])?;
+            t.set("secondary", r.paint[2])?;
+            t.set("id", r.garage)?;
+            Ok(Some(t))
         })?,
     )
 }
@@ -590,6 +730,63 @@ mod tests {
         c.step(3);
         assert!(!c.entities.contains_key(&net));
         assert!(shared.lock().unwrap().transition(1, id, "spawn", None));
+    }
+    #[test]
+    fn admin_impound_and_delete_without_the_owner() {
+        let (mut c, id) = setup();
+        let shared = c.garage.clone();
+        assert!(shared.lock().unwrap().transition(1, id, "spawn", Some([1., 2., 3., 0.])));
+        c.step(1);
+        let net = shared.lock().unwrap().active[&id].1;
+        {
+            let mut g = shared.lock().unwrap();
+            assert!(g.admin(id, "impound"));
+            assert!(!g.admin(id, "impound"), "already impounded");
+            assert!(!g.transition(1, id, "spawn", None));
+        }
+        c.step(2);
+        assert!(!c.entities.contains_key(&net), "an impounded car leaves the world");
+        let other = shared.lock().unwrap().give(1, 55).unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(ACCESS).unwrap();
+        let mut g = shared.lock().unwrap();
+        for car in g.drain() {
+            save(&db, car).unwrap();
+        }
+        assert!(g.admin(other, "delete"));
+        assert!(g.live(other).is_none() && !g.transition(1, other, "spawn", None));
+        for car in g.drain() {
+            assert!(car.deleted);
+            save(&db, car).unwrap();
+        }
+        assert!(!g.cars.contains_key(&other), "gone from memory once saved");
+        let Outcome::Vehicles(cars) = load(&mut db).unwrap() else { panic!() };
+        assert_eq!(cars.iter().map(|c| (c.id, c.state.as_str())).collect::<Vec<_>>(), [(id, "impounded")]);
+        assert_eq!(g.give(1, 66), Some(other + 1), "a deleted id is not handed out again");
+    }
+    #[test]
+    fn riding_reads_the_car_a_player_sits_in() {
+        use vimp_proto::{NODE_APPEARANCE, NODE_VEHICLE};
+        let (mut c, id) = setup();
+        assert!(c.garage.lock().unwrap().transition(1, id, "spawn", None));
+        c.step(1);
+        let net = c.garage.lock().unwrap().active[&id].1;
+        let mut model = 0xAB8A9425D879B1C4u64.to_le_bytes().to_vec();
+        model.extend([0; 8]);
+        let car = c.entities.get_mut(&net).unwrap();
+        car.nodes.insert(NODE_APPEARANCE, (1, model));
+        car.nodes.insert(PAINT, (1, [5u32, 6, 7].iter().flat_map(|v| v.to_le_bytes()).collect()));
+        let mut seat = net.to_le_bytes().to_vec();
+        seat.push(0xFF);
+        c.entities.get_mut(&2).unwrap().nodes.insert(NODE_VEHICLE, (1, seat));
+        c.garage_step();
+        let g = c.garage.lock().unwrap();
+        assert_eq!(
+            g.riding[&2],
+            Riding { net, seat: -1, model: 0xAB8A9425D879B1C4, paint: [5, 6, 7], garage: Some(id) }
+        );
+        assert!(!g.riding.contains_key(&1) && !g.riding.contains_key(&3));
     }
     #[test]
     fn missing_client_spawn_releases_reservation() {

@@ -170,6 +170,11 @@ impl Registry {
             self.remove(id);
         }
     }
+
+    /// Drop cached stream state so the next tick resyncs (e.g. after a routing-bucket change).
+    pub(crate) fn refresh_player(&mut self, player: u16) {
+        self.seen.remove(&player);
+    }
     fn changes(&mut self, player: u16, bucket: u32, pos: Option<Triple>) -> Vec<Vec<u8>> {
         let mut near = Vec::new();
         if let Some(pos) = pos {
@@ -343,6 +348,14 @@ pub(crate) fn install(lua: &Lua, host: &Table, registry: Shared) -> mlua::Result
                     p.state.remove(&key);
                 }
             }))
+        })?,
+    )?;
+    let r = registry.clone();
+    api.set(
+        "RefreshPlayer",
+        lua.create_function(move |_, player: u16| {
+            r.lock().unwrap().refresh_player(player);
+            Ok(())
         })?,
     )?;
     let r = registry.clone();

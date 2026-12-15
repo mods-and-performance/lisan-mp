@@ -13,7 +13,7 @@ Owner-approved 2026-12-14. Each phase ends with one in-game test.
 Buy, rent or mortgage through the phone; one copy of the interior per owner (routing buckets); build mode (catalogue, place, rotate, raise, snap with the pad, saved on the server); everything usable (bed: heal and respawn point; fridge; shower; wardrobe: outfits; storage: inventory stash; safe: clean and dirty cash; TV and radio; seats; gym); keys for roommates, crew or a guest list; doorbell; police entry by MDT warrant; open-house parties.
 
 ## Phase 2: garages and vehicles
-Owned garages showing your cars; a lot for unowned cars; dealership with test drives; customization shop; impound, insurance, towing; boats, planes, helicopters; yachts as floating homes.
+Owned garages showing your cars; a lot for unowned cars; dealership with test drives; customization shop; impound, insurance, towing; boats, planes, helicopters; yachts as floating homes. Server core: `docs/GARAGES.md` (`lisan-garages`).
 
 ## Phase 3: businesses
 Passive income with upgrades and a safe; fronts that launder dirty money; restock runs, deliveries, hired players; owner open or closed.

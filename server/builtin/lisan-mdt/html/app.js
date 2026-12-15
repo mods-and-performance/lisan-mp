@@ -207,6 +207,30 @@ async function loadBolos() {
   refreshListFocus();
 }
 
+// Vehicles (lisan-garages): look a saved car up by plate, impound it (docs/GARAGES.md).
+function vehicleArgs() {
+  const fee = document.getElementById('vehicle-fee').value;
+  return {
+    plate: document.getElementById('vehicle-plate').value.trim(),
+    fee: fee === '' ? undefined : Number(fee),
+    reason: document.getElementById('vehicle-reason').value,
+  };
+}
+
+document.getElementById('vehicle-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const out = document.getElementById('vehicle-result');
+  const res = await rpc('vehicles.lookup', vehicleArgs());
+  if (!res.ok) return (out.textContent = res.error || 'Not found');
+  const v = res.data;
+  out.textContent = `${v.label} [${v.plate}]: ${v.state}${v.insured ? ', insured' : ''}${v.impound ? `, impound fee $${v.impound.fee}` : ''}`;
+});
+
+document.getElementById('vehicle-impound').addEventListener('click', async () => {
+  const res = await rpc('vehicles.impound', vehicleArgs());
+  document.getElementById('vehicle-result').textContent = res.ok ? 'Impounded.' : res.error || 'Failed';
+});
+
 document.getElementById('bolo-form').addEventListener('submit', async e => {
   e.preventDefault();
   const title = document.getElementById('bolo-title').value;

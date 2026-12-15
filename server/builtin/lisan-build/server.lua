@@ -19,10 +19,17 @@ local function model(item)
     if proxy then return 0x69A90EE1885248A2 end
 end
 
--- Replace this gate with property ownership when lisan-property is available.
+local function propertyApi()
+    if GetResourceState('lisan-property') == 'started' then return exports['lisan-property'] end
+end
+
 local function permitted(src, owner)
-    return type(owner) == 'string' and #owner <= 64 and owner:match('^property:[%w_-]+$')
-        and (GetConvarInt('dev', 0) == 1 or IsPlayerAceAllowed(src, 'lisan.build'))
+    if type(owner) ~= 'string' or not owner:match('^property:[%w_-]+$') or #owner > 64 then return false end
+    if GetConvarInt('dev', 0) == 1 or IsPlayerAceAllowed(src, 'lisan.build') then return true end
+    local api = propertyApi()
+    if not api then return false end
+    local id = owner:match('^property:(.+)$')
+    return api:CanBuild(src, id)
 end
 
 local function inside(place, x, y, z)
@@ -80,13 +87,29 @@ local function enter(src, owner, center, radius, bucket)
 end
 exports('Enter', enter)
 
+--- Open build mode for the property the player is inside (`lisan-property` exports the zone).
+function EnterProperty(src)
+    src = tonumber(src)
+    local api = propertyApi()
+    if not src or not api then return false end
+    local id = api:GetInside(src)
+    if not id then return false end
+    if not api:CanBuild(src, id) then return false end
+    local zone = api:GetBuildZone(id)
+    if not zone then return false end
+    return enter(src, zone.owner, zone, zone.radius, zone.bucket)
+end
+exports('EnterProperty', EnterProperty)
+
 RegisterCommand('build', function(src, args)
     src = tonumber(src)
+    if src == 0 or not src then return end
+    local api = propertyApi()
+    if api and api:GetInside(src) and EnterProperty(src) then return end
     local owner = 'property:' .. (args[1] or 'sandbox')
     if not permitted(src, owner) or not DoesEntityExist(GetPlayerPed(src)) then
         return close(src, 'Build permission or position unavailable')
     end
-    -- Trusted editor sandbox. Only the first call anchors this id during this run.
     places[owner] = places[owner] or {center=GetEntityCoords(GetPlayerPed(src)), bucket=GetPlayerRoutingBucket(src)}
     local p = places[owner]
     if not enter(src, owner, p.center, 12, p.bucket) then close(src, 'Outside build area') end
@@ -105,7 +128,6 @@ RegisterNetEvent('build:edit', function(request, action, key, x,y,z,yaw)
     end
     if busy[owner] then return refresh('Property busy') end
     local rows = furniture(p)
-    -- An order can only act on the inventory the editor actually saw.
     if #rows ~= #s.rows then return refresh('Furniture changed, review again') end
     for i,row in ipairs(rows) do
         if row[1] ~= s.rows[i][1] or row[7] ~= s.rows[i][7] then
@@ -146,7 +168,6 @@ RegisterNetEvent('build:edit', function(request, action, key, x,y,z,yaw)
     busy[owner] = true
     RemoveMoney(src,'cash',item.price,ledger,function(b,err,duplicate)
         if err or duplicate then return finish(nil,err or 'Duplicate purchase') end
-        -- The accepted order belongs to this property even if the editor disconnects.
         if #objects:GetByOwner(owner) < cap and objects:Create(model(item),{x,y,z},{0,0,yaw},{
             owner=owner,bucket=p.bucket,persistent=true,state={furniture=key,paid=item.price,use=item.use}
         }) then return finish(b) end

@@ -399,6 +399,21 @@ RegisterNetEvent('lisan-phone:rpc', function(reqId, method, args)
         removeContact(src, args, reqId)
     elseif method == 'players.online' then
         listOnlinePlayers(src, reqId)
+    elseif method == 'services' then
+        if GetResourceState('lisan-workjobs') ~= 'started' then
+            return fail(reqId, 'Dispatch unavailable')
+        end
+        ok(reqId, exports['lisan-workjobs']:Services(src, args.action, args.id))
+    elseif method:sub(1, 7) == 'garage.' then
+        -- The Garage app: lisan-garages answers (docs/GARAGES.md).
+        if GetResourceState('lisan-garages') ~= 'started' then
+            TriggerClientEvent('lisan-phone:rpc:reply', src, reqId, { ok = false, error = 'garages are not available on this server' })
+            return
+        end
+        exports['lisan-garages']:PhoneCall(src, method, args, function(data, err)
+            local payload = err and { ok = false, error = tostring(err) } or { ok = true, data = data or {} }
+            TriggerClientEvent('lisan-phone:rpc:reply', src, reqId, payload)
+        end)
     elseif method:sub(1, 6) == 'homes.' then
         -- The Homes app: lisan-property answers (docs/PROPERTY.md).
         if GetResourceState('lisan-property') ~= 'started' then
