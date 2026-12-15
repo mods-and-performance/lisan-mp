@@ -8,11 +8,24 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
 
 namespace interiors {
+
+// Wire protocol constants for reserved blob kind 27 (`proto/src/blob.rs`, `docs/PLACES.md`).
+constexpr uint8_t KIND_PLACE = 27;
+constexpr uint8_t PLACE_MSG_SYNC = 0;   // S->C: full places.json UTF-8
+constexpr uint8_t PLACE_MSG_ENTER = 1;  // S->C: u16 len + place id
+constexpr uint8_t PLACE_MSG_EXIT = 2;   // S->C: exit current interior
+constexpr uint8_t PLACE_MSG_CMD = 1;    // C->S: /place cmd + probe snapshot
+
+constexpr uint8_t PLACE_PROBE_POSE = 1 << 0;
+constexpr uint8_t PLACE_PROBE_INTERIOR_ID = 1 << 1;
+constexpr uint8_t PLACE_PROBE_INTERIOR_HASH = 1 << 2;
+constexpr uint8_t PLACE_PROBE_INTERIOR_ORIGIN = 1 << 3;
 
 struct Vec3 {
     float x = 0.0f, y = 0.0f, z = 0.0f;
@@ -40,8 +53,11 @@ struct Entry {
     std::string id;
     std::string name;
     std::vector<std::string> aliases;
-    std::string kind;        // home | garage | business | store
+    std::string kind;        // home | garage | business | store | public
     std::string confidence;  // verified | recorded_in_game | partial_recorded | unverified
+    std::string interiorTemplate;  // optional template id/name ("interior")
+    bool hasPrice = false;
+    uint64_t price = 0;
 
     bool hasDoorPos = false;
     Vec3 doorPos{};
@@ -55,11 +71,17 @@ struct Entry {
     Vec3 spawnPos{};
     float spawnHeading = 0.0f;  // radians
 
+    bool hasExitDoorPos = false;
+    Vec3 exitDoorPos{};
+    float exitDoorHeading = 0.0f;  // radians
+
     bool hasInteriorId = false;
     int interiorId = 0;
     std::string interiorName;
     bool hasInteriorHash = false;
     uint32_t interiorHash = 0;
+    bool hasInteriorOrigin = false;
+    Vec3 interiorOrigin{};
 
     std::vector<std::string> ipls;
     std::vector<std::string> entitySets;
@@ -292,9 +314,10 @@ struct Catalogue {
             schemaVersion = static_cast<int>(sv->num);
         if (const auto* gb = root.get("game_build"); gb && gb->type == json::Val::Number)
             gameBuild = static_cast<uint32_t>(gb->num);
-        const auto* arr = root.get("interiors");
+        const auto* arr = root.get("places");
+        if (!arr) arr = root.get("interiors");
         if (!arr || arr->type != json::Val::Array) {
-            if (err) *err = "missing 'interiors' array";
+            if (err) *err = "missing 'places' or 'interiors' array";
             return false;
         }
         std::vector<Entry> parsed;
@@ -308,35 +331,67 @@ struct Catalogue {
             strField("name", e.name);
             strField("kind", e.kind);
             strField("confidence", e.confidence);
+            strField("interior", e.interiorTemplate);
             strField("interior_name", e.interiorName);
             strField("source", e.source);
             strField("notes", e.notes);
             if (e.id.empty() && !e.name.empty()) e.id = toLower(e.name);
             if (e.id.empty()) continue;
 
+            uint64_t pr = 0;
+            if (parseU64(item.get("price"), pr)) {
+                e.hasPrice = true;
+                e.price = pr;
+            }
+
             parseStringList(item.get("aliases"), e.aliases);
             parseStringList(item.get("ipls"), e.ipls);
             parseStringList(item.get("entity_sets"), e.entitySets);
 
-            if (const auto* door = item.get("door"); door && door->type == json::Val::Object) {
-                e.hasDoorPos = parseVec3(door->get("pos"), e.doorPos);
-                if (const auto* h = door->get("heading"); h && h->type == json::Val::Number)
-                    e.doorHeading = static_cast<float>(h->num);
-                uint64_t dh = 0;
-                if (parseU64(door->get("door_hash"), dh)) {
-                    e.hasDoorHash = true;
-                    e.doorHash = static_cast<uint32_t>(dh);
-                }
-                uint64_t mk = 0;
-                if (parseU64(door->get("model_key"), mk)) {
-                    e.hasDoorModelKey = true;
-                    e.doorModelKey = mk;
+            if (const auto* door = item.get("door")) {
+                if (door->type == json::Val::Array) {
+                    e.hasDoorPos = parseVec3(door, e.doorPos);
+                    if (door->arr.size() >= 4 && door->arr[3].type == json::Val::Number)
+                        e.doorHeading = static_cast<float>(door->arr[3].num);
+                } else if (door->type == json::Val::Object) {
+                    e.hasDoorPos = parseVec3(door->get("pos"), e.doorPos);
+                    if (const auto* h = door->get("heading"); h && h->type == json::Val::Number)
+                        e.doorHeading = static_cast<float>(h->num);
+                    uint64_t dh = 0;
+                    if (parseU64(door->get("door_hash"), dh)) {
+                        e.hasDoorHash = true;
+                        e.doorHash = static_cast<uint32_t>(dh);
+                    }
+                    uint64_t mk = 0;
+                    if (parseU64(door->get("model_key"), mk)) {
+                        e.hasDoorModelKey = true;
+                        e.doorModelKey = mk;
+                    }
                 }
             }
-            if (const auto* sp = item.get("interior_spawn"); sp && sp->type == json::Val::Object) {
-                e.hasSpawnPos = parseVec3(sp->get("pos"), e.spawnPos);
-                if (const auto* h = sp->get("heading"); h && h->type == json::Val::Number)
-                    e.spawnHeading = static_cast<float>(h->num);
+            const auto* sp = item.get("interior_spawn");
+            if (!sp) sp = item.get("spawn");
+            if (sp) {
+                if (sp->type == json::Val::Array) {
+                    e.hasSpawnPos = parseVec3(sp, e.spawnPos);
+                    if (sp->arr.size() >= 4 && sp->arr[3].type == json::Val::Number)
+                        e.spawnHeading = static_cast<float>(sp->arr[3].num);
+                } else if (sp->type == json::Val::Object) {
+                    e.hasSpawnPos = parseVec3(sp->get("pos"), e.spawnPos);
+                    if (const auto* h = sp->get("heading"); h && h->type == json::Val::Number)
+                        e.spawnHeading = static_cast<float>(h->num);
+                }
+            }
+            if (const auto* ex = item.get("exit_door")) {
+                if (ex->type == json::Val::Array) {
+                    e.hasExitDoorPos = parseVec3(ex, e.exitDoorPos);
+                    if (ex->arr.size() >= 4 && ex->arr[3].type == json::Val::Number)
+                        e.exitDoorHeading = static_cast<float>(ex->arr[3].num);
+                } else if (ex->type == json::Val::Object) {
+                    e.hasExitDoorPos = parseVec3(ex->get("pos"), e.exitDoorPos);
+                    if (const auto* h = ex->get("heading"); h && h->type == json::Val::Number)
+                        e.exitDoorHeading = static_cast<float>(h->num);
+                }
             }
             if (const auto* iid = item.get("interior_id"); iid && iid->type == json::Val::Number) {
                 e.hasInteriorId = true;
@@ -347,10 +402,47 @@ struct Catalogue {
                 e.hasInteriorHash = true;
                 e.interiorHash = static_cast<uint32_t>(ih);
             }
+            e.hasInteriorOrigin = parseVec3(item.get("interior_origin"), e.interiorOrigin);
             parsed.push_back(std::move(e));
         }
         entries = std::move(parsed);
         return true;
+    }
+
+    // Resolves interior template inheritance when `e.interiorTemplate` names another entry.
+    Entry resolve(const Entry& e) const {
+        Entry out = e;
+        if (!out.interiorTemplate.empty()) {
+            const Entry* tpl = find(out.interiorTemplate);
+            if (tpl && tpl->id != out.id) {
+                if (!out.hasSpawnPos && tpl->hasSpawnPos) {
+                    out.hasSpawnPos = true;
+                    out.spawnPos = tpl->spawnPos;
+                    out.spawnHeading = tpl->spawnHeading;
+                }
+                if (!out.hasExitDoorPos && tpl->hasExitDoorPos) {
+                    out.hasExitDoorPos = true;
+                    out.exitDoorPos = tpl->exitDoorPos;
+                    out.exitDoorHeading = tpl->exitDoorHeading;
+                }
+                if (!out.hasInteriorId && tpl->hasInteriorId) {
+                    out.hasInteriorId = true;
+                    out.interiorId = tpl->interiorId;
+                }
+                if (out.interiorName.empty() && !tpl->interiorName.empty()) out.interiorName = tpl->interiorName;
+                if (!out.hasInteriorHash && tpl->hasInteriorHash) {
+                    out.hasInteriorHash = true;
+                    out.interiorHash = tpl->interiorHash;
+                }
+                if (!out.hasInteriorOrigin && tpl->hasInteriorOrigin) {
+                    out.hasInteriorOrigin = true;
+                    out.interiorOrigin = tpl->interiorOrigin;
+                }
+                if (out.ipls.empty()) out.ipls = tpl->ipls;
+                if (out.entitySets.empty()) out.entitySets = tpl->entitySets;
+            }
+        }
+        return out;
     }
 
     // Lookup by exact id, alias, display name, or unique prefix (case-insensitive).
@@ -676,6 +768,89 @@ inline ParsedCmd parseCommand(const std::string& line) {
     if (sub == "reload") return {CmdKind::Reload, tail};
     if (sub == "help" || sub == "?") return {CmdKind::Help, tail};
     return {CmdKind::Enter, rest};
+}
+
+// ---- /place command detection & KIND_PLACE (27) wire codec --------------------------------------------------
+
+inline bool isPlaceCommand(const std::string& line) {
+    std::string s = toLower(trim(line));
+    if (s.rfind("/place", 0) != 0) return false;
+    return s.size() == 6 || std::isspace(static_cast<unsigned char>(s[6]));
+}
+
+struct ProbeSnapshot {
+    bool hasPose = false;
+    Vec3 pos{};
+    float heading = 0.0f;
+    bool hasInteriorId = false;
+    int32_t interiorId = 0;
+    bool hasInteriorHash = false;
+    uint32_t interiorHash = 0;
+    bool hasInteriorOrigin = false;
+    Vec3 interiorOrigin{};
+};
+
+inline std::vector<uint8_t> encodePlaceCmd(const std::string& line, const ProbeSnapshot& snap) {
+    uint8_t flags = 0;
+    Vec3 pos{};
+    float heading = 0.0f;
+    if (snap.hasPose && std::isfinite(snap.pos.x) && std::isfinite(snap.pos.y) && std::isfinite(snap.pos.z) &&
+        std::isfinite(snap.heading)) {
+        flags |= PLACE_PROBE_POSE;
+        pos = snap.pos;
+        heading = snap.heading;
+    }
+    int32_t iid = 0;
+    if (snap.hasInteriorId && snap.interiorId != 0) {
+        flags |= PLACE_PROBE_INTERIOR_ID;
+        iid = snap.interiorId;
+    }
+    uint32_t ihash = 0;
+    if (snap.hasInteriorHash && snap.interiorHash != 0) {
+        flags |= PLACE_PROBE_INTERIOR_HASH;
+        ihash = snap.interiorHash;
+    }
+    Vec3 orig{};
+    if (snap.hasInteriorOrigin && std::isfinite(snap.interiorOrigin.x) && std::isfinite(snap.interiorOrigin.y) &&
+        std::isfinite(snap.interiorOrigin.z)) {
+        flags |= PLACE_PROBE_INTERIOR_ORIGIN;
+        orig = snap.interiorOrigin;
+    }
+    uint16_t len = static_cast<uint16_t>(std::min<size_t>(line.size(), 65535u));
+    std::vector<uint8_t> out(40 + len, 0);
+    out[0] = PLACE_MSG_CMD;
+    out[1] = flags;
+    auto put = [&](size_t off, const void* src, size_t n) { std::memcpy(out.data() + off, src, n); };
+    put(2, &pos.x, 4);
+    put(6, &pos.y, 4);
+    put(10, &pos.z, 4);
+    put(14, &heading, 4);
+    put(18, &iid, 4);
+    put(22, &ihash, 4);
+    put(26, &orig.x, 4);
+    put(30, &orig.y, 4);
+    put(34, &orig.z, 4);
+    put(38, &len, 2);
+    if (len > 0) std::memcpy(out.data() + 40, line.data(), len);
+    return out;
+}
+
+inline bool decodePlaceSync(const std::vector<uint8_t>& body, std::string& outJson) {
+    if (body.empty() || body[0] != PLACE_MSG_SYNC) return false;
+    outJson.assign(reinterpret_cast<const char*>(body.data() + 1), body.size() - 1);
+    return true;
+}
+
+inline bool decodePlaceEnter(const std::vector<uint8_t>& body, std::string& outId) {
+    if (body.size() < 3 || body[0] != PLACE_MSG_ENTER) return false;
+    uint16_t len = static_cast<uint16_t>(body[1] | (body[2] << 8));
+    if (body.size() < 3u + len) return false;
+    outId.assign(reinterpret_cast<const char*>(body.data() + 3), len);
+    return !outId.empty();
+}
+
+inline bool isPlaceExit(const std::vector<uint8_t>& body) {
+    return !body.empty() && body[0] == PLACE_MSG_EXIT;
 }
 
 }  // namespace interiors

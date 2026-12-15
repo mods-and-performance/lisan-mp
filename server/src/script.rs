@@ -40,6 +40,12 @@ pub enum Out {
     Routing(Routing),
     /// Resend KIND_PROMPT sync (`Core::prompt_sync_to`).
     PromptSync { target: i32 },
+    /// Tell a player to enter a place (`KIND_PLACE` `PLACE_MSG_ENTER`).
+    PlaceEnter { player: u16, place_id: String },
+    /// Tell a player to exit their current interior (`KIND_PLACE` `PLACE_MSG_EXIT`).
+    PlaceExit { player: u16 },
+    /// Rebuild door prompts and resend `KIND_PLACE` + `KIND_PROMPT` sync to all players.
+    PlaceSyncAll,
     Outfit(u16, Vec<u8>),
     Revive(u16),
     DownConfig(String, String),
@@ -103,6 +109,7 @@ pub(crate) struct Host {
     /// carried player id -> carrier id
     carry_by: HashMap<u16, u16>,
     pub(crate) prompts: Option<crate::prompts::Shared>,
+    pub(crate) places: Option<crate::places::Shared>,
 }
 
 pub struct Runtime {
@@ -487,6 +494,7 @@ impl Runtime {
         crate::vehicles::install(lua, &t, host.lock().unwrap().garage.clone())?;
         crate::crews::install(lua, &t, host.lock().unwrap().crews.clone())?;
         crate::prompts::install(lua, &t, host.clone())?;
+        crate::places::install(lua, &t, host.clone())?;
         t.set("outfit", crate::outfits::binding(lua, {
             let h = host.clone();
             move |id, data| {
@@ -806,6 +814,34 @@ impl Runtime {
 
     pub fn attach_prompts(&self, core: &crate::Core) { self.host.lock().unwrap().prompts = Some(core.prompts.clone()); }
 
+    pub fn attach_places(&self, core: &crate::Core) { self.host.lock().unwrap().places = Some(core.places.clone()); }
+
+    /// Dispatches a server event and returns `(handlers_invoked, was_canceled)`.
+    pub fn dispatch_counted(&mut self, name: &str, args: &[u8], src: Option<u16>) -> (usize, bool) {
+        self.host.lock().unwrap().cancel.push(false);
+        let mut total = 0usize;
+        for (res_name, lua) in Self::all_luas(&self.vms) {
+            let r = (|| -> mlua::Result<usize> {
+                let func: Function = lua.globals().get("__vimp_dispatch")?;
+                let count: Option<usize> = func.call((
+                    lua.create_string(name)?,
+                    lua.create_string(args)?,
+                    src.map(|s| Value::Integer(s as i64)).unwrap_or(Value::Nil),
+                    false,
+                    Value::Nil,
+                ))?;
+                Ok(count.unwrap_or(0))
+            })();
+            match r {
+                Ok(n) => total += n,
+                Err(e) => self.host.lock().unwrap().out.push(Out::Print(format!("[{res_name}] error: {e}"))),
+            }
+        }
+        let mut h = self.host.lock().unwrap();
+        h.was_canceled = h.cancel.pop().unwrap_or(false);
+        (total, h.was_canceled)
+    }
+
     /// A server event of the server's own (`ScriptIn::Server`): to every resource's AddEventHandler, no source.
     pub fn server_event(&mut self, name: &str, args: &[u8]) {
         Self::dispatch(&self.host, &self.vms, name, args, None, false, None);
@@ -883,7 +919,7 @@ impl Runtime {
         self.ox.clone()
     }
 
-    pub(crate) fn allowed(&self, id: u16, object: &str) -> bool {
+    pub fn allowed(&self, id: u16, object: &str) -> bool {
         let h = self.host.lock().unwrap();
         h.acl.check_any(&Self::principals(&h, id), object)
     }

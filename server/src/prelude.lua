@@ -233,16 +233,18 @@ AddNetEventHandler = RegisterNetEvent
 
 -- The host: event `name` with packed arguments. `src`: the player it came from (net events) or nil.
 function __vimp_dispatch(name, payload, src, fromNet, invoker)
-	if fromNet and not netSafe[name] then return end
+	if fromNet and not netSafe[name] then return 0 end
 	local list = handlers[name]
-	if not list or #list == 0 then return end
+	if not list or #list == 0 then return 0 end
 	local args = table.pack(msgpack.unpack_args(payload))
 	local prevInv = invoking
 	invoking = invoker
-	for _, h in ipairs({ table.unpack(list) }) do
+	local snap = { table.unpack(list) }
+	for _, h in ipairs(snap) do
 		spawn(function() h.fn(table.unpack(args, 1, args.n)) end, src)
 	end
 	invoking = prevInv
+	return #snap
 end
 
 function TriggerEvent(name, ...)
@@ -368,6 +370,9 @@ exports = setmetatable({}, {
 							end
 						end
 						return host.objects[fname](table.unpack(args, 1, args.n))
+					end
+					if IS_SERVER and res == 'places' and host.places and host.places[fname] then
+						return host.places[fname](table.unpack(args, 1, args.n))
 					end
 					if IS_SERVER and res == 'vimp' then
 						if host.inventory and host.inventory[fname] then return host.inventory[fname](table.unpack(args, 1, args.n)) end

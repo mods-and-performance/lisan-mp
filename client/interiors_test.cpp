@@ -186,6 +186,78 @@ void testCommandsAndDoors() {
     check(!db.isLocked("gas_station_store"), "door unlocked");
 }
 
+void testPlacesSchemaTemplatesAndWire() {
+    const std::string placesJson = R"({
+      "schema_version": 1,
+      "game_build": 1794606036,
+      "heading_units": "radians",
+      "places": [
+        {
+          "id": "bayside_apartment",
+          "name": "Bayside Apartment",
+          "kind": "home",
+          "confidence": "verified",
+          "door": null,
+          "interior_spawn": { "pos": [100.0, 200.0, 15.0], "heading": 1.5 },
+          "exit_door": { "pos": [98.0, 200.0, 15.0], "heading": -1.5 },
+          "interior_id": 55,
+          "interior_hash": "0xABCD1234",
+          "interior_origin": [101.0, 201.0, 15.0]
+        },
+        {
+          "id": "bayside_204",
+          "name": "Bayside Apt 204",
+          "kind": "home",
+          "interior": "bayside_apartment",
+          "price": 260000,
+          "door": [50.0, 60.0, 5.0, 0.75]
+        }
+      ]
+    })";
+    interiors::Catalogue cat;
+    std::string err;
+    check(cat.loadJson(placesJson, &err), "parses server places.json format");
+    const auto* unit = cat.find("bayside_204");
+    check(unit != nullptr && unit->hasDoorPos && unit->hasPrice && unit->price == 260000, "parses shorthand door array and price");
+    check(unit && !unit->hasSpawnPos && unit->interiorTemplate == "bayside_apartment", "unit references interior template");
+
+    interiors::Entry resolved = cat.resolve(*unit);
+    check(resolved.canEnter() && resolved.spawnPos.x == 100.0f && resolved.hasExitDoorPos && resolved.exitDoorPos.x == 98.0f,
+          "resolve() inherits interior_spawn and exit_door from template");
+    check(resolved.hasInteriorId && resolved.interiorId == 55 && resolved.hasInteriorHash && resolved.interiorHash == 0xABCD1234u,
+          "resolve() inherits interior_id and interior_hash from template");
+
+    check(interiors::isPlaceCommand("/place new cafe public"), "matches /place new");
+    check(interiors::isPlaceCommand("  /PLACE door "), "matches /PLACE case-insensitively");
+    check(interiors::isPlaceCommand("/place"), "matches bare /place");
+    check(!interiors::isPlaceCommand("/placement test"), "does not match unrelated /placement");
+
+    interiors::ProbeSnapshot snap;
+    snap.hasPose = true;
+    snap.pos = {1.5f, -2.5f, 3.25f};
+    snap.heading = 1.57f;
+    snap.hasInteriorId = true;
+    snap.interiorId = 77;
+    snap.hasInteriorHash = true;
+    snap.interiorHash = 0xCAFEBABEu;
+    snap.hasInteriorOrigin = true;
+    snap.interiorOrigin = {10.0f, 20.0f, 3.0f};
+    auto encoded = interiors::encodePlaceCmd("/place inside", snap);
+    check(encoded.size() == 40 + 13 && encoded[0] == interiors::PLACE_MSG_CMD && encoded[1] == 0x0Fu,
+          "encodePlaceCmd sets opcode, flags, and exact byte length");
+
+    std::vector<uint8_t> syncBody;
+    syncBody.push_back(interiors::PLACE_MSG_SYNC);
+    syncBody.insert(syncBody.end(), placesJson.begin(), placesJson.end());
+    std::string outJson;
+    check(interiors::decodePlaceSync(syncBody, outJson) && outJson == placesJson, "decodePlaceSync round-trips JSON");
+
+    std::vector<uint8_t> enterBody = {interiors::PLACE_MSG_ENTER, 4, 0, 'c', 'a', 'f', 'e'};
+    std::string enterId;
+    check(interiors::decodePlaceEnter(enterBody, enterId) && enterId == "cafe", "decodePlaceEnter reads id");
+    check(interiors::isPlaceExit({interiors::PLACE_MSG_EXIT}), "isPlaceExit recognizes exit msg");
+}
+
 }  // namespace
 
 int main() {
@@ -194,6 +266,7 @@ int main() {
     testTransitionEnterAndExit();
     testTimeoutFallback();
     testCommandsAndDoors();
+    testPlacesSchemaTemplatesAndWire();
     std::printf("interiors_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

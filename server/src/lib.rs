@@ -15,6 +15,7 @@ pub mod db;
 pub mod economy;
 mod outfits;
 mod emotes;
+pub mod places;
 mod prompts;
 mod vehicles;
 mod objects;
@@ -147,6 +148,8 @@ struct Player {
     asm: blob::Asm,
     /// It said it runs scripts (HELLO_SCRIPTS): it may be sent blobs.
     scripts: bool,
+    /// It said it understands KIND_PLACE (27) sync & enter/exit messages.
+    places: bool,
     emote: Option<u8>,
     /// It said it shows chat (HELLO_CHAT): it is sent chat lines.
     chat: bool,
@@ -263,6 +266,10 @@ pub struct Core {
     /// Combat counters (hits delivered, dropped, capped).
     pub combat: combat::CombatStats,
     pub prompts: prompts::Shared,
+    pub places: places::Shared,
+    pub place_dev: bool,
+    place_cmds: Vec<places::PendingPlaceCmd>,
+    place_triggers: Vec<places::PendingDoorTrigger>,
     /// Poses put in snapshots, and repeats held back (`Config::resend_ms`), since the start.
     pub poses_sent: u64,
     pub poses_held: u64,
@@ -273,6 +280,9 @@ pub struct Core {
 impl Core {
     pub fn new(cfg: Config) -> Core {
         let cfg_pvp = cfg.pvp;
+        let mut prompts_inner = prompts::Prompts::default();
+        let mut places_inner = places::PlaceManager::new(places::PlaceStore::from_seed());
+        places_inner.rebuild_door_prompts(&mut prompts_inner);
         Core {
             cfg,
             players: BTreeMap::new(),
@@ -301,7 +311,11 @@ impl Core {
             poses_sent: 0,
             poses_held: 0,
             hit_hook: false,
-            prompts: Arc::new(std::sync::Mutex::new(prompts::Prompts::default())),
+            prompts: Arc::new(std::sync::Mutex::new(prompts_inner)),
+            places: Arc::new(std::sync::Mutex::new(places_inner)),
+            place_dev: false,
+            place_cmds: Vec::new(),
+            place_triggers: Vec::new(),
         }
     }
 
@@ -384,9 +398,206 @@ impl Core {
         if dx * dx + dy * dy + dz * dz > r2 {
             return;
         }
+        // Check if this prompt is a server-managed place door/exit prompt.
+        let place_hit = {
+            let mgr = self.places.lock().unwrap();
+            mgr.door_prompts.get(&pid).and_then(|kind| {
+                let (place_id, exit) = match kind {
+                    places::DoorPromptKind::Enter(id) => (id.as_str(), false),
+                    places::DoorPromptKind::Exit(id) => (id.as_str(), true),
+                };
+                let name = mgr.store.find(place_id).map(|p| p.name.clone()).unwrap_or_else(|| place_id.to_string());
+                Some(places::PendingDoorTrigger {
+                    player: id,
+                    place_id: place_id.to_string(),
+                    place_name: name,
+                    exit,
+                })
+            })
+        };
+        if let Some(trig) = place_hit {
+            self.place_triggers.push(trig);
+            return;
+        }
         let mut args = vec![0xce];
         args.extend_from_slice(&pid.to_le_bytes());
         self.script_in.push(ScriptIn::Event { from: id, name: event, args });
+    }
+
+    // ---- Data-defined places & in-game editor (KIND_PLACE 27) ----------------------------------------------
+
+    /// Loads `places.json` from `path`, seeding it from `data/interiors.json` if missing.
+    /// Rebuilds door prompts and broadcasts sync to connected clients. Returns `Ok(seeded)`.
+    pub fn load_places(&mut self, path: std::path::PathBuf) -> Result<bool, String> {
+        let (store, seeded) = places::PlaceStore::load_or_seed(path)?;
+        {
+            let mut mgr = self.places.lock().unwrap();
+            let mut prompts = self.prompts.lock().unwrap();
+            mgr.store = store;
+            mgr.rebuild_door_prompts(&mut prompts);
+        }
+        self.place_sync_all();
+        self.prompt_sync_all();
+        Ok(seeded)
+    }
+
+    /// Rebuilds world door prompts from the current place store and resyncs both places and prompts.
+    pub fn rebuild_place_prompts(&mut self) {
+        {
+            let mut mgr = self.places.lock().unwrap();
+            let mut prompts = self.prompts.lock().unwrap();
+            mgr.rebuild_door_prompts(&mut prompts);
+        }
+        self.place_sync_all();
+        self.prompt_sync_all();
+    }
+
+    /// Sends the full `places.json` catalogue over `KIND_PLACE` (27) to player `id`.
+    pub fn place_sync_to(&mut self, id: u16) {
+        if !self.players.get(&id).is_some_and(|p| p.places) {
+            return;
+        }
+        let json = self.places.lock().unwrap().store.to_json();
+        self.blob_to(id, blob::KIND_PLACE, &blob::place_sync(&json));
+    }
+
+    /// Broadcasts the current `places.json` catalogue over `KIND_PLACE` (27) to all capable clients.
+    pub fn place_sync_all(&mut self) {
+        let ids: Vec<u16> = self.players.iter().filter(|(_, p)| p.places).map(|(&id, _)| id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let body = blob::place_sync(&self.places.lock().unwrap().store.to_json());
+        for id in ids {
+            self.blob_to(id, blob::KIND_PLACE, &body);
+        }
+    }
+
+    /// Instructs player `id` to enter `place_id` (uses `KIND_PLACE` `PLACE_MSG_ENTER` when supported, else `KIND_GOTO`).
+    pub fn enter_place(&mut self, id: u16, place_id: &str) -> bool {
+        let Some(p) = self.players.get(&id) else { return false };
+        let supports_place = p.places;
+        let resolved = self.places.lock().unwrap().store.resolve(place_id);
+        let Some(place) = resolved else { return false };
+        if !place.can_enter() {
+            return false;
+        }
+        if supports_place {
+            self.blob_to(id, blob::KIND_PLACE, &blob::place_enter(&place.id));
+        } else if let Some(pos) = place.interior_spawn.pos {
+            self.blob_to(id, blob::KIND_GOTO, &blob::goto(pos, place.interior_spawn.heading, &place.name));
+        }
+        true
+    }
+
+    /// Instructs player `id` to exit their current interior.
+    pub fn exit_place(&mut self, id: u16, place_id: Option<&str>) -> bool {
+        let Some(p) = self.players.get(&id) else { return false };
+        if p.places {
+            self.blob_to(id, blob::KIND_PLACE, &blob::place_exit());
+            return true;
+        }
+        if let Some(pid) = place_id {
+            let place = self.places.lock().unwrap().store.find(pid).cloned();
+            if let Some(place) = place {
+                if let Some(pos) = place.door.pos {
+                    self.blob_to(id, blob::KIND_GOTO, &blob::goto(pos, place.door.heading, &place.name));
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Last known `(pos, heading)` of player `id`.
+    pub fn player_pose(&self, id: u16) -> Option<([f32; 3], f32)> {
+        self.entities.get(&id).and_then(|e| e.pose).map(|(_, p)| (p.pos, p.heading))
+    }
+
+    /// Handles queued `/place` admin commands (enforcing ACE `command.place` or `dev=1`) and door prompt triggers.
+    pub fn process_places(&mut self, mut rt: Option<&mut script::Runtime>) {
+        let cmds = std::mem::take(&mut self.place_cmds);
+        for cmd in cmds {
+            let allowed = self.place_dev || rt.as_deref().is_some_and(|r| r.allowed(cmd.from, "command.place"));
+            if !allowed {
+                self.log.push(format!("places: denied '{}' for player #{} (no ACE command.place and dev!=1)", cmd.line, cmd.from));
+                self.chat_to(cmd.from, 0, "", "Permission denied: requires ACE command.place or dev=1.");
+                continue;
+            }
+            let bucket = self.bucket_of(cmd.from);
+            let server_pose = self.player_pose(cmd.from);
+            let res = {
+                let mut mgr = self.places.lock().unwrap();
+                let mut prompts = self.prompts.lock().unwrap();
+                mgr.exec_command(cmd.from, bucket, server_pose, &cmd.line, cmd.probe.as_ref(), &mut prompts)
+            };
+            self.log.extend(res.log);
+            for line in res.replies {
+                self.chat_to(cmd.from, 0, "", &line);
+            }
+            if let Some((pos, heading, label)) = res.goto {
+                self.blob_to(cmd.from, blob::KIND_GOTO, &blob::goto(pos, heading, &label));
+            }
+            if res.sync_places {
+                self.place_sync_all();
+            }
+            if res.sync_prompts_all {
+                self.prompt_sync_all();
+            } else if let Some(target) = res.sync_prompts_to {
+                self.prompt_sync_to(target);
+            }
+            if let Some((ev_name, place_id)) = res.server_event {
+                if let Some(r) = rt.as_deref_mut() {
+                    let args = places::enter_event_args(&place_id, cmd.from, &place_id);
+                    r.dispatch_counted(&ev_name, &args, Some(cmd.from));
+                }
+            }
+        }
+
+        let triggers = std::mem::take(&mut self.place_triggers);
+        for trig in triggers {
+            let ev_name = if trig.exit { "place:exitRequested" } else { "place:enterRequested" };
+            let args = places::enter_event_args(&trig.place_id, trig.player, &trig.place_name);
+            let (handlers, _canceled) = match rt.as_deref_mut() {
+                Some(r) => r.dispatch_counted(ev_name, &args, Some(trig.player)),
+                None => (0, false),
+            };
+            if handlers > 0 {
+                // A Lua resource (e.g. lisan-property) owns this request.
+                continue;
+            }
+            if trig.exit {
+                self.exit_place(trig.player, Some(&trig.place_id));
+            } else {
+                let resolved = self.places.lock().unwrap().store.resolve(&trig.place_id);
+                if let Some(place) = resolved {
+                    if place.kind.eq_ignore_ascii_case("public") {
+                        if !self.enter_place(trig.player, &place.id) {
+                            self.chat_to(trig.player, 0, "", &format!("{} has no interior spawn configured yet.", place.name));
+                        }
+                    } else {
+                        self.chat_to(trig.player, 0, "", &format!("{} is private ({}).", place.name, place.kind));
+                    }
+                }
+            }
+        }
+    }
+
+    fn place_message(&mut self, id: u16, body: &[u8]) {
+        if body.is_empty() {
+            if let Some(p) = self.players.get_mut(&id) {
+                p.places = true;
+            }
+            self.place_sync_to(id);
+            return;
+        }
+        if let Some((line, probe)) = blob::read_place_cmd(body) {
+            self.place_cmds.push(places::PendingPlaceCmd {
+                from: id,
+                line,
+                probe: Some(probe),
+            });
+        }
     }
 
     /// TriggerClientEvent: to player `target`, or to every player that runs scripts with -1.
@@ -666,6 +877,7 @@ impl Core {
                 sent: HashMap::new(),
                 asm: blob::Asm::default(),
                 scripts: false,
+                places: false,
                 emote: None,
                 chat: false,
                 said: VecDeque::new(),
@@ -811,6 +1023,7 @@ impl Core {
                     blob::KIND_DOWNED => self.down_request(id, &body),
                     blob::KIND_CARRY => self.carry_request(id, &body),
                     blob::KIND_PROMPT => self.prompt_message(id, &body),
+                    blob::KIND_PLACE => self.place_message(id, &body),
                     blob::KIND_HIT if p.combat => self.on_hit(id, &body),
                     blob::KIND_STATE => {
                         if let Some((bag, key, value)) = blob::read_state(&body) {
@@ -849,6 +1062,14 @@ impl Core {
         }
         if let Some(rest) = command(&line, &["/bring"]) {
             self.bring(id, &name, rest);
+            return;
+        }
+        if places::is_place_command(&line) {
+            self.place_cmds.push(places::PendingPlaceCmd {
+                from: id,
+                line,
+                probe: None,
+            });
             return;
         }
         if self.heist_command(id, &line) || self.crowd_command(id, &line) || self.crew_command(id, &line) {
@@ -1418,6 +1639,11 @@ impl Core {
         self.outfits.ready.remove(&id);
         self.garage_leave(id);
         self.objects.lock().unwrap().leave(id);
+        {
+            let mut mgr = self.places.lock().unwrap();
+            let mut prompts = self.prompts.lock().unwrap();
+            mgr.clear_draft(id, &mut prompts);
+        }
         let key = self.pvp_key(id);
         // Its marker off the maps of its bucket, while it is still known which.
         if self.players.get(&id).is_some_and(|p| p.mark.is_some()) {
