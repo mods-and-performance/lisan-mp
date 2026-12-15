@@ -97,7 +97,10 @@ local function tick(r,now)
     if now>=r.expires then return settle(r) end
     if r.state=='countdown' then
         local left=math.ceil((r.start-S.ms())/1000)
-        for acc in pairs(r.players) do S.notifyAccount(acc,{},left>0 and tostring(left) or 'Go!') end
+        for acc in pairs(r.players) do
+            local message=left>0 and tostring(left) or 'Go!'
+            S.notifyAccount(acc,{kind='social',title=r.title,body=message},message)
+        end
         if left>0 then return end
         r.state='running'
     end
@@ -120,6 +123,17 @@ local function tick(r,now)
     end
     if not pending then settle(r) end
 end
+-- Sample moving entrants between the one-second countdown and settlement ticks.
+CreateThread(function()
+    while true do
+        Wait(100)
+        if S.ready then
+            for r in S.each('race') do
+                if r.state=='running' then tick(r,S.now()) end
+            end
+        end
+    end
+end)
 S.tickers[#S.tickers+1]=function(now)
     for r in S.each('race') do tick(r,now) end
 end

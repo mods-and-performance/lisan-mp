@@ -7,19 +7,19 @@ const socialNames = { calls:'Calls', feed:'Bayline', gallery:'Camera roll', even
 const socialTime = at => new Date(at * 1000).toLocaleString();
 
 function socialNotice(n) {
-  if (n.kind === 'social') showToast(n.title + ' ? ' + n.body);
+  if (n.kind === 'social') showToast(n.title + ' \u00b7 ' + n.body);
   if (n.kind !== 'call') return;
-  showToast(n.with + ' ? ' + (n.status || n.state));
+  showToast(n.with + ' \u00b7 ' + (n.status || n.state));
   if (socialPage === 'calls' && socialList.closest('.active')) loadSocial('calls');
 }
 
 function snapshot(pic) {
   const card = el('div', 'snapshot');
-  const arrow = el('div', '', '?');
+  const arrow = el('div', '', '\u25b2');
   arrow.style.transform = 'rotate(' + (-pic.heading) + 'deg)';
   card.style.backgroundPosition = (-pic.x % 28) + 'px ' + (pic.y % 28) + 'px';
-  card.append(arrow, el('small', '', '#' + pic.id + ' ? ' + Math.round(pic.x) + ', ' +
-    Math.round(pic.y) + ' ? ' + Math.round(pic.heading) + '? ? ' + socialTime(pic.at)));
+  card.append(arrow, el('small', '', '#' + pic.id + ' \u00b7 ' + Math.round(pic.x) + ', ' +
+    Math.round(pic.y) + ' \u00b7 ' + Math.round(pic.heading) + '\u00b0 \u00b7 ' + socialTime(pic.at)));
   return card;
 }
 function withAttachment(body) {
@@ -85,7 +85,7 @@ async function loadSocial(page, filter = {}) {
   if (page === 'calls') {
     const c = data.current;
     if (c) {
-      row(c.with + ' ? ' + c.state);
+      row(c.with + ' \u00b7 ' + c.state);
       if (c.direction === 'in' && c.state === 'ringing') {
         row('Answer', () => send('answer'));
         row('Decline', () => send('decline'));
@@ -95,7 +95,7 @@ async function loadSocial(page, filter = {}) {
       row('Call', () => send('dial', {to:to.value}));
     }
     for (const r of Object.values(data.calls || {})) {
-      row(r.direction + ' ? ' + r.name + ' ? ' + r.status + ' ? ' + r.seconds + 's ? ' + socialTime(r.at),
+      row(r.direction + ' \u00b7 ' + r.name + ' \u00b7 ' + r.status + ' \u00b7 ' + r.seconds + 's \u00b7 ' + socialTime(r.at),
         !c && r.online ? () => send('dial',{peer:r.peer}) : null);
     }
   }
@@ -116,13 +116,13 @@ async function loadSocial(page, filter = {}) {
     row('Publish' + (selectedPhoto ? ' with #' + selectedPhoto : ''), () => compose());
     row('Update my bio', () => send('profile',{text:text.value}));
     for (const r of rows) {
-      const li = row('#' + r.id + ' ' + r.name + ' ? ' + socialTime(r.at) + (r.bio ? ' ? ' + r.bio : ''),
+      const li = row('#' + r.id + ' ' + r.name + ' \u00b7 ' + socialTime(r.at) + (r.bio ? ' \u00b7 ' + r.bio : ''),
         () => loadSocial(page,{author:r.id}));
-      li.append(el('p','',(r.parent ? '? #' + r.parent + ' ' : '') + r.body));
+      li.append(el('p','',(r.parent ? '\u21b3 #' + r.parent + ' ' : '') + r.body));
       if (r.photo) li.append(snapshot(r.photo));
-      row('? ' + r.likes, () => send('like',{id:r.id}));
+      row('\u2665 ' + r.likes, () => send('like',{id:r.id}));
       if (!r.parent) row('Reply with draft', () => compose(r.id));
-      row('Report' + (r.reports ? ' ? ' + r.reports : ''), () => send('report',{id:r.id}));
+      row('Report' + (r.reports ? ' \u00b7 ' + r.reports : ''), () => send('report',{id:r.id}));
       if (r.canDelete) row('Delete', () => send('delete',{id:r.id}));
     }
   }
@@ -132,7 +132,7 @@ async function loadSocial(page, filter = {}) {
     row('Host a party at my current home', () => send('party'));
     row('Schedule', () => send('create',{text:text.value,minutes:minutes.value}));
     for (const r of rows) {
-      row(r.title + (r.at ? ' ? ' + socialTime(r.at) + ' ? ' + r.guests + ' going' : ''));
+      row(r.title + (r.at ? ' \u00b7 ' + socialTime(r.at) + ' \u00b7 ' + r.guests + ' going' : ''));
       if (r.id) row(r.going ? 'Withdraw RSVP' : 'RSVP', () => send('rsvp',{id:r.id}));
     }
   }
@@ -142,7 +142,7 @@ async function loadSocial(page, filter = {}) {
     for (const vehicle of [false,true]) row(vehicle ? 'List car' : 'List one item',
       () => send('create',{vehicle,text:text.value,price:price.value}));
     for (const r of rows) {
-      row(r.item + ' ? $' + r.price + ' ? ' + r.seller + ' ? fee $' + r.fee + (r.buyer ? ' ? ' + r.buyer : ''));
+      row(r.item + ' \u00b7 $' + r.price + ' \u00b7 ' + r.seller + ' \u00b7 fee $' + r.fee + (r.buyer ? ' \u00b7 ' + r.buyer : ''));
       const act = op => send('act',{id:r.id,op});
       if (r.buyer) row(r.confirmed ? 'Waiting for other party' : 'Confirm handover', () => act('confirm'));
       if (r.mine || r.buyer) row('Cancel sale', () => act('cancel'));
@@ -154,7 +154,7 @@ async function loadSocial(page, filter = {}) {
     const fee = field('Entry fee ($)');
     row('Create course', () => send('create',{text:text.value,fee:fee.value || 0}));
     for (const r of rows) {
-      row(r.title + ' ? ' + r.state + ' ? ' + r.points + ' points ? pot $' + r.pot);
+      row(r.title + ' \u00b7 ' + r.state + ' \u00b7 ' + r.points + ' points \u00b7 pot $' + r.pot);
       const act = op => send('act',{id:r.id,op});
       if (r.mine && r.state === 'draft') {
         row('Add checkpoint here', () => act('point'));
@@ -164,7 +164,7 @@ async function loadSocial(page, filter = {}) {
         if (!r.joined) row('Join for $' + r.fee, () => act('join'));
         if (r.mine) row('Start countdown', () => act('start'));
       }
-      for (const result of Object.values(r.results || {})) row(result.name + ' ? ' + result.ms / 1000 + 's');
+      for (const result of Object.values(r.results || {})) row(result.name + ' \u00b7 ' + result.ms / 1000 + 's');
     }
   }
   bindFocusListForView('social');

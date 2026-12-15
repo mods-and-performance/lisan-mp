@@ -1123,6 +1123,10 @@ document.addEventListener('keydown', e => {
   if (!phone.classList.contains('open')) return;
   if (e.key === 'Escape') {
     e.preventDefault();
+    if (document.getElementById('view-social').classList.contains('active')) {
+      setView('home');
+      return;
+    }
     if (isOskVisible()) {
       setComposeOsk(false);
       return;

@@ -1,11 +1,17 @@
 local S = Social
-local records, last = {}, 0
+local records, byKind, last = {}, {}, 0
+local function index(row)
+    records[row.id] = row
+    local rows = byKind[row.kind] or {}
+    byKind[row.kind] = rows
+    rows[#rows+1] = row
+end
 S.schema[#S.schema+1] = 'CREATE TABLE IF NOT EXISTS social_records(id INTEGER PRIMARY KEY, body TEXT NOT NULL);'
 function S.save(row)
     if not row.id then
         last = last + 1
         row.id = last
-        records[last] = row
+        index(row)
     end
     S.exec('INSERT OR REPLACE INTO social_records VALUES (?,?)',{row.id,json.encode(row)})
     return row
@@ -15,19 +21,20 @@ function S.find(id,kind)
     if row and row.kind == kind and not row.deleted then return row end
 end
 function S.each(kind)
-    local i = last+1
+    local rows = byKind[kind] or {}
+    local i = #rows+1
     return function()
         while i > 1 do
             i = i-1
-            local row = S.find(i,kind)
-            if row then return row end
+            local row = rows[i]
+            if not row.deleted then return row end
         end
     end
 end
 S.loaders[#S.loaders+1] = function(done)
-    S.query('SELECT * FROM social_records',{},function(rows)
+    S.query('SELECT * FROM social_records ORDER BY id',{},function(rows)
         for _,r in ipairs(rows) do
-            records[r.id] = json.decode(r.body)
+            index(json.decode(r.body))
             last = math.max(last,r.id)
         end
         done()

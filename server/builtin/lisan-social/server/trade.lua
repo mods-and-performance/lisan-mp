@@ -58,7 +58,7 @@ S.method('market.act',function(p,a,cb)
         end)
     end
     if me~=r.owner and me~=r.buyer then return cb(nil,'Not your listing') end
-    if r.delivered then return finish(r,cb) end
+    if r.delivered or (r.untilAt and S.now()>=r.untilAt) then return finish(r,cb) end
     if a.op=='cancel' then
         if r.buyer then return finish(r,cb) end
         r.deleted=true
@@ -68,6 +68,9 @@ S.method('market.act',function(p,a,cb)
     local seller,buyer=S.byAccount(r.owner),S.byAccount(r.buyer)
     if a.op~='confirm' or not seller or not buyer or not S.near(seller,buyer,5) then
         return cb(nil,'Meet within five metres')
+    end
+    if not r.confirmUntil or S.now()>r.confirmUntil then
+        r.sellerOK,r.buyerOK,r.confirmUntil=false,false,S.now()+30
     end
     if me==r.owner then r.sellerOK=true else r.buyerOK=true end
     if not (r.sellerOK and r.buyerOK) then return cb({}) end
@@ -85,6 +88,7 @@ S.method('market.act',function(p,a,cb)
 end)
 S.tickers[#S.tickers+1]=function(now)
     for r in S.each('listing') do
+        if r.confirmUntil and now>r.confirmUntil then r.sellerOK,r.buyerOK=nil,nil end
         if r.buyer and not busy[r.id] and (r.delivered or now>=r.untilAt) then finish(r,function() end) end
     end
 end

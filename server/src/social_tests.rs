@@ -36,7 +36,7 @@ fn social_round_trip() {
     for resource in loaded.resources.into_iter().filter(|r| {
         matches!(
             r.name.as_str(),
-            "oxmysql" | "prompts" | "lisan-social" | "lisan-phone"
+            "oxmysql" | "prompts" | "lisan-garages" | "lisan-social" | "lisan-phone"
         )
     }) {
         rt.start(&resource).unwrap();
@@ -189,16 +189,29 @@ fn social_round_trip() {
     "#).exec().unwrap();
     wait(&mut rt, "seller paid");
     wait(&mut rt, "buyer received");
+    wait(&mut rt, "cars on file");
     lua.load(
         r#"
         local car=assert(exports.vimp:GiveVehicle(1,123))
         assert(not exports.vimp:TransferVehicle(2,car,1))
-        assert(exports.vimp:TransferVehicle(1,car,2))
-        assert(exports.vimp:ListVehicles(2)[1].id==car)
+        local listing=call(1,'market.create',{text=tostring(car),price=20,vehicle=true})
+        listing.op='reserve'
+        PhoneCall(2,'market.act',listing,function(d,e)
+            assert(d,e)
+            listing.op='confirm'
+            call(2,'market.act',listing)
+            PhoneCall(1,'market.act',listing,function(d,e)
+                assert(d and not e,e)
+                assert(exports.vimp:ListVehicles(2)[1].id==car)
+                assert(exports['lisan-garages']:ListPlayerVehicles(2)[1].id==car)
+                print('car sold')
+            end)
+        end)
     "#,
     )
     .exec()
     .unwrap();
+    wait(&mut rt, "car sold");
 }
 
 #[test]
