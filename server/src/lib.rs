@@ -6,6 +6,9 @@
 //! tick_hz times a second (20 by default), and, reliably, the entities coming into range with all their nodes, the
 //! nodes that change and the events that happen. It simulates nothing.
 
+#[cfg(test)]
+mod all_resources_tests;
+
 pub mod ace;
 pub mod carry;
 pub mod combat;
