@@ -26,6 +26,7 @@ fn phone_apps() {
     rt.attach_prompts(&core);
     rt.attach_crews(&core);
     rt.attach_garage(&core);
+    rt.attach_menu(&core);
     for line in cfg.ignored {
         assert!(rt.command(&line, 0), "{line}");
     }

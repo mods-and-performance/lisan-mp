@@ -12,6 +12,7 @@ namespace actionmenu {
 struct Env {
     std::function<void(uint8_t kind, const std::vector<uint8_t>& body)> sendBlob;
     std::function<void(const std::string& chat)> sendChat;
+    std::function<void(const std::string& line)> log;  // vimp.cpp's logf
     int myId = -1;
 };
 
@@ -34,7 +35,7 @@ inline void onBlob(const std::vector<uint8_t>& body) {
     std::string json;
     if (!gamemenu::readSync(body, json)) return;
     std::string err;
-    if (!cat().loadJson(json, &err)) logf("menu: parse failed: %s", err.c_str());
+    if (!cat().loadJson(json, &err) && env().log) env().log("menu: parse failed: " + err);
 }
 
 inline void hello() { env().sendBlob(gamemenu::KIND_MENU, {}); }

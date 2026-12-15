@@ -3987,6 +3987,7 @@ void menuChatCmd(const std::string& cmd) { ui::sendChat(cmd); }
 void setupActionMenuEnv() {
     actionmenu::env().sendBlob = [](uint8_t kind, const std::vector<uint8_t>& body) { sendBlob(kind, body); };
     actionmenu::env().sendChat = [](const std::string& line) { ui::sendChat(line); };
+    actionmenu::env().log = [](const std::string& line) { logf("%s", line.c_str()); };
     actionmenu::env().myId = g_myId;
 }
 std::string menuNearestFriend() {
