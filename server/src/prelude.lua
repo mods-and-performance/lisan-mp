@@ -24,6 +24,15 @@ if IS_SERVER then
     function LaunderMoney(player, amount, basisPoints, request, cb)
         host.money('launder', player, 'dirty', amount, basisPoints, request, cb)
     end
+    function GetAccountMoney(account, wallet, cb)
+        host.money('get', account, wallet, 0, 0, '', cb)
+    end
+    function AddAccountMoney(account, wallet, amount, request, cb)
+        host.money('add', account, wallet, amount, 0, request, cb)
+    end
+    function RemoveAccountMoney(account, wallet, amount, request, cb)
+        host.money('remove', account, wallet, amount, 0, request, cb)
+    end
     function __vimp_db_call(method, query, parameters, cb, invoker)
         host.sql(method, query, parameters, cb, invoker)
     end
@@ -521,6 +530,14 @@ if IS_SERVER then
 	function IsPlayerCarried(id) return host.is_carried(tonumber(id) or 0) end
 	function GetCarrier(id) return host.get_carrier(tonumber(id) or 0) end
 	function RevivePlayer(id) host.revive(tonumber(id) or 0) end
+	function FurnitureGrantAccess(propertyId, account) host.furniture_grant(tostring(propertyId or ''), tostring(account or '')) end
+	function FurnitureCanUse(player, owner) return host.furniture_can_use(tonumber(player) or 0, tostring(owner or '')) end
+	function FurnitureSetBed(player, objectId, propertyId, bucket, x, y, z, heading)
+		host.furniture_set_bed(tonumber(player) or 0, math.tointeger(objectId) or 0, tostring(propertyId), math.tointeger(bucket) or 0, tonumber(x) or 0, tonumber(y) or 0, tonumber(z) or 0, tonumber(heading) or 0)
+	end
+	function FurnitureClearBed(player) host.furniture_clear_bed(tonumber(player) or 0) end
+	function FurnitureGetBed(player) return host.furniture_get_bed(tonumber(player) or 0) end
+	function FurnitureGym(player, propertyId, gameDay) return host.furniture_gym(tonumber(player) or 0, tostring(propertyId), math.tointeger(gameDay) or 0) end
 	function SetDownedEnabled(on) SetConvar('downed_enabled', (on == true or tonumber(on) == 1) and '1' or '0') end
 	-- Routing buckets: separate worlds. Who is in one sees, hears and meets only what is in the same one; 0 is
 	-- everyone's to start with. A player's entities go with them; a player's ped is the player.

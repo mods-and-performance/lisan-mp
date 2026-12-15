@@ -20,6 +20,7 @@ mod vehicles;
 mod objects;
 #[cfg(test)]
 mod build_tests;
+mod furniture;
 pub mod inventory;
 pub mod oxmysql;
 pub mod heist;

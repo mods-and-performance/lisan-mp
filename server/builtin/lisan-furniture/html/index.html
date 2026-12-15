@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Furniture</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <div id="root" class="hidden">
+    <header><span id="title">Storage</span><button id="close">Esc</button></header>
+    <label>Item <input id="item" placeholder="item name" /></label>
+    <label id="amountRow" class="hidden">Amount <input id="amount" type="number" min="1" value="100" /></label>
+    <select id="wallet" class="hidden"><option value="cash">Cash</option><option value="dirty">Dirty</option></select>
+    <div class="actions">
+      <button data-action="deposit">Deposit</button>
+      <button data-action="withdraw">Withdraw</button>
+    </div>
+    <p id="status"></p>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

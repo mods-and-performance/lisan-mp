@@ -107,6 +107,14 @@ pub(crate) struct Host {
     pub(crate) prompts: Option<crate::prompts::Shared>,
     /// AllocateRoutingBucket: key ("<resource>:<key>") -> bucket, shared by every resource so none clash.
     allocated: BTreeMap<String, u32>,
+    pub(crate) furniture: crate::furniture::Shared,
+}
+
+impl Host {
+    pub(crate) fn player_account(&self, id: u16) -> Option<String> {
+        let info = self.players.get(&id)?;
+        info.license.clone().or_else(|| Some(format!("name:{}", info.name)))
+    }
 }
 
 pub struct Runtime {
@@ -237,11 +245,25 @@ impl Runtime {
         let money_host = host.clone();
         let resource = res.clone();
         t.set("money", lua.create_function(move |_, (verb, id, wallet, amount, arg, request, cb):
-            (String, u16, String, i64, i64, String, Function)| {
+            (String, mlua::Value, String, i64, i64, String, Function)| {
             let mut h = money_host.lock().unwrap();
-            let account = |id| h.players.get(&id).map(|p| p.license.clone().unwrap_or_else(|| format!("name:{}", p.name)));
-            let call = crate::economy::Call::new(&resource, &verb, account(id), &wallet, amount, arg,
-                u16::try_from(arg).ok().and_then(account), request, cb);
+            let account = |id: u16| h.players.get(&id).map(|p| p.license.clone().unwrap_or_else(|| format!("name:{}", p.name)));
+            let player = match id {
+                mlua::Value::Integer(n) => {
+                    u16::try_from(n).ok().and_then(|id| account(id))
+                }
+                mlua::Value::Number(n) => {
+                    u16::try_from(n as i64).ok().and_then(|id| account(id))
+                }
+                mlua::Value::String(s) => s.to_str().ok().map(|x| x.to_string()),
+                _ => None,
+            };
+            let transfer_to = match arg {
+                0 => None,
+                n if u16::try_from(n).is_ok() => u16::try_from(n).ok().and_then(account),
+                _ => None,
+            };
+            let call = crate::economy::Call::new(&resource, &verb, player, &wallet, amount, arg, transfer_to, request, cb);
             h.money.push(call);
             Ok(())
         })?)?;
@@ -491,6 +513,11 @@ impl Runtime {
         crate::vehicles::install(lua, &t, host.lock().unwrap().garage.clone())?;
         crate::crews::install(lua, &t, host.lock().unwrap().crews.clone())?;
         crate::prompts::install(lua, &t, host.clone())?;
+        let account_of = {
+            let host = host.clone();
+            Arc::new(move |id: u16| host.lock().unwrap().player_account(id)) as Arc<dyn Fn(u16) -> Option<String> + Send + Sync>
+        };
+        crate::furniture::install(lua, &t, account_of, host.lock().unwrap().furniture.clone())?;
         t.set("outfit", crate::outfits::binding(lua, {
             let h = host.clone();
             move |id, data| {
@@ -2057,6 +2084,70 @@ mod tests {
             assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
         }
         assert_quiet(&core, &lines);
+        economy.shutdown();
+    }
+
+    #[test]
+    fn furniture_permissions_safe_storage_and_bed() {
+        let mut rt = Runtime::new(std::collections::HashMap::new());
+        let mut core = crate::Core::new(Default::default());
+        core.heist.load_text("");
+        rt.attach_objects(&core);
+        core.join(([127, 0, 0, 1], 1).into(), "Owner".into(), Some("owner-lic".into()), 0);
+        core.join(([127, 0, 0, 1], 2).into(), "Guest".into(), Some("guest-lic".into()), 0);
+        rt.player_joined(1, "Owner", "", Some("owner-lic"));
+        rt.player_joined(2, "Guest", "", Some("guest-lic"));
+        let mut economy =
+            crate::economy::Economy::start(crate::db::Db::open(":memory:".into(), 16).unwrap(), &mut core).unwrap();
+        rt.start(&load_builtin("lisan-furniture")).unwrap();
+        drain_sql(&mut rt, &mut core, &mut economy);
+        let lua = rt.test_lua("lisan-furniture").unwrap();
+        lua.load(
+            r#"
+            FurnitureGrantAccess('9', 'owner-lic')
+            local api = exports.objects
+            local id = api:Create(0xabc, vector3(1,2,3), vector3(0,0,0), {
+                owner = 'property:9', bucket = 0, state = { use = 'sleep' }
+            })
+            print('deny|' .. tostring(exports['lisan-furniture']:CanUsePropertyFurniture(2, 'property:9')))
+            print('allow|' .. tostring(exports['lisan-furniture']:CanUsePropertyFurniture(1, 'property:9')))
+            FurnitureSetBed(1, id, '9', 0, 1, 2, 3, 90)
+            local bed = FurnitureGetBed(1)
+            print('bed|' .. tostring(bed and bed.property == '9' and bed.object == id))
+            exports.vimp:RegisterItem('water', 'Water', 100, true, function() end)
+            exports.vimp:AddItem(1, 'water', 1, 'seed', function(ok)
+                if ok then
+                    exports.vimp:MoveItem(1, 'stash:property:9', 'water', 1, 'fur-stash-test', function(moved, err)
+                        print('stash|' .. tostring(moved) .. '|' .. tostring(err))
+                    end)
+                end
+            end)
+            AddMoney(1, 'cash', 500, 'fur-seed', function() end)
+            RemoveMoney(1, 'cash', 100, 'fur-dep', function(balance, err)
+                if balance and not err then AddAccountMoney('safe:9:cash', 'cash', 100, 'fur-dep:safe', function(safeBal, err2)
+                    print('safe|' .. tostring(safeBal and not err2))
+                end) end
+            end)
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let mut lines = Vec::new();
+        let start = Instant::now();
+        while start.elapsed().as_secs() < 4 {
+            economy.tick(&mut core, Some(&rt));
+            rt.tick();
+            lines.extend(prints(&mut rt));
+            if lines.iter().filter(|l| l.contains('|')).count() >= 5 {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(lines.iter().any(|l| l.contains("deny|false")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("allow|true")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("bed|true")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("stash|true")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("safe|true")), "{lines:#?}");
         economy.shutdown();
     }
 }

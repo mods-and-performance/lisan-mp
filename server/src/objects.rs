@@ -345,6 +345,29 @@ pub(crate) fn install(lua: &Lua, host: &Table, registry: Shared) -> mlua::Result
             }))
         })?,
     )?;
+    let r = registry.clone();
+    api.set(
+        "Get",
+        lua.create_function(move |lua, id: u32| {
+            let Some(p) = r.lock().unwrap().props.get(&id).cloned() else {
+                return Ok(None);
+            };
+            let t = lua.create_table()?;
+            t.set("id", id)?;
+            t.set("model", p.model as i64)?;
+            t.set("coords", p.pos)?;
+            t.set("rot", p.rot)?;
+            t.set("bucket", p.bucket)?;
+            t.set("owner", p.owner)?;
+            t.set("persistent", p.persistent)?;
+            let state = lua.create_table()?;
+            for (k, v) in p.state {
+                state.set(k, crate::luaval::unpack(lua, &v)?)?
+            }
+            t.set("state", state)?;
+            Ok(Some(t))
+        })?,
+    )?;
     api.set(
         "GetByOwner",
         lua.create_function(move |lua, owner: String| {
