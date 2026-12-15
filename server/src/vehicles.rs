@@ -217,6 +217,24 @@ impl Garage {
         self.dirty.insert(id);
         true
     }
+    /// A sale (docs/SOCIAL.md, marketplace): `p`'s stored car becomes `to`'s. Spare keys and the lock go with the
+    /// old owner; a car that is out, impounded or reserved stays where it is.
+    fn transfer(&mut self, p: u16, id: u32, to: u16) -> bool {
+        let (Some(from), Some(dest)) = (self.players.get(&p).cloned(), self.players.get(&to).cloned()) else {
+            return false;
+        };
+        let Some(c) = self.cars.get_mut(&id) else {
+            return false;
+        };
+        if c.owner != from || from == dest || c.state != "stored" || self.active.contains_key(&id) {
+            return false;
+        }
+        c.owner = dest;
+        c.keys.clear();
+        c.locked = false;
+        self.dirty.insert(id);
+        true
+    }
     fn update(&mut self, id: u32, b: &[u8]) -> bool {
         if !valid(b) {
             return false;
@@ -411,6 +429,11 @@ pub(crate) fn install(lua: &mlua::Lua, host: &mlua::Table, garage: Shared) -> ml
                 Ok(g.lock().unwrap().transition(p, id, &a, at))
             },
         )?,
+    )?;
+    let g = garage.clone();
+    host.set(
+        "transfer_car",
+        lua.create_function(move |_, (p, id, to): (u16, u32, u16)| Ok(g.lock().unwrap().transfer(p, id, to)))?,
     )?;
     host.set(
         "list_cars",

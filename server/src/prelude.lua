@@ -545,6 +545,17 @@ if IS_SERVER then
 		host.voice_mute(id, m and true or false)
 	end
 	function MumbleIsPlayerMuted(id) return muted[tonumber(id) or 0] == true end
+	-- Phone calls (docs/SOCIAL.md): players in the same call (a number, 0: none) hear each other at any distance
+	-- and across routing buckets, on top of whatever else carries their voice.
+	local calls = {}
+	function SetPlayerVoiceCall(id, call)
+		id = math.tointeger(tonumber(id) or 0) or 0
+		call = math.tointeger(tonumber(call) or 0) or 0
+		if call < 0 or call > 0xFFFFFFFF then call = 0 end
+		calls[id] = call ~= 0 and call or nil
+		host.voice_call(id, call)
+	end
+	function GetPlayerVoiceCall(id) return calls[tonumber(id) or 0] or 0 end
 	function IsPlayerDowned(id) return host.is_downed(tonumber(id) or 0) end
 	function IsPlayerCarried(id) return host.is_carried(tonumber(id) or 0) end
 	function GetCarrier(id) return host.get_carrier(tonumber(id) or 0) end
@@ -641,8 +652,10 @@ if not IS_SERVER then
 	-- we are heard at, and per-speaker volume and effects. What they set is kept here and handed
 	-- to vimp.asi's voice once a frame (host.voice), when it changed. Until a script sets a voice
 	-- target, vimp.asi talks to everyone near (its own proximity chat).
-	local voice = { proximity = 3.0, channel = 0, target = 0, targets = {}, listens = {}, overrides = {},
-		submixes = {}, muted = false }
+	-- proximitySet: false until a script sets a distance, so a resource that only sets a volume or an effect (a
+	-- phone call) keeps the player's own voice_range for proximity chat.
+	local voice = { proximity = 3.0, proximitySet = false, channel = 0, target = 0, targets = {}, listens = {},
+		overrides = {}, submixes = {}, muted = false }
 	__vimp_voice = voice
 	local voiceDirty = false  -- only a resource that uses voice hands it over
 	local function changed() voiceDirty = true end
@@ -678,7 +691,7 @@ if not IS_SERVER then
 	end
 	function MumbleAddVoiceChannelListen(ch) voice.listens[ch] = true; changed() end
 	function MumbleRemoveVoiceChannelListen(ch) voice.listens[ch] = nil; changed() end
-	function MumbleSetTalkerProximity(d) voice.proximity = d; changed() end
+	function MumbleSetTalkerProximity(d) voice.proximity = d; voice.proximitySet = true; changed() end
 	function MumbleGetTalkerProximity() return voice.proximity end
 	NetworkSetTalkerProximity = MumbleSetTalkerProximity
 	NetworkGetTalkerProximity = MumbleGetTalkerProximity

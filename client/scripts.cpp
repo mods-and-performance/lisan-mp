@@ -1303,7 +1303,11 @@ int h_voice(lua_State* L) {
     s.muted = lua_toboolean(L, -1) != 0;
     lua_getfield(L, 1, "target");
     lua_Integer target = lua_tointeger(L, -1);
-    lua_pop(L, 4);
+    // proximitySet false: no script chose a distance (only a volume or an effect, as a phone call does), so our
+    // own voice_range stays (0 here means "ours"). Absent (an older prelude): the distance counts as set.
+    lua_getfield(L, 1, "proximitySet");
+    if (lua_isboolean(L, -1) && !lua_toboolean(L, -1)) s.proximity = 0.f;
+    lua_pop(L, 5);
     s.listens = keysOf<int32_t>(L, 1, "listens");
     s.hasTarget = false;
     s.targetChannels.clear();

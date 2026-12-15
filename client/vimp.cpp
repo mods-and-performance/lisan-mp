@@ -1121,7 +1121,7 @@ void voiceFrame(Ped me, uint64_t now, bool focused) {
     voice::Route r;
     if (sc.active && sc.hasTarget) {
         r.flags = 0;  // the script says who: channels (pma-voice puts nearby players in) and players
-        r.range = sc.proximity;
+        r.range = sc.proximity > 0 ? sc.proximity : g_cfg.voiceRange;
         r.channels = sc.targetChannels;
         r.players = sc.targetPlayers;
     } else {

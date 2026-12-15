@@ -21,6 +21,8 @@ mod vehicles;
 mod objects;
 #[cfg(test)]
 mod build_tests;
+#[cfg(test)]
+mod social_tests;
 mod furniture;
 pub mod inventory;
 pub mod oxmysql;
@@ -166,6 +168,9 @@ struct Player {
     music_window: (u64, u32),
     /// Muted by a server script (MumbleSetPlayerMuted): their voice goes to no one.
     voice_muted: bool,
+    /// A phone call a server script put this player in (0: none): its members hear each other whatever the
+    /// distance or routing bucket (SetPlayerVoiceCall, docs/SOCIAL.md).
+    voice_call: u32,
     /// When this player was last told what became of its voice (VOICE_ACK).
     voice_ack_at: u64,
     /// What goes after `license:` in its identifiers, if its HELLO had an install's key.
@@ -772,12 +777,21 @@ impl Core {
             self.voice_ack(id, now, seq, 0, VA_MUTED);
             return;
         }
+        let call = p.voice_call;
         let range = range.clamp(0.0, MAX_VOICE_RANGE);
         let here = self.player_pos(id);
         let bucket = self.bucket_of(id);
         let mut to = Vec::new();
         for (&rid, r) in &self.players {
-            if rid == id || r.bucket != bucket {
+            if rid == id {
+                continue;
+            }
+            // A phone call: the other end hears us wherever they are (another bucket included).
+            if call != 0 && r.voice_call == call {
+                to.push(r.addr);
+                continue;
+            }
+            if r.bucket != bucket {
                 continue;
             }
             let by_channel = channels.iter().any(|&c| c != 0 && (r.voice_channel == c || r.voice_listens.contains(&c)));
@@ -847,6 +861,14 @@ impl Core {
         }
     }
 
+    /// Server scripts put a player in a phone call (0: out of it). Members of one call hear each other at any
+    /// distance and across routing buckets; everyone near still hears them as usual.
+    pub fn set_voice_call(&mut self, id: u16, call: u32) {
+        if let Some(p) = self.players.get_mut(&id) {
+            p.voice_call = call;
+        }
+    }
+
     fn join(&mut self, from: SocketAddr, name: String, key: Option<String>, now: u64) {
         if self.players.len() >= self.cfg.max {
             self.send(from, &Msg::Refuse { reason: "server full".into() });
@@ -889,6 +911,7 @@ impl Core {
                 voice_window: (0, 0),
                 music_window: (0, 0),
                 voice_muted: false,
+                voice_call: 0,
             voice_ack_at: 0,
                 license: key.map(|k| ident::license(&k)),
                 combat: false,

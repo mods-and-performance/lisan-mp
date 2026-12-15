@@ -244,6 +244,7 @@ fn handle_out(rt: &mut Runtime, core: &mut Core) {
             Out::Convar { name, value } => core.send_blob(-1, blob::KIND_CONVAR, &blob::convar(&name, &value)),
             Out::Drop { id, reason } => core.drop_player(id, &format!("dropped: {reason}")),
             Out::VoiceMuted { id, muted } => core.set_voice_muted(id, muted),
+            Out::VoiceCall { id, call } => core.set_voice_call(id, call),
             Out::Outfit(id, bytes) => core.set_player_outfit(id, bytes),
             Out::Revive(id) => { core.revive(id); }
             Out::DownConfig(name, value) => core.down_config(&name, &value),

@@ -36,6 +36,8 @@ pub enum Out {
     Drop { id: u16, reason: String },
     /// MumbleSetPlayerMuted: the player's voice reaches no one (or does again).
     VoiceMuted { id: u16, muted: bool },
+    /// SetPlayerVoiceCall: the player is in this phone call (0: none); its members hear each other anywhere.
+    VoiceCall { id: u16, call: u32 },
     /// Routing buckets: SetPlayerRoutingBucket and the rest (`Core::routing`).
     Routing(Routing),
     /// Resend KIND_PROMPT sync (`Core::prompt_sync_to`).
@@ -484,6 +486,14 @@ impl Runtime {
             "voice_mute",
             lua.create_function(move |_, (id, muted): (u16, bool)| {
                 h.lock().unwrap().out.push(Out::VoiceMuted { id, muted });
+                Ok(())
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
+            "voice_call",
+            lua.create_function(move |_, (id, call): (u16, u32)| {
+                h.lock().unwrap().out.push(Out::VoiceCall { id, call });
                 Ok(())
             })?,
         )?;

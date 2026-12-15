@@ -71,5 +71,6 @@ if host.give_car then
         SpawnVehicle = spawn,
         StoreVehicle = function(p,id) return host.move_car(p,id,'store') end,
         ReleaseVehicle = function(p,id) return host.move_car(p,id,'release') end,
+        TransferVehicle = function(p,id,to) return host.transfer_car(p,id,to) end,
     }
 end
