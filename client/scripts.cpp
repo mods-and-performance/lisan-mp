@@ -739,6 +739,11 @@ int pushResult(lua_State* L, char ret, const uint64_t* r) {
 // Calls native `d` with Lua arguments from `first` on.
 int callTyped(lua_State* L, const NativeDef* d, int first) {
     nativeInit(d->id);
+    if (d->id == 0xB8555AB50D3C3625ull) {  // REMOVE_BLIP takes a pointer to the handle.
+        int blip = static_cast<int>(argInt(L, first));
+        nativePush64(reinterpret_cast<uint64_t>(&blip));
+        return pushResult(L, d->ret, guardedNativeCall());
+    }
     int i = first;
     for (const char* a = d->args; *a; ++a) {
         switch (*a) {

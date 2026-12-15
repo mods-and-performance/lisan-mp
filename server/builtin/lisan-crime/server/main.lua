@@ -244,7 +244,7 @@ local function loadData()
                     name = tostring(z.name or id),
                     area = tostring(z.area or ''),
                     shape = tostring(z.shape or 'circle'),
-                    center = parsePoint(z.center) or { x = 0.0, y = 0.0, z = 0.0, h = 0.0 },
+                    center = parsePoint(z.center),
                     radius = tonumber(z.radius) or 75.0,
                     points = pts,
                     cutBp = math.max(0, math.min(5000, math.floor(tonumber(z.cutBp) or 1500))),
@@ -702,7 +702,7 @@ local function inTurfZone(def, x, y)
     if def.shape == 'polygon' and #def.points >= 3 then
         return pointInPolygon(x, y, def.points)
     end
-    return pointInCircle(x, y, def.center.x, def.center.y, def.radius)
+    return def.center and pointInCircle(x, y, def.center.x, def.center.y, def.radius)
 end
 
 function GetTurfAt(x, y)
@@ -729,6 +729,7 @@ function GetTurf(zoneId)
         area = def.area,
         shape = def.shape,
         center = def.center,
+        coordsTodo = def.coordsTodo,
         radius = def.radius,
         points = def.points,
         cutBp = def.cutBp,
@@ -762,7 +763,7 @@ local function refreshTurfPrompt(zoneId)
     end
     local def = TurfDefs[zoneId]
     local st = TurfState[zoneId]
-    if not def or not def.center then return end
+    if not def or not def.center or def.coordsTodo then return end
     local ownerLabel = (st and st.ownerCrewName and st.ownerCrewName ~= '') and st.ownerCrewName or 'Unclaimed'
     local pid = addPromptFor(-1, {
         coords = { def.center.x, def.center.y, def.center.z },

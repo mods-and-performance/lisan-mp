@@ -728,7 +728,8 @@ local function doEnter(player, id, how)
     local previous = Inside[player]
     local prev = previous and previous.prev or GetPlayerRoutingBucket(player)
     if previous then
-        -- Direct transfers still need garage cleanup, without teleporting to the old door.
+        -- Clear the streamed interior before switching buckets, even if the next home has no spawn.
+        if previous.usedPlace then exports.places:Exit(player, previous.placeId) end
         Inside[player] = nil
         TriggerEvent('propertyExited', player, previous.id)
     end
