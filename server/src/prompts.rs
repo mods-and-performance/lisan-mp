@@ -72,16 +72,32 @@ impl Prompts {
         if let Some(p) = self.for_player.get(&player) {
             set.extend(p);
         }
-        set.into_iter().collect()
+        let mut ids: Vec<_> = set.into_iter().collect();
+        ids.sort_unstable();
+        ids
     }
 
     pub fn sync_body(&self, player: u16, player_bucket: u32) -> Vec<u8> {
+        self.encode_scope(player, player_bucket, |_| true)
+    }
+
+    pub(crate) fn scoped_body(&self, player: u16, player_bucket: u32, here: Option<[f32; 3]>) -> Vec<u8> {
+        // Keep world-map blips before the first pose and beyond marker range.
+        self.encode_scope(player, player_bucket, |d| {
+            d.blip || here.is_some_and(|pos| {
+                let dist2 = d.pos.iter().zip(pos).map(|(x, y)| (x - y).powi(2)).sum::<f32>();
+                dist2 <= (d.radius.max(60.) + 60.).powi(2)
+            })
+        })
+    }
+
+    fn encode_scope(&self, player: u16, player_bucket: u32, include: impl Fn(&Def) -> bool) -> Vec<u8> {
         let rows: Vec<PromptRecord> = self
             .ids_for(player)
             .into_iter()
             .filter_map(|id| {
                 let d = self.defs.get(&id)?;
-                if d.bucket != player_bucket {
+                if d.bucket != player_bucket || !include(d) {
                     return None;
                 }
                 let mut flags = PROMPT_FLAG_SERVER;

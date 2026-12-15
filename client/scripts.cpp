@@ -14,6 +14,7 @@
 #include "nui.h"
 #include "prompts_bridge.h"
 #include "scripts.h"
+#include "resmon.h"
 #include "voice.h"
 
 #include <algorithm>
@@ -60,6 +61,7 @@ const NativeDef kNatives[] = {
 constexpr size_t kNativeCount = sizeof kNatives / sizeof kNatives[0];
 
 struct Vm {
+    resmon::Stats timing;
     std::string name;
     lua_State* L = nullptr;
     std::map<std::string, std::string> kvp;
@@ -861,6 +863,7 @@ void reportError(const std::string& res, const std::string& e) {
 // Calls global `fn` of `vm` with the arguments `push` puts on the stack; errors are reported.
 template <typename F>
 bool callIn(Vm* vm, const char* fn, F push, int nres = 0) {
+    resmon::Scope scope(vm->timing);
     lua_State* L = vm->L;
     lua_getglobal(L, fn);
     if (!lua_isfunction(L, -1)) {
@@ -1112,7 +1115,12 @@ int callOther(lua_State* L, const char* fn, const std::string& target, const std
     lua_pushlstring(O, a.data(), a.size());
     lua_pushlstring(O, payload.data(), payload.size());
     lua_pushlstring(O, c.data(), c.size());
-    if (lua_pcall(O, 3, 1, 0) != LUA_OK) {
+    int status;
+    {
+        resmon::Scope scope(other->timing);
+        status = lua_pcall(O, 3, 1, 0);
+    }
+    if (status != LUA_OK) {
         std::string e = lua_tostring(O, -1) ? lua_tostring(O, -1) : "?";
         lua_pop(O, 1);
         return luaL_error(L, "%s", e.c_str());
@@ -1722,6 +1730,28 @@ static void nuiCallbacks() {
     }
 }
 
+std::vector<std::string> resourceTimes(bool reset) {
+    std::vector<Vm*> ranked;
+    for (auto& vm : g_vms) ranked.push_back(vm.get());
+    auto end = ranked.begin() + std::min<size_t>(5, ranked.size());
+    std::partial_sort(ranked.begin(), end, ranked.end(), [](Vm* a, Vm* b) {
+        return a->timing.average() > b->timing.average();
+    });
+    std::vector<std::string> rows;
+    for (auto it = ranked.begin(); it != end; ++it) {
+        auto& s = (*it)->timing;
+        char value[80];
+        snprintf(value, sizeof value, " %.3f/%.3f", s.average(), s.peak);
+        rows.push_back((*it)->name + value);
+    }
+    if (reset) for (auto& vm : g_vms) {
+        auto& s = vm->timing;
+        s.frames = 0;
+        s.total = s.peak = 0;
+    }
+    return rows;
+}
+
 void tick() {
     nui::frame();
     nuiCallbacks();
@@ -1748,6 +1778,7 @@ void tick() {
     std::vector<Vm*> vms;
     for (auto& v : g_vms) vms.push_back(v.get());
     for (Vm* vm : vms) callIn(vm, "__vimp_tick", [](lua_State*) { return 0; });
+    for (auto& vm : g_vms) vm->timing.finish();
     static uint64_t lastSave = 0;
     if (GetTickCount64() - lastSave > 5000) {
         lastSave = GetTickCount64();

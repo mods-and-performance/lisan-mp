@@ -150,6 +150,7 @@ target_compile_options(nui_test PRIVATE /W4 /EHsc /utf-8)
 
 # scripts_test: the client scripts (scripts.cpp) against a real vimp-server, natives stubbed, no game.
 # scripts_test --math: the targeting maths (target.h) alone, no server.
+add_executable(resmon_test resmon_test.cpp)
 add_executable(scripts_test scripts_test.cpp scripts.cpp scripts_target.cpp prompts_bridge.cpp nui.cpp voice.cpp)
 target_compile_definitions(scripts_test PRIVATE VICEHOOK_BUILDING)
 target_include_directories(scripts_test PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")

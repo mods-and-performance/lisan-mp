@@ -8,6 +8,28 @@
   const host = location.hostname;
   if (!host.startsWith('nui.')) return;  // a page from elsewhere in a frame: no bridge
   const RES = host.slice(4);
+  // Observe actual UI roots, including focusless notices that disappear on a timer.
+  // requestAnimationFrame may be suspended while the host window is hidden.
+  let lastVisible;
+  function reportVisibility() {
+    if (!document.body) return;
+    const visible = Array.from(document.body.children).some(el => {
+      if (el.matches('script,style,link,template')) return false;
+      const css = getComputedStyle(el);
+      return css.display !== 'none' && css.visibility === 'visible' && css.opacity !== '0';
+    });
+    if (visible === lastVisible) return;
+    lastVisible = visible;
+    parent.postMessage({ __vimpVisible: visible }, '*');
+  }
+  document.addEventListener('DOMContentLoaded', () => {
+    new MutationObserver(reportVisibility).observe(document.body, {
+      subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'class', 'style']
+    });
+    reportVisibility();
+  });
+  window.addEventListener('load', reportVisibility);
+  document.addEventListener('transitionend', reportVisibility);
   window.GetParentResourceName = () => RES;
 
   // FiveM's own addresses for a resource's files, made ours.

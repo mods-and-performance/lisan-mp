@@ -9,6 +9,8 @@
 #[cfg(test)]
 mod all_resources_tests;
 #[cfg(test)]
+mod perf_tests;
+#[cfg(test)]
 mod phone_e2e_tests;
 
 pub mod ace;
@@ -298,6 +300,8 @@ pub struct Core {
     /// Combat counters (hits delivered, dropped, capped).
     pub combat: combat::CombatStats,
     pub prompts: prompts::Shared,
+    prompt_scope: HashMap<u16, (Option<[f32; 3]>, u32, Vec<u8>)>,
+    next_prompt_scope: u64,
     pub places: places::Shared,
     pub place_dev: bool,
     pub survey_root: std::path::PathBuf,
@@ -345,6 +349,8 @@ impl Core {
             poses_sent: 0,
             poses_held: 0,
             hit_hook: false,
+            prompt_scope: HashMap::new(),
+            next_prompt_scope: 0,
             prompts: Arc::new(std::sync::Mutex::new(prompts_inner)),
             places: Arc::new(std::sync::Mutex::new(places_inner)),
             place_dev: false,
@@ -407,13 +413,32 @@ impl Core {
     }
 
     pub fn prompt_sync_to(&mut self, id: u16) {
+        self.refresh_prompt_scope(id, true);
+    }
+
+    fn refresh_prompt_scope(&mut self, id: u16, force: bool) {
         let Some(p) = self.players.get(&id) else { return };
         if !p.scripts {
             return;
         }
         let bucket = p.bucket;
-        let body = self.prompts.lock().unwrap().sync_body(id, bucket);
-        self.blob_to(id, blob::KIND_PROMPT, &body);
+        let here = self.player_pos(id);
+        if !force {
+            if let Some((old, previous_bucket, _)) = self.prompt_scope.get(&id) {
+                let moved = match (*old, here) {
+                    (Some(a), Some(b)) => a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f32>() >= 400.,
+                    _ => *old != here,
+                };
+                if !moved && bucket == *previous_bucket {
+                    return;
+                }
+            }
+        }
+        let body = self.prompts.lock().unwrap().scoped_body(id, bucket, here);
+        if force || self.prompt_scope.get(&id).is_none_or(|(_, _, old)| *old != body) {
+            self.blob_to(id, blob::KIND_PROMPT, &body);
+        }
+        self.prompt_scope.insert(id, (here, bucket, body));
     }
 
     pub(crate) fn prompt_message(&mut self, id: u16, data: &[u8]) {
@@ -1739,6 +1764,7 @@ impl Core {
         self.down_leave(id);
         self.carry_leave(id);
         self.crew_leave(id);
+        self.prompt_scope.remove(&id);
         let Some(p) = self.players.remove(&id) else { return };
         self.pvp.leave(&key, self.now);
         self.by_addr.remove(&p.addr);
@@ -1757,6 +1783,12 @@ impl Core {
         self.now = now;
         self.garage_step();
         self.object_step();
+        if now >= self.next_prompt_scope {
+            self.next_prompt_scope = now + 500;
+            for id in self.prompt_scope.keys().copied().collect::<Vec<_>>() {
+                self.refresh_prompt_scope(id, false);
+            }
+        }
         self.down_step();
         self.carry_step();
         self.tick = self.tick.wrapping_add(1);

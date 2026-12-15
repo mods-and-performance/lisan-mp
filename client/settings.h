@@ -185,6 +185,10 @@ std::vector<Opt>& opts() {
             [] { return std::string(g_onlineAsk == 1 ? "Joining server" : g_onlineAsk == 0 ? "Leaving server" : "Press again to leave"); }, true);
         o.push_back(j);
     }
+    if (g_cfg.dev) o.push_back(actionBtn(
+        "resmon", "HUD", "Resource monitor", "Toggle",
+        "Show the five busiest Lua resources and their average and peak frame times (/resmon).",
+        [] { menuChatCmd("/resmon"); }, [] { return std::string("Resource monitor toggled"); }));
     o.push_back(toggle("autojoin", "Session", "Auto-join on startup",
                        "When Off, the game opens in single player until you press Join Server here.", &g_autojoin));
     o.push_back(actionBtn(

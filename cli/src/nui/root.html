@@ -39,11 +39,16 @@
   const send = s => window.ipc.postMessage(s);
   const post = (f, data) => { try { f.el.contentWindow.postMessage(data, '*'); } catch (e) {} };
 
+  function visibility() {
+    send([...frames.values()].some(f => f.visible) ? 'visible' : 'idle');
+  }
+
   function drop(res) {
     const f = frames.get(res);
     if (!f) return;
     f.el.remove();
     frames.delete(res);
+    visibility();
     applyFocus();
   }
 
@@ -101,7 +106,16 @@
   // A page's fetch('https://<res>/<name>') (the frames' shim posts it here).
   window.addEventListener('message', e => {
     const d = e.data;
-    if (!d || typeof d !== 'object' || typeof d.__vimpNuiCall !== 'number') return;
+    if (!d || typeof d !== 'object') return;
+    if (typeof d.__vimpVisible === 'boolean') {
+      for (const f of frames.values()) if (f.el.contentWindow === e.source) {
+        f.visible = d.__vimpVisible;
+        visibility();
+        return;
+      }
+      return;
+    }
+    if (typeof d.__vimpNuiCall !== 'number') return;
     let from = null;
     for (const [res, f] of frames) if (f.el.contentWindow === e.source) from = res;
     if (from === null) return;  // not one of our frames' own windows

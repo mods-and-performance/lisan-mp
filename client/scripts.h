@@ -61,6 +61,7 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body);
 bool command(const std::string& line);
 // Every frame: threads due, key mappings.
 void tick();
+std::vector<std::string> resourceTimes(bool reset);
 /// Local script event from native code (payload: one msgpack value, usually an integer id).
 void dispatchLocal(const std::string& name, uint32_t arg);
 // The server dropped us or we joined again: stop every resource (the server sends them again).

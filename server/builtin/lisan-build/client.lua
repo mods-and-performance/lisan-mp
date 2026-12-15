@@ -146,6 +146,6 @@ CreateThread(function()
                 nextDraw = GetGameTimer()+80
             end
         end
-        Wait(token and ready and 0 or 150)
+        Wait(token and ready and 0 or 500)
     end
 end)

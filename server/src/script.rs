@@ -133,6 +133,8 @@ pub struct Runtime {
     vms: Arc<Mutex<Vec<Vm>>>,
     ox: Arc<Mutex<crate::oxmysql::Service>>,
     start: Instant,
+    tick_cost: HashMap<String, (u64, f64, f64)>,
+    report_at: Instant,
 }
 
 fn lerr(e: impl std::fmt::Display) -> mlua::Error {
@@ -174,6 +176,8 @@ impl Runtime {
             vms: Arc::new(Mutex::new(Vec::new())),
             ox: Arc::new(Mutex::new(crate::oxmysql::Service::default())),
             start: Instant::now(),
+            tick_cost: HashMap::new(),
+            report_at: Instant::now(),
         }
     }
 
@@ -1017,7 +1021,29 @@ impl Runtime {
 
     /// Wakes the threads that are due, in every resource.
     pub fn tick(&mut self) {
-        Self::broadcast(&self.host, &self.vms, "__vimp_tick", |_| Ok(MultiValue::new()));
+        for (name, lua) in Self::all_luas(&self.vms) {
+            let start = Instant::now();
+            let result = lua.globals().get::<Function>("__vimp_tick").and_then(|f| f.call::<()>(()));
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            if let Err(e) = result {
+                self.host.lock().unwrap().out.push(Out::Print(format!("[{name}] error: {e}")));
+            }
+            let (ticks, total, peak) = self.tick_cost.entry(name).or_default();
+            *ticks += 1;
+            *total += ms;
+            *peak = peak.max(ms);
+        }
+        if self.report_at.elapsed().as_secs() >= 10 {
+            self.report_at = Instant::now();
+            for (name, (ticks, total, peak)) in self.tick_cost.drain() {
+                let avg = total / ticks as f64;
+                if avg > 0.5 || peak > 5.0 {
+                    self.host.lock().unwrap().out.push(Out::Print(format!(
+                        "resmon: {name} over budget, avg/max {avg:.3}/{peak:.3} ms per tick ({ticks} ticks)"
+                    )));
+                }
+            }
+        }
     }
 
     pub(crate) fn inventory(&self) -> crate::inventory::Queue { self.host.lock().unwrap().inventory.clone() }
