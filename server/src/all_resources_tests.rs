@@ -303,6 +303,11 @@ fn builtin_pages() {
             bundled.is_file().then(|| bundled.into_os_string())
         })
         .unwrap_or_else(|| "node".into());
+    let methods = Command::new(&node)
+        .arg(Path::new(ROOT).join("tests/phone_methods.cjs"))
+        .output()
+        .expect("run offline phone method check");
+    assert!(methods.status.success(), "{}", String::from_utf8_lossy(&methods.stderr));
     let output = Command::new(node)
         .args(["-e", parse])
         .args(scripts)

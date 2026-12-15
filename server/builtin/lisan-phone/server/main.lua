@@ -8,7 +8,14 @@ local function playerAccount(id)
     return 'name:' .. GetPlayerName(id)
 end
 
+local bots = GetConvar('phone_demo', '0') == '1' and {
+    ['demo:rosa'] = { name = 'Rosa', text = 'Welcome! Check Events for the meetup.' },
+    ['demo:leo'] = { name = 'Leo', text = 'Open Camera to attach a map photo to your next message.' },
+} or {}
+local removedBots = {}
+
 local function accountName(key)
+    if bots[key] then return bots[key].name end
     if key:sub(1, 5) == 'name:' then return key:sub(6) end
     for _, sid in ipairs(GetPlayers()) do
         local id = tonumber(sid)
@@ -97,7 +104,7 @@ end
 exports('ValidatePhoneTransfer', ValidatePhoneTransfer)
 
 local function reply(id, payload)
-    TriggerClientEvent('lisan-phone:rpc:reply', source, id, payload)
+    TriggerClientEvent('lisan-phone:rpc:reply', id.player, id.token, payload)
 end
 
 local function ok(id, data)
@@ -139,20 +146,14 @@ local function bankKey(account)
     return 'bank:' .. account
 end
 
-local function fetchBalances(src, id, cb)
-    local pending = 3
-    local wallets = { cash = nil, bank = nil, dirty = nil }
-    local err
-  local function step()
-      pending = pending - 1
-      if pending > 0 then return end
-      if err then return cb(nil, err) end
-      cb(wallets)
-  end
-    for wallet in pairs(wallets) do
+local function fetchBalances(src, cb)
+    local names = { 'cash', 'bank', 'dirty' }
+    local pending, wallets, err = #names, {}
+    for _, wallet in ipairs(names) do
         GetMoney(src, wallet, function(balance, e)
             if e then err = e else wallets[wallet] = balance end
-            step()
+            pending = pending - 1
+            if pending == 0 then cb(wallets, err) end
         end)
     end
 end
@@ -205,8 +206,8 @@ local function resolveMessageTarget(src, args)
     local peer = tostring(args.peer or '')
     local targetId = resolveOnlineId(args.to)
     if peer == '' and targetId then peer = playerAccount(targetId) or '' end
-    if peer ~= '' and not targetId then targetId = findOnlineByPeer(peer) end
-    if peer == '' or not targetId then return nil, nil, 'recipient not online' end
+    if peer ~= '' then targetId = findOnlineByPeer(peer) end
+    if peer == '' or (not targetId and not bots[peer]) then return nil, nil, 'recipient not online' end
     if peer == account then return nil, nil, 'cannot message yourself' end
     local body = tostring(args.body or ''):gsub('^%s+', ''):gsub('%s+$', '')
     if body == '' then return nil, nil, 'empty message' end
@@ -227,6 +228,13 @@ local function deliverMessage(src, args, onDone)
             if insErr then
                 if onDone then onDone(false, insErr) end
                 return
+            end
+            local bot = bots[target.peer]
+            if bot then
+                return MySQL.insert('INSERT INTO phone_messages (sender, recipient, body) VALUES (?, ?, ?)',
+                    { target.peer, account, bot.text }, function()
+                        if onDone then onDone(true, nil, rowId) end
+                    end)
             end
             local fromName = GetPlayerName(src)
             TriggerClientEvent('lisan-phone:notify', target.targetId, {
@@ -330,6 +338,11 @@ local function listContacts(src, id)
                 local r = rows[i]
                 out[i] = { peer = r.peer, label = r.label, name = accountName(r.peer) }
             end
+            for peer, bot in pairs(bots) do
+                if not (removedBots[account] or {})[peer] then
+                    out[#out+1] = { peer = peer, label = bot.name, name = 'Demo guide' }
+                end
+            end
             ok(id, { contacts = out })
         end
     )
@@ -365,6 +378,11 @@ local function removeContact(src, args, id)
     if not account then return fail(id, 'unknown player') end
     local peer = tostring(args.peer or '')
     if peer == '' then return fail(id, 'missing peer') end
+    if bots[peer] then
+        removedBots[account] = removedBots[account] or {}
+        removedBots[account][peer] = true
+        return ok(id, { removed = peer })
+    end
     MySQL.update('DELETE FROM phone_contacts WHERE owner = ? AND peer = ?', { account, peer }, function(_, err)
         if err then return fail(id, err) end
         ok(id, { removed = peer })
@@ -377,35 +395,37 @@ RegisterNetEvent('lisan-phone:rpc', function(reqId, method, args)
     method = tostring(method or '')
     args = type(args) == 'table' and args or {}
 
+    -- Async callbacks run after the event's global source has been restored.
+    local request = { player = src, token = reqId }
     if method == 'bank.balances' then
-        fetchBalances(src, reqId, function(wallets, err)
-            if err then fail(reqId, err) else ok(reqId, { wallets = wallets }) end
+        fetchBalances(src, function(wallets, err)
+            if err then fail(request, err) else ok(request, { wallets = wallets }) end
         end)
     elseif method == 'bank.transfer' then
-        transferBank(src, args.to, args.amount, reqId)
+        transferBank(src, args.to, args.amount, request)
     elseif method == 'bank.history' then
-        bankHistory(src, reqId)
+        bankHistory(src, request)
     elseif method == 'messages.threads' then
-        listThreads(src, reqId)
+        listThreads(src, request)
     elseif method == 'messages.thread' then
-        loadThread(src, args, reqId)
+        loadThread(src, args, request)
     elseif method == 'messages.send' then
-        sendMessage(src, args, reqId)
+        sendMessage(src, args, request)
     elseif method == 'contacts.list' then
-        listContacts(src, reqId)
+        listContacts(src, request)
     elseif method == 'contacts.add' then
-        addContact(src, args, reqId)
+        addContact(src, args, request)
     elseif method == 'contacts.remove' then
-        removeContact(src, args, reqId)
+        removeContact(src, args, request)
     elseif method == 'players.online' then
-        listOnlinePlayers(src, reqId)
+        listOnlinePlayers(src, request)
     elseif method == 'services' then
         if GetResourceState('lisan-workjobs') ~= 'started' then
-            return fail(reqId, 'Dispatch unavailable')
+            return fail(request, 'Dispatch unavailable')
         end
-        ok(reqId, exports['lisan-workjobs']:Services(src, args.action, args.id))
+        ok(request, exports['lisan-workjobs']:Services(src, args.action, args.id))
     elseif ({calls=true,feed=true,gallery=true,market=true,events=true,races=true})[method:match('^(%w+)%.')] then
-        if GetResourceState('lisan-social') ~= 'started' then return fail(reqId, 'Social unavailable') end
+        if GetResourceState('lisan-social') ~= 'started' then return fail(request, 'Social unavailable') end
         exports['lisan-social']:PhoneCall(src, method, args, function(data, err)
             TriggerClientEvent('lisan-phone:rpc:reply', src, reqId, err and {ok=false,error=err} or {ok=true,data=data or {}})
         end)
@@ -440,6 +460,6 @@ RegisterNetEvent('lisan-phone:rpc', function(reqId, method, args)
             TriggerClientEvent('lisan-phone:rpc:reply', src, reqId, payload)
         end)
     else
-        fail(reqId, 'unknown method')
+        fail(request, 'unknown method')
     end
 end)

@@ -994,6 +994,10 @@ function PhoneCall(src, method, args, cb)
     local function result(ok, err) if ok then cb({ ok = true }) else cb(nil, err) end end
     if method == 'business.list' then
         cb({ businesses = ListBusinesses(src), day = daySeconds(), now = now() })
+    elseif method == 'business.info' then
+        if not Defs[id] then return cb(nil, 'unknown business') end
+        reconcile(id)
+        cb({ business = packBusiness(id, account) })
     elseif method == 'business.mine' then
         local out = {}
         for _, bid in ipairs(Order) do

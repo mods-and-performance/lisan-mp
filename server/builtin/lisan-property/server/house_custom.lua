@@ -226,7 +226,7 @@ function HouseCustom.onRelease(propertyId)
 end
 
 local function furnitureRows(propertyId)
-    if GetResourceState('objects') ~= 'started' then return {} end
+    -- objects is a runtime export, not a separately started resource.
     local owner = 'property:' .. propertyId
     local bucket = Ctx.Buckets[propertyId]
     local out = {}
@@ -363,7 +363,7 @@ local function cataloguePrice(furnitureId)
     return ok and price or 0
 end
 
-function HouseCustom.saveTemplate(player, propertyId, templateName)
+function HouseCustom.saveTemplate(player, propertyId, templateName, saved)
     local ok, err = ownerOnly(player, propertyId)
     if not ok then return false, err end
     if Ctx.GetInside(player) ~= propertyId then return false, 'go inside first' end
@@ -377,8 +377,12 @@ function HouseCustom.saveTemplate(player, propertyId, templateName)
     MySQL.insert('INSERT INTO property_layout_templates (owner, name, interior, layout_json, created_at) VALUES (?, ?, ?, ?, ?)',
         { account, templateName, interior, layoutJson, Ctx.now() },
         function(id, e)
-            if e or not id then return end
+            if e or not id then
+                if saved then saved(nil, e or 'Could not save template') end
+                return
+            end
             Templates[id] = { owner = account, name = templateName, interior = interior, layoutJson = layoutJson, createdAt = Ctx.now() }
+            if saved then saved({ ok = true, info = { id = id, pieceCount = #layout } }) end
         end)
     return true, nil, { pieceCount = #layout }
 end
@@ -405,7 +409,6 @@ function HouseCustom.loadTemplate(player, targetPropertyId, templateId, cb)
     local newCost = layoutCost(layout)
     local delta = newCost - curCost
     local function applyLayout()
-        if GetResourceState('objects') ~= 'started' then return false, 'objects unavailable' end
         local owner = 'property:' .. targetPropertyId
         local bucket = Ctx.Buckets[targetPropertyId]
         for _, p in ipairs(exports.objects:GetByOwner(owner)) do
@@ -553,8 +556,8 @@ function HouseCustom.phone(src, method, args, cb)
     elseif method == 'homes.custom.party' then
         result(HouseCustom.setPartyMode(src, id, args.on, args.channel))
     elseif method == 'homes.custom.template.save' then
-        local ok, err, info = HouseCustom.saveTemplate(src, id, args.name)
-        if ok then cb({ ok = true, info = info }) else cb(nil, err) end
+        local ok, err = HouseCustom.saveTemplate(src, id, args.name, cb)
+        if not ok then cb(nil, err) end
     elseif method == 'homes.custom.template.load' then
         HouseCustom.loadTemplate(src, id, args.templateId, function(ok, err) result(ok, err) end)
     elseif method == 'homes.custom.template.import' then

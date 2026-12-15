@@ -1785,6 +1785,10 @@ function PhoneCall(src, method, args, cb)
             impound = Data.impound.name, deliveryFee = deliveryFee() })
     elseif method == 'garage.deliver' then
         Deliver(src, args.id, args.garage, done)
+    elseif method == 'garage.store' then
+        local vehicle = vimp:GetPlayerVehicle(src)
+        if not vehicle or vehicle.id ~= tonumber(args.id) then return cb(nil, 'Drive this car to your garage first') end
+        StoreInGarage(src, args.garage, done)
     elseif method == 'garage.retrieve' then
         RetrieveVehicle(src, args.id, args.garage, done)
     elseif method == 'garage.insure' then

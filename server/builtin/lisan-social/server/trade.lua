@@ -45,6 +45,16 @@ end)
 S.method('market.act',function(p,a,cb)
     local r,me = S.find(a.id,'listing'),S.account(p)
     if not r or busy[r.id] then return cb(nil,'Listing unavailable') end
+    if r.demo then
+        if a.op~='reserve' then return cb(nil,'Choose the free postcard') end
+        busy[r.id]=true
+        return exports.vimp:AddItem(p,r.item,1,'demo:postcard:'..me,function(ok,err)
+            busy[r.id]=nil
+            if not ok then return cb(nil,err or 'Inventory full') end
+            r.deleted=true
+            cb({})
+        end)
+    end
     if a.op=='reserve' and not r.buyer and me~=r.owner then
         busy[r.id]=true
         local name=S.name(p)

@@ -28,6 +28,11 @@ RegisterNUICallback('rpc', function(data, cb)
         return
     end
     pending[id] = cb
+    SetTimeout(15000, function()
+        if pending[id] ~= cb then return end
+        pending[id] = nil
+        cb({ ok = false, error = 'Request timed out. Refresh before retrying.' })
+    end)
     if data.method == 'gallery.snap' then
         data.args = data.args or {}
         data.args.heading = math.deg(Citizen.InvokeNative(0x91D0AAF83DCF226A, PlayerPedId(), Citizen.ResultAsFloat())) -- gallery stores degrees

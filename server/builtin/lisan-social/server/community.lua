@@ -13,6 +13,7 @@ function S.save(row)
         row.id = last
         index(row)
     end
+    if row.demo then return row end
     S.exec('INSERT OR REPLACE INTO social_records VALUES (?,?)',{row.id,json.encode(row)})
     return row
 end
@@ -36,6 +37,19 @@ S.loaders[#S.loaders+1] = function(done)
         for _,r in ipairs(rows) do
             index(json.decode(r.body))
             last = math.max(last,r.id)
+        end
+        -- Session-only records never overwrite persistent IDs or survive disabling demo mode.
+        if GetConvar('phone_demo','0') == '1' then
+            index({id=-1,demo=true,kind='post',owner='demo:rosa',name='Rosa',at=S.now(),
+                body='Welcome to Bayline! Introduce yourself or share a map photo.',likes={},reports={}})
+            index({id=-2,demo=true,kind='event',title='Welcome meetup at the pier',at=S.now()+3600,guests={}})
+            exports.vimp:RegisterItem('postcard','Welcome postcard',1,true,function(ok)
+                if ok then
+                    index({id=-3,demo=true,kind='listing',item='postcard',owner='demo:leo',name='Leo',price=0,fee=0})
+                end
+                done()
+            end)
+            return
         end
         done()
     end)
@@ -82,7 +96,7 @@ S.method('feed.post',function(p,a,cb)
     local parent = S.find(a.parent,'post')
     if a.parent and (not parent or parent.parent) then return cb(nil,'Post unavailable') end
     local r = S.save({kind='post',owner=S.account(p),name=S.name(p),body=body,at=S.now(),
-        parent=parent and parent.id,photo=image and image.id,likes={},reports={}})
+        demo=parent and parent.demo,parent=parent and parent.id,photo=image and image.id,likes={},reports={}})
     cb({id=r.id})
 end)
 for _,op in ipairs({'like','report','delete'}) do

@@ -62,6 +62,36 @@ hire someone from the online list at the default wage, and per employee raise or
 Money moves ask "Press again". Arrows, Enter and Esc as in Homes. `business.*` calls go to
 `exports['lisan-business']:PhoneCall` ([BUSINESS.md](BUSINESS.md)).
 
+## Offline checks and demo data
+
+Run `cargo test --workspace --offline`. The phase-test configuration sets `phone_demo 1`. Leave it unset for normal play. Rosa and Leo answer texts with tips. The welcome post, meetup, and free postcard listing use session-only IDs. The first player to claim the postcard gets an inventory item. Messages and claimed items use normal persistence.
+
+The phone tour starts the phase resources on an empty in-memory database. It checks solo screens before joining the second player, then supplies test money, roles, positions and a vehicle. It dispatches the real network event and verifies the reply recipient, request ID, result and state changes. The NUI check scans methods, callbacks and DOM IDs. Live controller input, map heading, voice and rendering still need in-game testing.
+
+## Phone action inventory
+
+The HTML page posts `close` to release focus or `rpc` with a request ID, method and arguments. The client adds heading for a snapshot and forwards RPCs as `lisan-phone:rpc`. The matching reply contains `ok` and either `data` or `error`. A missing response expires after 15 seconds. Check the resulting state before repeating a purchase or transfer.
+
+The table groups methods by prefix. For example, the Bank row covers `bank.balances`, `bank.history` and `bank.transfer`.
+
+| Screen and prefix | Methods | Server handler and reply use |
+|---|---|---|
+| Online pickers, `players` | online | Phone returns other players with stable peers and server IDs for messages, contacts, payments, keys and hiring. |
+| Messages, `messages` | threads, thread, send | Phone returns peers or ordered messages, marks reads and returns the inserted ID. The page reloads the conversation and resolves photo references. |
+| Contacts, `contacts` | list, add, remove | Phone returns saved labels and peers. Changes reload the list. Selecting a contact opens Messages. |
+| Bank, `bank` | balances, history, transfer | Phone reads wallets and ledger entries. A transfer returns the new balance and refreshes both views. |
+| Calls, `calls` | history, dial, answer, decline, hangup | Social calls returns current state and history. Notifications refresh the answer, decline and hang-up controls. |
+| Bayline, `feed` | list, profile, post, like, report, delete | Social community returns posts, photos and counts, optionally filtered by author. Replies use post with a parent ID. Writes refresh the feed. |
+| Camera, `gallery` | list, snap, get | Social community returns map coordinates, heading and time. Selecting a photo attaches its ID to the next post or message. |
+| Events, `events` | list, create, party, rsvp | Social community returns events and attendance. Schedule, host and RSVP refresh the list. |
+| Market, `market` | list, create, act | Social trade handles item and vehicle listings. Reserve, confirm and cancel refresh buyer, seller and handover status. |
+| Races, `races` | list, create, act | Social races handles point, publish, join and start. The page reloads course state, entrants, pot and results. |
+| Services, `services` | list, taxi, tow, ems, police, take, cancel in the action field | Workjobs Services returns a status message and eligible callouts. Take uses the selected callout ID. |
+| Homes, `homes` | list, mine, buy, rent, mortgage, sell, endrent, lock, openhouse, crew, key.give, key.remove, ring | Property PhoneCall returns property rows or an action result. Changes refresh the selected home or return to the list after sale or move-out. |
+| Homes, `homes.custom` | name, style, lighting, party, template.save, template.load, template.share, guestbook, doorbell.letin, doorbell.ignore | Property HouseCustom updates home details and visitor access. Sharing displays the returned code. |
+| Business, `business` | list, mine, info, buy, rent, mortgage, collect, open, upgrade, launder, restock, hire, wage, fire | Business PhoneCall returns businesses or a single business. Changes refresh staff, till, stock and available actions. |
+| Garage, `garage` | list, retrieve, store, deliver, insure, claim, release, upgrade | Garages PhoneCall returns vehicles, garages and parking lots. After changes the app reloads and reselects the car or garage. |
+
 ## Security model
 
 - All money changes go through economy natives on the **server** only.

@@ -52,7 +52,10 @@ async function loadSocial(page, filter = {}) {
   }
   const refresh = () => loadSocial(page);
   row('Refresh', refresh);
-  if (!res.ok) return showToast(res.error || 'Unavailable');
+  if (!res.ok) {
+    row(res.error || 'Unavailable');
+    return bindFocusListForView('social');
+  }
   const data = res.data;
   const rows = Object.values(data.rows || {});
   const field = label => {
@@ -133,7 +136,7 @@ async function loadSocial(page, filter = {}) {
     row('Schedule', () => send('create',{text:text.value,minutes:minutes.value}));
     for (const r of rows) {
       row(r.title + (r.at ? ' \u00b7 ' + socialTime(r.at) + ' \u00b7 ' + r.guests + ' going' : ''));
-      if (r.id) row(r.going ? 'Withdraw RSVP' : 'RSVP', () => send('rsvp',{id:r.id}));
+      if (r.id && r.at * 1000 > Date.now()) row(r.going ? 'Withdraw RSVP' : 'RSVP', () => send('rsvp',{id:r.id}));
     }
   }
   if (page === 'market') {
@@ -144,9 +147,9 @@ async function loadSocial(page, filter = {}) {
     for (const r of rows) {
       row(r.item + ' \u00b7 $' + r.price + ' \u00b7 ' + r.seller + ' \u00b7 fee $' + r.fee + (r.buyer ? ' \u00b7 ' + r.buyer : ''));
       const act = op => send('act',{id:r.id,op});
-      if (r.buyer) row(r.confirmed ? 'Waiting for other party' : 'Confirm handover', () => act('confirm'));
+      if (r.buyer) row(r.confirmed ? 'Waiting for other party' : 'Confirm handover', r.confirmed ? null : () => act('confirm'));
       if (r.mine || r.buyer) row('Cancel sale', () => act('cancel'));
-      else row('Reserve for $' + r.price, () => act('reserve'));
+      else row(r.price === 0 ? 'Claim free postcard' : 'Reserve for $' + r.price, () => act('reserve'));
     }
   }
   if (page === 'races') {
@@ -166,6 +169,16 @@ async function loadSocial(page, filter = {}) {
       }
       for (const result of Object.values(r.results || {})) row(result.name + ' \u00b7 ' + result.ms / 1000 + 's');
     }
+  }
+  if (page === 'calls' ? !Object.keys(data.calls || {}).length : !rows.length) {
+    row({
+      calls: 'No recent calls. Dial an online player.',
+      feed: 'No posts yet. Write the first one.',
+      gallery: 'No photos yet. Take a map photo here.',
+      events: 'No upcoming events. Schedule one above.',
+      market: 'No listings yet. List an item or a stored car.',
+      races: 'No courses yet. Create one and add two checkpoints at least 20 m apart.'
+    }[page]);
   }
   bindFocusListForView('social');
 }

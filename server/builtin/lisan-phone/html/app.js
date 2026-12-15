@@ -14,7 +14,10 @@ const post = (name, data = {}) =>
     method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=UTF-8' },
     body: JSON.stringify(data),
-  }).then(r => r.json().catch(() => ({})));
+  }).then(r => r.json()).then(reply => {
+    if (!reply || typeof reply.ok !== 'boolean') throw new Error('Invalid reply');
+    return reply;
+  }).catch(() => ({ ok: false, error: 'Phone connection lost. Refresh to try again.' }));
 
 function showToast(text, ms = 3500) {
   toastEl.textContent = text;
@@ -25,10 +28,34 @@ function showToast(text, ms = 3500) {
 
 function rpc(method, args = {}) {
   const id = `r${++seq}-${Date.now()}`;
-  return post('rpc', { id, method, args });
+  return post('rpc', { id, method, args }).then(reply => {
+    // Empty Lua lists can arrive as JSON objects.
+    const data = reply.data;
+    if (reply.ok && (!data || typeof data !== 'object')) {
+      return { ok: false, error: 'Missing phone data. Refresh to try again.' };
+    }
+    if (reply.ok) {
+      for (const key of ['players', 'threads', 'messages', 'contacts', 'entries', 'vehicles', 'garages', 'lot', 'properties', 'businesses']) {
+        if (data[key]) data[key] = Object.values(data[key]);
+      }
+      for (const home of data.properties || []) home.keys = Object.values(home.keys || {});
+      for (const biz of [...(data.businesses || []), ...(data.business ? [data.business] : [])]) {
+        for (const key of ['staff', 'upgrades']) biz[key] = Object.values(biz[key] || {});
+      }
+    }
+    return reply;
+  });
 }
 
 function setView(name) {
+  if (name !== 'messages') {
+    currentPeer = null;
+    document.getElementById('thread-panel').classList.add('hidden');
+    document.getElementById('picker-panel').classList.add('hidden');
+    setComposeOsk(false);
+  }
+  if (name !== 'homes') document.getElementById('home-panel').classList.add('hidden');
+  if (name !== 'business') document.getElementById('biz-panel').classList.add('hidden');
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
   const el = document.getElementById(`view-${name}`);
   if (el) el.classList.add('active');
@@ -316,11 +343,12 @@ async function fetchOnlinePlayers() {
 
 function renderOnlineRow(p, idx, actions) {
   const li = document.createElement('li');
-  li.className = 'static online-row';
+  li.className = 'online-row';
   li.dataset.idx = String(idx);
-  li.innerHTML = `<div class="online-main"><strong>${p.name}</strong>
+  li.innerHTML = `<div class="online-main"><strong></strong>
     <small style="color:var(--muted)">#${p.id}</small></div>
     <div class="btn-row">${actions}</div>`;
+  li.querySelector("strong").textContent = p.name;
   return li;
 }
 
@@ -345,13 +373,15 @@ function renderBankBalances(wallets, err) {
 function renderBankLedger(entries) {
   const list = document.getElementById('ledger');
   list.innerHTML = '';
+  if (!entries.length) list.appendChild(el('li', 'static', 'No transactions yet'));
   for (const row of entries || []) {
     const li = document.createElement('li');
     li.className = 'static';
     const sign = row.amount >= 0 ? '+' : '';
     const cls = row.amount >= 0 ? 'pos' : 'neg';
     li.innerHTML = `<div><span class="ledger-amount ${cls}">${sign}${formatMoney(row.amount)}</span>
-      <small style="color:var(--muted);display:block;margin-top:4px">${row.reason || ''}</small></div>`;
+      <small style="color:var(--muted);display:block;margin-top:4px"></small></div>`;
+    li.querySelector("small").textContent = row.reason || "";
     list.appendChild(li);
   }
 }
@@ -362,6 +392,7 @@ async function loadBank() {
   const res = await rpc('bank.balances');
   renderBankBalances(res.ok ? res.data.wallets : null, res.ok ? '' : res.error || 'Could not load balances');
   const hist = await rpc('bank.history');
+  if (!hist.ok) showToast(hist.error);
   renderBankLedger(hist.ok ? hist.data.entries : []);
   renderBankMenu();
 }
@@ -427,11 +458,15 @@ function bankPickAmount(p) {
   bindFocusListForView('bank');
 }
 
+let sendingMoney = false;
 async function bankSend(amount) {
+  if (sendingMoney || !bankXferTo) return;
+  sendingMoney = true;
   const msg = document.getElementById('bank-msg');
   msg.className = 'hint';
   msg.textContent = 'Sending…';
   const res = await rpc('bank.transfer', { to: String(bankXferTo.id), amount });
+  sendingMoney = false;
   if (!res.ok) {
     msg.textContent = res.error || 'Transfer failed';
     msg.classList.add('err');
@@ -439,22 +474,27 @@ async function bankSend(amount) {
   }
   msg.textContent = `Sent $${formatMoney(amount)}. Bank balance $${formatMoney(res.data.balance)}`;
   msg.classList.add('ok');
+  showToast(msg.textContent);
   bankXferTo = null;
   loadBank();
 }
 
 async function loadThreads() {
-  const res = await rpc('messages.threads');
+  currentPeer = null;
   const ul = document.getElementById('threads');
   ul.innerHTML = '';
   document.getElementById('thread-panel').classList.add('hidden');
   document.getElementById('picker-panel').classList.add('hidden');
   bindFocusListForView('messages');
+  const res = await rpc('messages.threads');
+  if (currentPeer) return;
+  ul.replaceChildren();
   if (!res.ok) {
-    ul.innerHTML = `<li class="static">${res.error}</li>`;
+    ul.replaceChildren(el('li', 'static', res.error));
     return;
   }
   const threads = res.data.threads || [];
+  if (!threads.length) ul.appendChild(el('li', 'static', 'No messages yet. Choose New to start a conversation.'));
   threads.forEach((t, i) => {
     const li = document.createElement('li');
     li.dataset.idx = String(i);
@@ -471,7 +511,7 @@ async function openOnlinePicker() {
   ul.innerHTML = '';
   const { players, error } = await fetchOnlinePlayers();
   if (error) {
-    ul.innerHTML = `<li class="static">${error}</li>`;
+    ul.replaceChildren(el('li', 'static', error));
     bindFocusListForView('messages');
     return;
   }
@@ -501,6 +541,7 @@ async function openOnlinePicker() {
 }
 
 async function openThread(peer, name) {
+  if (currentPeer !== peer) composeInput().value = '';
   currentPeer = peer;
   document.getElementById('picker-panel').classList.add('hidden');
   threadTitleName = name || peer;
@@ -513,7 +554,9 @@ async function openThread(peer, name) {
   refreshOskFocus();
   focusCompose();
   const res = await rpc('messages.thread', { peer });
+  if (peer !== currentPeer) return;
   if (!res.ok) {
+    showToast(res.error);
     renderChatMessages([]);
     return;
   }
@@ -544,7 +587,7 @@ async function loadContacts() {
     input.placeholder = label;
     input.value = contactDraft[key] || '';
     input.setAttribute('aria-label', label);
-    input.addEventListener('input', () => { contactDraft[key] = input.value; });
+    input.addEventListener('input', () => { contactDraft[key] = input.value; if (key === 'to') contactDraft.peer = ''; });
     const li = row('', () => input.focus());
     li.append(input);
     input.addEventListener('keydown', e => {
@@ -553,8 +596,8 @@ async function loadContacts() {
         e.preventDefault();
         input.blur();
         const pos = Number(li.dataset.idx) + (e.key === 'ArrowUp' ? -1 : 1);
-        focusIndex = pos;
-        refreshListFocus();
+        const target = ul.querySelector(`li[data-idx="${pos}"]`);
+        if (target) focusListRow(target);
       }
     });
   };
@@ -594,15 +637,15 @@ async function loadContacts() {
   } else if (error) row(error, () => {});
   const res = await rpc('contacts.list');
   const list = res.ok ? res.data.contacts || [] : [];
-  if (list.length) row('— Saved —', () => {});
-  else row('No saved contacts yet', () => {});
+  ul.appendChild(el('li', 'static', !res.ok ? res.error : list.length ? 'Saved' : 'No saved contacts yet. Add someone online.'));
   for (const c of list) {
     row(`${c.label} · ${c.name || c.peer}`, () => {
       setView('messages');
       openThread(c.peer, c.label);
     });
     row(`Remove ${c.label}`, async () => {
-      await rpc('contacts.remove', { peer: c.peer });
+      const removed = await rpc('contacts.remove', { peer: c.peer });
+      if (!removed.ok) return showToast(removed.error);
       loadContacts();
     });
   }
@@ -647,7 +690,7 @@ async function loadHomes() {
     return;
   }
   const list = res.data.properties || [];
-  if (!list.length) ul.appendChild(el('li', 'static', homesTab === 'market' ? 'Nothing listed' : 'You have no homes yet'));
+  if (!list.length) ul.appendChild(el('li', 'static', homesTab === 'market' ? 'Nothing listed' : 'No homes yet. Browse Market to buy or rent.'));
   list.forEach((p, i) => {
     const li = el('li');
     li.dataset.idx = String(i);
@@ -765,7 +808,7 @@ async function pickKeyHolder(p) {
     li.addEventListener('click', async () => {
       const res = await rpc('homes.key.give', { id: p.id, to: pl.id });
       homesMsg(res.ok ? `Key given to ${pl.name}` : res.error, res.ok ? 'ok' : 'err');
-      refreshHome(p.id);
+      if (res.ok) refreshHome(p.id);
     });
     ul.appendChild(li);
   });
@@ -774,7 +817,9 @@ async function pickKeyHolder(p) {
 
 async function refreshHome(id) {
   const res = await rpc(homesTab === 'market' ? 'homes.list' : 'homes.mine');
-  const p = res.ok && (res.data.properties || []).find(x => x.id === id);
+  if (!res.ok) return homesMsg(res.error, 'err');
+  const p = (res.data.properties || []).find(x => x.id === id);
+  if (!document.getElementById('view-homes').classList.contains('active')) return;
   if (p) openHome(p);
   else {
     homesTab = 'mine';
@@ -801,6 +846,7 @@ async function runHomeAction(p, acts, i) {
     return;
   }
   const d = res.data || {};
+  if (d.code) showToast('Share code: ' + d.code, 10000);
   homesMsg(d.payout !== undefined ? `Sold: $${formatMoney(d.payout)} to your bank` : 'Done', 'ok');
   if (a.method === 'homes.buy' || a.method === 'homes.rent' || a.method === 'homes.mortgage') homesTab = 'mine';
   if (a.method === 'homes.sell' || a.method === 'homes.endrent') {
@@ -814,7 +860,7 @@ function closeHomePanel() {
   document.getElementById('home-panel').classList.add('hidden');
   homeCurrent = null;
   homeConfirm = null;
-  bindFocusListForView('homes');
+  loadHomes();
 }
 
 document.getElementById('home-back').addEventListener('click', () => closeHomePanel());
@@ -970,7 +1016,7 @@ async function pickEmployee(b) {
     li.addEventListener('click', async () => {
       const res = await rpc('business.hire', { id: b.id, to: pl.id, wage: b.wage });
       bizMsg(res.ok ? `${pl.name} hired` : res.error, res.ok ? 'ok' : 'err');
-      refreshBusiness(b.id);
+      if (res.ok) refreshBusiness(b.id);
     });
     ul.appendChild(li);
   });
@@ -978,8 +1024,10 @@ async function pickEmployee(b) {
 }
 
 async function refreshBusiness(id) {
-  const res = await rpc(bizTab === 'market' ? 'business.list' : 'business.mine');
-  const b = res.ok && (res.data.businesses || []).find(x => x.id === id);
+  const res = await rpc('business.info', { id });
+  if (!res.ok) return bizMsg(res.error, 'err');
+  const b = res.data.business;
+  if (!document.getElementById('view-business').classList.contains('active')) return;
   if (b) {
     if (bizStaff) bizStaff = (b.staff || []).find(s => s.account === bizStaff.account) || null;
     openBusiness(b);
@@ -1024,6 +1072,7 @@ async function runBizAction(b, acts, i) {
   else if (d.order) text = `Order #${d.order.id} placed: awaiting delivery`;
   else if (d.cost !== undefined) text = `Upgrade bought for $${formatMoney(d.cost)}`;
   bizMsg(text, 'ok');
+  showToast(text);
   if (a.method === 'business.fire') bizStaff = null;
   if (a.method === 'business.buy' || a.method === 'business.rent' || a.method === 'business.mortgage') bizTab = 'mine';
   refreshBusiness(b.id);
@@ -1034,7 +1083,7 @@ function closeBizPanel() {
   bizCurrent = null;
   bizConfirm = null;
   bizStaff = null;
-  bindFocusListForView('business');
+  loadBusinesses();
 }
 
 document.getElementById('biz-back').addEventListener('click', () => closeBizPanel());
@@ -1051,13 +1100,16 @@ async function services(action = 'list', id) {
   status.textContent = 'Contacting dispatch...';
   const res = await rpc('services', { action, id });
   status.textContent = res.ok ? res.data.message || 'Select a service or take a call.' : res.error;
-  if (!res.ok) return;
   function add(label, method, callId) {
     const li = document.createElement('li');
     li.dataset.idx = list.children.length;
     li.textContent = label;
     li.onclick = () => services(method, callId);
     list.appendChild(li);
+  }
+  if (!res.ok) {
+    add('Retry', 'list');
+    return bindFocusListForView('services');
   }
   add('911 - Medical', 'ems');
   add('911 - Police', 'police');
@@ -1097,7 +1149,13 @@ document.getElementById('send-form').addEventListener('submit', async e => {
   if (!currentPeer) return;
   const body = withAttachment(document.getElementById('send-body').value.trim());
   if (!body) return;
-  const res = await rpc('messages.send', { peer: currentPeer, body });
+  const peer = currentPeer;
+  const send = e.currentTarget.querySelector('button[type=submit]');
+  if (send.disabled) return;
+  send.disabled = true;
+  const res = await rpc('messages.send', { peer, body });
+  send.disabled = false;
+  if (peer !== currentPeer) return;
   if (!res.ok) {
     showToast(res.error || 'Send failed');
     return;
@@ -1143,7 +1201,13 @@ window.addEventListener('message', e => {
     phone.classList.add('open');
     phone.classList.remove('hidden');
     phone.setAttribute('aria-hidden', 'false');
+    if (socialNames[d.app]) {
+      setView('social');
+      return loadSocial(d.app);
+    }
     setView(d.app);
+    if (d.app === 'garage') loadGarage();
+    if (d.app === 'services') services();
     if (d.app === 'bank') loadBank();
     if (d.app === 'messages') loadThreads();
     if (d.app === 'contacts') loadContacts();
@@ -1160,6 +1224,15 @@ window.addEventListener('message', e => {
     const n = d.note;
     socialNotice(n);
     if (n.kind === 'message') {
+      if (document.getElementById('view-messages').classList.contains('active')) {
+        if (!document.getElementById('thread-panel').classList.contains('hidden')) {
+          if (currentPeer === n.fromAccount) {
+            rpc('messages.thread', { peer: currentPeer }).then(res => {
+              if (res.ok && currentPeer === n.fromAccount) renderChatMessages(res.data.messages || []);
+            });
+          }
+        } else if (document.getElementById('picker-panel').classList.contains('hidden')) loadThreads();
+      }
       showToast(`Message from ${n.from}: ${n.preview || ''}`);
     }
     if (n.kind === 'doorbell') {
