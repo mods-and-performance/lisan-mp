@@ -580,6 +580,15 @@ if IS_SERVER then
 	function SetRoutingBucketEntityLockdownMode(bucket, mode) host.bucket_lockdown(math.tointeger(tonumber(bucket) or 0) or 0, tostring(mode or 'inactive')) end
 	function __vimp_prompts_add_for(target, spec) return host.prompts.add_for(target, spec) end
 	function __vimp_prompts_remove(id) return host.prompts.remove(id) end
+	if host.menu then
+		function __vimp_menu_add(spec) return host.menu.Add(spec) end
+		function __vimp_menu_clear() return host.menu.Clear() end
+		function __vimp_menu_set_player(player, rows) return host.menu.SetPlayer(player, rows) end
+		function __vimp_menu_clear_player(player) return host.menu.ClearPlayer(player) end
+		function __vimp_menu_invalidate(target) return host.menu.Invalidate(target) end
+		function __vimp_menu_invalidate_all() return host.menu.InvalidateAll() end
+		function __vimp_menu_sync(target) return host.menu_sync(target) end
+	end
 	-- VI:MP: a bucket of the server's choosing, the same one for the same key (per resource) until released, never one
 	-- another resource holds or anyone stands in. From 1000 up (routing::FIRST_ALLOCATED).
 	function AllocateRoutingBucket(key) return host.alloc_bucket(tostring(key or '')) end

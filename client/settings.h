@@ -13,6 +13,8 @@
 // Included by vimp.cpp inside its anonymous namespace, after ui.h (it uses g_cfg, g_voice, voiceStart, ui::).
 #pragma once
 
+#include "menu_game.h"
+
 namespace settings {
 
 struct Choice { std::string value, label; };
@@ -499,9 +501,10 @@ void watch(uint64_t now) {
     ui::notice("Settings", "updated from the launcher", kit::kIce);
 }
 
-// ---- the menu (Leonida Deck: 5 category tabs) -----------------------------------------------------------
-constexpr int kTabCount = 5;
-const char* const kTabNames[kTabCount] = {"Session", "Streets", "Combat", "HUD", "Voice"};
+// ---- the menu (Leonida Deck: settings tabs + server Actions) --------------------------------------------
+constexpr int kTabCount = 6;
+const char* const kTabNames[kTabCount] = {"Session", "Streets", "Combat", "HUD", "Voice", "Actions"};
+constexpr int kActionsTab = 5;
 
 bool g_open = false;
 int g_tab = 0;
@@ -618,6 +621,7 @@ void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
             g_open = true;
             ui::g_menuOpen = true;
             g_status.clear();
+            actionmenu::nav().reset();
             for (auto& o : opts())
                 if (o.refresh) o.refresh(o);
         }
@@ -638,11 +642,35 @@ void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         return;
     }
     if (key == 'Q' || key == VK_PRIOR || key == VK_GAMEPAD_LEFT_SHOULDER) {
-        g_tab = (g_tab + kTabCount - 1) % kTabCount;
+        if (g_tab == kActionsTab) actionmenu::categoryStep(-1);
+        else g_tab = (g_tab + kTabCount - 1) % kTabCount;
         return;
     }
     if (key == 'E' || key == VK_NEXT || key == VK_TAB || key == VK_GAMEPAD_RIGHT_SHOULDER) {
-        g_tab = (g_tab + 1) % kTabCount;
+        if (g_tab == kActionsTab) actionmenu::categoryStep(1);
+        else g_tab = (g_tab + 1) % kTabCount;
+        return;
+    }
+    if (g_tab == kActionsTab && (key == VK_BACK || key == VK_DELETE)) {
+        if (actionmenu::nav().back()) return;
+    }
+    if (g_tab == kActionsTab) {
+        auto rows = actionmenu::visible();
+        int n = static_cast<int>(rows.size());
+        if (n <= 0) return;
+        int& sel = g_tabSel[g_tab];
+        sel = std::clamp(sel, 0, n - 1);
+        if (key == VK_UP || key == VK_GAMEPAD_DPAD_UP) sel = (sel + n - 1) % n;
+        else if (key == VK_DOWN || key == VK_GAMEPAD_DPAD_DOWN) sel = (sel + 1) % n;
+        else if (key == VK_LEFT || key == VK_GAMEPAD_DPAD_LEFT) {
+            if (!actionmenu::nav().back()) actionmenu::categoryStep(-1);
+        } else if (key == VK_RIGHT || key == VK_GAMEPAD_DPAD_RIGHT || key == VK_RETURN || key == VK_SPACE || key == VK_GAMEPAD_A) {
+            if (rows[sel]) {
+                actionmenu::activate(*rows[sel]);
+                g_status = rows[sel]->label;
+                g_statusAt = g_now;
+            }
+        }
         return;
     }
     auto idxs = tabIndices(g_tab);
@@ -676,6 +704,7 @@ void frame(uint64_t now) {
     static bool loaded = false;
     if (!loaded) { load(); loaded = true; }
     g_now = now;
+    actionmenu::env().myId = g_myId;
     watch(now);
     if (!g_open) {
         if (g_closingKey || g_holdFrames > 0) {
@@ -710,6 +739,26 @@ void frame(uint64_t now) {
     }
     auto idxs = tabIndices(g_tab);
     int& sel = g_tabSel[g_tab];
+    if (g_tab == kActionsTab) {
+        auto rows = actionmenu::visible();
+        if (!rows.empty()) sel = std::clamp(sel, 0, static_cast<int>(rows.size()) - 1);
+        v.sel = sel;
+        static std::string actionGroup, actionHint;
+        actionGroup = actionmenu::categoryName();
+        if (!actionmenu::nav().parent().empty()) actionGroup += " > " + actionmenu::nav().parent();
+        for (const auto* r : rows) {
+            kit::MenuRow row;
+            row.group = actionGroup.c_str();
+            row.label = r->label.c_str();
+            actionHint = r->hint.empty() ? "Server action — no typing needed." : r->hint;
+            row.hint = actionHint.c_str();
+            row.value = gamemenu::hasChildren(actionmenu::cat(), r->id) ? "Open" : "Run";
+            row.button = true;
+            v.rows.push_back(row);
+        }
+        kit::menu(v);
+        return;
+    }
     if (!idxs.empty()) sel = std::clamp(sel, 0, static_cast<int>(idxs.size()) - 1);
     v.sel = sel;
 

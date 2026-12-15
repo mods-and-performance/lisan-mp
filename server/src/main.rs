@@ -221,6 +221,7 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
     rt.attach_crews(core);
     rt.attach_prompts(core);
     rt.attach_places(core);
+    rt.attach_menu(core);
     for l in cfg.ignored.iter().filter(|l| is_ace(l)) {
         rt.command(l, 0);
     }
@@ -267,6 +268,7 @@ fn handle_out(rt: &mut Runtime, core: &mut Core) {
             Out::PlaceSyncAll => {
                 core.rebuild_place_prompts();
             }
+            Out::MenuSync { target } => rt.menu_sync(core, target),
         }
     }
 }
@@ -314,6 +316,7 @@ fn handle_in(rt: Option<&mut Runtime>, core: &mut Core) {
                 }
                 core.send_resources(id);
                 core.prompt_sync_to(id);
+                rt.menu_sync(core, id as i32);
             }
             ScriptIn::Event { from, name, args } => rt.net_event(from, &name, &args),
             ScriptIn::Server { name, args } => rt.server_event(&name, &args),
@@ -470,6 +473,17 @@ fn main() {
             Err(_) => {}
         }
         handle_in(rt.as_mut(), &mut core);
+        if let Some(rt) = rt.as_mut() {
+            rt.drain_menu_picks(&mut core);
+            handle_out(rt, &mut core);
+        }
+        let now_ms = ms();
+        if core.menu_tick_due(now_ms) {
+            if let Some(rt) = rt.as_mut() {
+                rt.menu_sync(&mut core, -1);
+                handle_out(rt, &mut core);
+            }
+        }
         // info.json and the rest are answered on threads of their own, from this, renewed once a second.
         if let Some(h) = &http {
             if Instant::now() >= next_http {

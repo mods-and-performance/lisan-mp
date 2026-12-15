@@ -42,6 +42,8 @@ pub enum Out {
     Routing(Routing),
     /// Resend KIND_PROMPT sync (`Core::prompt_sync_to`).
     PromptSync { target: i32 },
+    /// Resend KIND_MENU sync (`Runtime::menu_sync`).
+    MenuSync { target: i32 },
     /// Tell a player to enter a place (`KIND_PLACE` `PLACE_MSG_ENTER`).
     PlaceEnter { player: u16, place_id: String },
     /// Tell a player to exit their current interior (`KIND_PLACE` `PLACE_MSG_EXIT`, with optional place_id fallback).
@@ -119,6 +121,7 @@ pub(crate) struct Host {
     allocated: BTreeMap<String, u32>,
     pub(crate) furniture: crate::furniture::Shared,
     pub(crate) places: Option<crate::places::Shared>,
+    pub(crate) menu: Option<crate::menu::Shared>,
 }
 
 impl Host {
@@ -562,6 +565,9 @@ impl Runtime {
         };
         crate::furniture::install(lua, &t, account_of, host.lock().unwrap().furniture.clone())?;
         crate::places::install(lua, &t, host.clone())?;
+        if let Some(menu) = host.lock().unwrap().menu.clone() {
+            crate::menu::install(lua, &t, menu, host.clone())?;
+        }
         t.set("outfit", crate::outfits::binding(lua, {
             let h = host.clone();
             move |id, data| {
@@ -921,6 +927,56 @@ impl Runtime {
     pub fn attach_prompts(&self, core: &crate::Core) { self.host.lock().unwrap().prompts = Some(core.prompts.clone()); }
 
     pub fn attach_places(&self, core: &crate::Core) { self.host.lock().unwrap().places = Some(core.places.clone()); }
+
+    pub fn attach_menu(&self, core: &crate::Core) { self.host.lock().unwrap().menu = Some(core.menu.clone()); }
+
+    pub fn menu_sync(&self, core: &mut crate::Core, target: i32) {
+        let dev = core.menu_dev();
+        let h = self.host.lock().unwrap();
+        let ids: Vec<u16> = if target < 0 {
+            h.players.keys().copied().collect()
+        } else if h.players.contains_key(&(target as u16)) {
+            vec![target as u16]
+        } else {
+            vec![]
+        };
+        for id in ids {
+            let principals = Self::principals(&h, id);
+            let body = core.menu.lock().unwrap().sync_body_if_changed(id, &h.acl, &principals, dev);
+            if let Some(body) = body {
+                core.menu_sync_to(id, body);
+            }
+        }
+    }
+
+    pub fn menu_pick(&self, core: &crate::Core, player: u16, row_id: &str) -> Option<String> {
+        let h = self.host.lock().unwrap();
+        let principals = Self::principals(&h, player);
+        let dev = core.menu_dev();
+        let row = core.menu.lock().unwrap().find_row(player, row_id, &h.acl, &principals, dev)?;
+        if row.local_only || row.run.is_empty() {
+            return None;
+        }
+        if row.run.starts_with("event:") {
+            let name = row.run.strip_prefix("event:")?.to_string();
+            drop(h);
+            Self::dispatch(&self.host, &self.vms, &name, &[], Some(player), false, None);
+            return Some(format!("event:{name}"));
+        }
+        Some(row.run)
+    }
+
+    pub fn drain_menu_picks(&mut self, core: &mut crate::Core) {
+        for (id, row_id) in core.take_menu_picks() {
+            if let Some(cmd) = self.menu_pick(core, id, &row_id) {
+                if let Some(rest) = cmd.strip_prefix("event:") {
+                    let _ = rest;
+                    continue;
+                }
+                self.command(&cmd, id);
+            }
+        }
+    }
 
     /// Dispatches a server event and returns `(handlers_invoked, was_canceled)`.
     pub fn dispatch_counted(&mut self, name: &str, args: &[u8], src: Option<u16>) -> (usize, bool) {

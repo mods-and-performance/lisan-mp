@@ -183,6 +183,9 @@ target_compile_options(interiors_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(gphone_test gphone_test.cpp)
 target_compile_options(gphone_test PRIVATE /W4 /EHsc /utf-8)
 
+add_executable(menu_test menu_test.cpp)
+target_compile_options(menu_test PRIVATE /W4 /EHsc /utf-8)
+
 # radar_test: defensive radar visibility guard, establishing-cam gate, and /radar command parser (radar.h), no game.
 add_executable(radar_test radar_test.cpp)
 target_compile_options(radar_test PRIVATE /W4 /EHsc /utf-8)

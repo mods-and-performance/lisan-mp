@@ -48,6 +48,7 @@
 #include "phone.h"
 #include "radio_gate.h"
 #include "world_sync.h"
+#include "menu_game.h"
 #include "moved.h"
 #include "prompts_bridge.h"
 #include "interiors.h"
@@ -1054,6 +1055,7 @@ void onItem(const Item& it, uint64_t now) {
             else if (it.blobKind == 11) heist::onBlob(body);  // KIND_HEIST
             else if (it.blobKind == 25) prompts::onBlob(body);
             else if (it.blobKind == 27) interiors_rt::onBlob(body);
+            else if (it.blobKind == gamemenu::KIND_MENU) actionmenu::onBlob(body);
             else if (csync::onBlob(it.blobKind, body, now)) {}
             else scripts::onBlob(it.blobKind, body);
         }
@@ -1238,6 +1240,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             sendBlob(look::kOutfit, {});
             interiors_rt::onNewSession();
             sendBlob(interiors::KIND_PLACE, {});
+            actionmenu::hello();
             g_sentVeh = -1;
             g_sentWeapon = ~0ull;
             g_sentHealth = INT32_MIN;
@@ -3980,6 +3983,12 @@ bool g_rideAsk = false;
 void menuSpawnCar() { g_carAsk = kCarModels[0]; }
 void menuRideAlong() { g_rideAsk = true; }
 void menuChatCmd(const std::string& cmd) { ui::sendChat(cmd); }
+
+void setupActionMenuEnv() {
+    actionmenu::env().sendBlob = [](uint8_t kind, const std::vector<uint8_t>& body) { sendBlob(kind, body); };
+    actionmenu::env().sendChat = [](const std::string& line) { ui::sendChat(line); };
+    actionmenu::env().myId = g_myId;
+}
 std::string menuNearestFriend() {
     for (auto& [id, rm] : g_remotes)
         if (id != kMirrorId && !rm.crowd && rm.kind == ENTITY_PLAYER && !rm.left && !rm.name.empty()) return rm.name;
@@ -6798,6 +6807,7 @@ std::vector<scripts::Env::Target> scriptTargets() {
 
 void scriptMain() {
     loadSettings();
+    setupActionMenuEnv();
     {
         scripts::Env env;
         env.emote = emotes::request;

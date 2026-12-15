@@ -22,6 +22,7 @@ mod outfits;
 mod emotes;
 pub mod places;
 mod prompts;
+pub mod menu;
 mod survey;
 #[cfg(test)]
 mod survey_tests;
@@ -50,6 +51,8 @@ pub mod pvp;
 pub mod resources;
 pub mod routing;
 pub mod script;
+#[cfg(test)]
+mod menu_tests;
 #[cfg(test)]
 mod garages_tests;
 #[cfg(test)]
@@ -179,6 +182,8 @@ struct Player {
     scripts: bool,
     /// It said it understands KIND_PLACE (27) sync & enter/exit messages.
     places: bool,
+    /// It said it shows the server-driven action menu (KIND_MENU 28).
+    menu: bool,
     emote: Option<u8>,
     /// It said it shows chat (HELLO_CHAT): it is sent chat lines.
     chat: bool,
@@ -298,6 +303,7 @@ pub struct Core {
     /// Combat counters (hits delivered, dropped, capped).
     pub combat: combat::CombatStats,
     pub prompts: prompts::Shared,
+    pub menu: menu::Shared,
     pub places: places::Shared,
     pub place_dev: bool,
     pub survey_root: std::path::PathBuf,
@@ -309,6 +315,9 @@ pub struct Core {
     pub poses_held: u64,
     /// Scripts are running: hits go to their weaponDamageEvent first (`ScriptIn::Hit`), not straight to the target.
     pub hit_hook: bool,
+    /// Menu row picks from clients, drained by main with the script runtime.
+    menu_picks: Vec<(u16, String)>,
+    menu_last_sync_ms: u64,
 }
 
 impl Core {
@@ -346,13 +355,39 @@ impl Core {
             poses_held: 0,
             hit_hook: false,
             prompts: Arc::new(std::sync::Mutex::new(prompts_inner)),
+            menu: Arc::new(std::sync::Mutex::new(menu::Menus::default())),
             places: Arc::new(std::sync::Mutex::new(places_inner)),
             place_dev: false,
             survey_root: Default::default(),
             survey: Default::default(),
             place_cmds: Vec::new(),
             place_triggers: Vec::new(),
+            menu_picks: Vec::new(),
+            menu_last_sync_ms: 0,
         }
+    }
+
+    /// Pending server menu executions (`Runtime::drain_menu_picks`).
+    pub fn take_menu_picks(&mut self) -> Vec<(u16, String)> {
+        std::mem::take(&mut self.menu_picks)
+    }
+
+    pub fn menu_dev(&self) -> bool {
+        self.place_dev || self.object_dev
+    }
+
+    pub fn menu_sync_to(&mut self, id: u16, body: Vec<u8>) {
+        if self.players.get(&id).is_some_and(|p| p.menu) {
+            self.blob_to(id, blob::KIND_MENU, &body);
+        }
+    }
+
+    pub fn menu_tick_due(&mut self, now: u64) -> bool {
+        if now.saturating_sub(self.menu_last_sync_ms) < 1000 {
+            return false;
+        }
+        self.menu_last_sync_ms = now;
+        true
     }
 
     fn send(&mut self, to: SocketAddr, m: &Msg) {
@@ -647,6 +682,19 @@ impl Core {
                 line,
                 probe: Some(probe),
             });
+        }
+    }
+
+    fn menu_message(&mut self, id: u16, body: &[u8]) {
+        if body.is_empty() {
+            if let Some(p) = self.players.get_mut(&id) {
+                p.menu = true;
+            }
+            self.menu.lock().unwrap().invalidate_player(id);
+            return;
+        }
+        if let Some(row_id) = blob::read_menu_pick(body) {
+            self.menu_picks.push((id, row_id));
         }
     }
 
@@ -947,6 +995,7 @@ impl Core {
                 asm: blob::Asm::default(),
                 scripts: false,
                 places: false,
+                menu: false,
                 emote: None,
                 chat: false,
                 said: VecDeque::new(),
@@ -1094,6 +1143,7 @@ impl Core {
                     blob::KIND_CARRY => self.carry_request(id, &body),
                     blob::KIND_PROMPT => self.prompt_message(id, &body),
                     blob::KIND_PLACE => self.place_message(id, &body),
+                    blob::KIND_MENU => self.menu_message(id, &body),
                     blob::KIND_HIT if p.combat => self.on_hit(id, &body),
                     blob::KIND_STATE => {
                         if let Some((bag, key, value)) = blob::read_state(&body) {
