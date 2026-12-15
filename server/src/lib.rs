@@ -18,6 +18,7 @@ mod emotes;
 mod prompts;
 mod vehicles;
 mod objects;
+mod furniture;
 pub mod inventory;
 pub mod oxmysql;
 pub mod heist;
