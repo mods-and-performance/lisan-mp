@@ -35,6 +35,8 @@ mod build_tests;
 mod social_tests;
 #[cfg(test)]
 mod house_custom_tests;
+#[cfg(test)]
+mod property_transfer_tests;
 mod furniture;
 pub mod inventory;
 pub mod oxmysql;

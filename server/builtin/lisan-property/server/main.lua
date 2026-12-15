@@ -725,7 +725,13 @@ local function doEnter(player, id, how)
         and IsOwner(player, id) and DoesEntityExist(GetPlayerPed(player)) then
         devAnchors[id] = GetEntityCoords(GetPlayerPed(player))
     end
-    local prev = Inside[player] and Inside[player].prev or GetPlayerRoutingBucket(player)
+    local previous = Inside[player]
+    local prev = previous and previous.prev or GetPlayerRoutingBucket(player)
+    if previous then
+        -- Direct transfers still need garage cleanup, without teleporting to the old door.
+        Inside[player] = nil
+        TriggerEvent('propertyExited', player, previous.id)
+    end
     local b = bucketFor(id)
     ensureExitPrompt(id)
     clearDoorPrompt(player)
